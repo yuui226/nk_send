@@ -329,10 +329,10 @@ struct PhotoEffectsImageInput: UIViewRepresentable {
             setComparing(false)
         }
         @objc private func tapped(_ recognizer: UITapGestureRecognizer) {
-            if recognizer.state == .ended { onTap?(recognizer.location(in: window)) }
+            if recognizer.state == .ended { onTap?(recognizer.location(in: self)) }
         }
         @objc private func doubleTapped(_ recognizer: UITapGestureRecognizer) {
-            if recognizer.state == .ended { onDoubleTap?(recognizer.location(in: window)) }
+            if recognizer.state == .ended { onDoubleTap?(recognizer.location(in: self)) }
         }
         @objc private func held(_ recognizer: UILongPressGestureRecognizer) {
             if recognizer.state == .began { setComparing(true) }
@@ -366,28 +366,26 @@ struct PhotoEffectsExpandedImageSurface: View {
                     .scaleEffect(transform.scale * photoPreviewPlacement(imageSize: image.size,
                         viewportSize: proxy.size, rotationDegrees: transform.rotationDegrees).scale)
                     .offset(transform.offset)
-                    .contentShape(Rectangle())
-                    .overlay { PhotoEffectsImageInput(comparing: $comparing, enabled: !closing,
-                        comparisonEnabled: comparison != nil && !closing && !interaction.magnifying,
-                        onTap: { _ in
-                            guard !closing, !interaction.magnifying else { return }
-                            if interaction.transform.scale <= 1.01 { onClose() }
-                        }, onDoubleTap: { point in
-                            guard !closing, !interaction.magnifying else { return }
-                            let frame = proxy.frame(in: .global)
-                            interaction.doubleTap(at: CGPoint(x: point.x - frame.minX, y: point.y - frame.minY),
-                                imageSize: image.size, viewport: proxy.size)
-                        }) }
-                    .simultaneousGesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                        .updating($dragging) { _, state, _ in state = true }
-                        .onChanged { value in
-                            guard !closing else { return }
-                            interaction.drag(translation: value.translation, imageSize: image.size, viewport: proxy.size)
-                        }.onEnded { _ in interaction.endDrag() })
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(width: proxy.size.width, height: proxy.size.height)
+            .contentShape(Rectangle())
+            .overlay { PhotoEffectsImageInput(comparing: $comparing, enabled: !closing,
+                comparisonEnabled: comparison != nil && !closing && !interaction.magnifying,
+                onTap: { _ in
+                    guard !closing, !interaction.magnifying else { return }
+                    if interaction.transform.scale <= 1.01 { onClose() }
+                }, onDoubleTap: { point in
+                    guard !closing, !interaction.magnifying else { return }
+                    interaction.doubleTap(at: point, imageSize: image.size, viewport: proxy.size)
+                }) }
+            .simultaneousGesture(DragGesture(minimumDistance: 0)
+                .updating($dragging) { _, state, _ in state = true }
+                .onChanged { value in
+                    guard !closing else { return }
+                    interaction.drag(translation: value.translation, imageSize: image.size, viewport: proxy.size)
+                }.onEnded { _ in interaction.endDrag() })
             .overlay {
-                PreviewPinchObserver(enabled: !closing, retainsTouchesForPinch: true, onActive: interaction.setMagnifying, onChange: { factor, centroid, pan in
+                PreviewPinchObserver(enabled: !closing, onActive: interaction.setMagnifying, onChange: { factor, centroid, pan in
                     interaction.pinch(factor: factor, centroid: centroid, pan: pan, imageSize: image.size, viewport: proxy.size)
                 })
             }

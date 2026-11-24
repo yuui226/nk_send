@@ -5,7 +5,9 @@ import UIKit
 // Android 8a09e51b: regression coverage for the 2026-11-02 transfer audit.
 @MainActor
 final class TransferBusinessParityTests: XCTestCase {
-    private func fixture(free: Bool = false) throws -> (TransferQueue, URL, FreeUsageStore) {
+    private func fixture(free: Bool = false,
+                         verifyOriginal: @escaping @Sendable (IndexedTransferOriginal) throws -> IndexedTransferOriginal? = readExistingTransferOriginal
+    ) throws -> (TransferQueue, URL, FreeUsageStore) {
         let suite = "transfer-audit-\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
@@ -15,7 +17,8 @@ final class TransferBusinessParityTests: XCTestCase {
             try? FileManager.default.removeItem(at: directory)
         }
         let usage = FreeUsageStore(defaults: defaults)
-        let queue = TransferQueue(defaults: UserDefaults(suiteName: suite)!, premiumAccess: PremiumAccess(free ? .free : .lifetime), freeUsage: usage)
+        let queue = TransferQueue(defaults: UserDefaults(suiteName: suite)!, premiumAccess: PremiumAccess(free ? .free : .lifetime),
+                                  freeUsage: usage, verifyOriginal: verifyOriginal)
         return (queue, directory, usage)
     }
     private func wait(_ queue: TransferQueue) async throws -> TransferQueueItem {
@@ -36,8 +39,11 @@ final class TransferBusinessParityTests: XCTestCase {
         return CameraFile(id: 1, storageID: 1, format: 0x3801, size: UInt64(data.count), fileName: "AUDIT.JPG", captureDate: "20261102T120000", isProtected: false)
     }
     func testCompleteVideoPartialRespectsQuotaSizeAndCameraBeforePublishing() async throws {
-        for scenario in ["quota", "size", "offline", "allowed"] {
-            let (queue, directory, usage) = try fixture(free: true)
+        for scenario in ["quota", "size", "offline", "allowed", "unreadable"] {
+            let (queue, directory, usage) = try fixture(free: true) { original in
+                if scenario == "unreadable" { throw CocoaError(.fileReadNoPermission) }
+                return try readExistingTransferOriginal(original)
+            }
             if scenario == "quota" {
                 for _ in 0..<FreeUsageStore.transferLimit { usage.recordTransfer(id: UUID(), isPro: false) }
             }
@@ -52,11 +58,16 @@ final class TransferBusinessParityTests: XCTestCase {
             let item = try await wait(queue)
             XCTAssertEqual(item.status, scenario == "allowed" ? .completed : .failed)
             XCTAssertEqual(item.outputURL != nil, scenario == "allowed")
-            XCTAssertEqual(FileManager.default.fileExists(atPath: partial.path), scenario != "allowed")
+            let wasRenamed = scenario == "allowed" || scenario == "unreadable"
+            XCTAssertEqual(FileManager.default.fileExists(atPath: partial.path), !wasRenamed)
+            XCTAssertEqual(FileManager.default.fileExists(atPath: directory.appendingPathComponent(file.fileName).path), wasRenamed)
             switch scenario {
             case "quota": XCTAssertEqual(item.error, AppLocalized.resource("transfer_limit_reached"))
             case "size": XCTAssertEqual(item.error, AppLocalized.formattedResource("transfer_size_limit", ["%1$d": "400"]))
             case "offline": XCTAssertEqual(item.error, AppLocalized.resource("camera_not_connected"))
+            case "unreadable":
+                XCTAssertEqual(item.error, AppLocalized.resource("error_open_file"))
+                XCTAssertEqual(usage.snapshot().transfers, 0)
             default: XCTAssertTrue(item.skipped); XCTAssertEqual(usage.snapshot().transfers, 0)
             }
         }

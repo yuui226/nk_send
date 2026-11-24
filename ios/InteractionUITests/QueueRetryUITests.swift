@@ -422,8 +422,8 @@ final class QueueRetryUITests: XCTestCase {
                 if phase == "skipped" {
                     app.buttons["queue-card-next-state"].tap()
                     XCTAssertTrue(app.staticTexts[skipped].waitForExistence(timeout: 5))
-                    XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", waiting)).firstMatch.exists)
-                    XCTAssertFalse(app.staticTexts[watermark].exists)
+                    expectAbsent(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", waiting)).firstMatch)
+                    XCTAssertTrue(app.staticTexts[watermark].exists)
                 } else if phase == "error" {
                     app.buttons["queue-card-next-state"].tap()
                     XCTAssertTrue(app.staticTexts[failure + ": GENERATION_ERROR"].waitForExistence(timeout: 5))
@@ -441,11 +441,12 @@ final class QueueRetryUITests: XCTestCase {
 
     func testCropFilterAndSkippedEffectsUseThreeLanguageResources() {
         continueAfterFailure = false
-        for (language, combined, skipped) in [
-            ("en", "Crop · Watermark · Forest Verdure 64%", "Crop · Effects skipped"),
-            ("zh-Hans", "裁切 · 水印 · 森屿青 64%", "裁切 · 照片效果已跳过"),
-            ("zh-Hant", "裁切 · 浮水印 · 森嶼青 64%", "裁切 · 照片效果已略過")
+        for (language, decoration, skipped) in [
+            ("en", "Crop · Watermark", "Crop · Effects skipped"),
+            ("zh-Hans", "裁切 · 水印", "裁切 · 照片效果已跳过"),
+            ("zh-Hant", "裁切 · 浮水印", "裁切 · 照片效果已略過")
         ] {
+            let combined = decoration + " · Imported fixture 1 64%"
             let app = XCUIApplication()
             app.launchArguments = ["--queue-card-presentation-test", "--queue-card-crop-test",
                                    "-app_language", language]

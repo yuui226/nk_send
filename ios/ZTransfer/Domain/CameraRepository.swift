@@ -117,36 +117,40 @@ func transferResumeOffset(existingSize: UInt64, totalSize: UInt64, reportedSize:
     return (existingSize / transferResumeChunkSize) * transferResumeChunkSize
 }
 
-/// Android reserves the first free case-insensitive name, then attempts one
-/// rename and a checked copy fallback under that same reservation.
+/// Android uses one reserved name with a copy fallback for fresh downloads.
+/// The already-complete video shortcut tries up to 99 numbered renames.
 func finalizeTransferTemporary(temporary: URL, directory: URL, fileName: String,
                                allowCopy: Bool = true, operations: TransferFileOperations = .system) throws -> URL {
     let preferred = directory.appendingPathComponent(URL(fileURLWithPath: fileName).lastPathComponent)
+    if !allowCopy {
+        return try OutputFileNameReservations.shared.renameCompletedPart(temporary, preferred: preferred, move: operations.move)
+    }
     return try OutputFileNameReservations.shared.withReservedName(preferred, policy: .original) { destination in
-        do {
-            try operations.move(temporary, destination)
-            return destination
-        } catch {
-            guard allowCopy else { throw error }
-        }
-        // A provider or another process may create a file after reservation.
-        // Never delete its file when a no-overwrite copy refuses the collision.
-        guard !operations.exists(destination) else { throw CocoaError(.fileWriteFileExists) }
-        let expected = try operations.size(temporary)
-        do {
-            try operations.copy(temporary, destination)
-            let copied = try operations.size(destination)
-            guard copied == expected else { throw CameraDownloadError.copyIncomplete(received: copied, expected: expected) }
-        } catch {
-            let cocoa = error as NSError
-            if cocoa.domain != NSCocoaErrorDomain || cocoa.code != NSFileWriteFileExistsError {
-                try? operations.remove(destination)
-            }
-            throw error
-        }
-        try? operations.remove(temporary)
+        try publishCompletedTransferFile(temporary, to: destination, operations: operations)
         return destination
     }
+}
+
+/// The caller holds the reserved name through rename or a verified copy.
+func publishCompletedTransferFile(_ temporary: URL, to destination: URL,
+                                  operations: TransferFileOperations = .system) throws {
+    if (try? operations.move(temporary, destination)) != nil { return }
+    // A provider or another process may create a file after reservation.
+    // Never delete its file when a no-overwrite copy refuses the collision.
+    guard !operations.exists(destination) else { throw CocoaError(.fileWriteFileExists) }
+    let expected = try operations.size(temporary)
+    do {
+        try operations.copy(temporary, destination)
+        let copied = try operations.size(destination)
+        guard copied == expected else { throw CameraDownloadError.copyIncomplete(received: copied, expected: expected) }
+    } catch {
+        let cocoa = error as NSError
+        if cocoa.domain != NSCocoaErrorDomain || cocoa.code != NSFileWriteFileExistsError {
+            try? operations.remove(destination)
+        }
+        throw error
+    }
+    try? operations.remove(temporary)
 }
 
 enum CameraRepositoryError: Error, Equatable, Sendable {
@@ -2072,6 +2076,12 @@ actor CameraRepository {
                                     captureDate: String? = nil, to directory: URL,
                                     captureHeader: Bool = false,
                                     progress: (@Sendable (TransferDownloadProgress) -> Void)? = nil) async throws -> CameraDownloadResult {
+        let safeName = URL(fileURLWithPath: fileName).lastPathComponent
+        let videoTransfer = supportsVideoResume(fileName: safeName)
+        let capturePhotoHeader = captureHeader && !videoTransfer
+        // Android passes the downloading NikonCamera into generation. Keep
+        // the body and session that supplied these bytes across async handoff.
+        let metadataSource = capturePhotoHeader ? photoMetadataIdentity() : nil
         #if DEBUG
         if let debugData {
             let startedAt = ContinuousClock.now
@@ -2084,7 +2094,7 @@ actor CameraRepository {
                                                    total: bytes,
                                                    bytesPerSecond: max(1, Int64(bytes / 4))))
             }
-            let preferred = directory.appendingPathComponent(URL(fileURLWithPath: fileName).lastPathComponent)
+            let preferred = directory.appendingPathComponent(safeName)
             let url = try OutputFileNameReservations.shared.withReservedName(preferred, policy: .original) { output in
                 try debugData.thumbnailData.write(to: output, options: .withoutOverwriting)
                 return output
@@ -2094,15 +2104,15 @@ actor CameraRepository {
                                                total: UInt64(debugData.thumbnailData.count)))
             return CameraDownloadResult(url: url, bytes: UInt64(debugData.thumbnailData.count),
                                         transferredBytes: UInt64(debugData.thumbnailData.count),
-                                        startedAt: startedAt, headerPrefix: debugData.thumbnailData)
+                                        startedAt: startedAt, headerPrefix: capturePhotoHeader ? debugData.thumbnailData : nil,
+                                        metadataSource: metadataSource)
         }
         #endif
         activeForegroundReads += 1; defer { activeForegroundReads -= 1; scheduleObjectResolver() }
-        let safeName = URL(fileURLWithPath: fileName).lastPathComponent
-        let videoTransfer = supportsVideoResume(fileName: safeName)
         let temporary = directory.appendingPathComponent(
             transferPartialFileName(size: size, captureDate: captureDate, fileName: safeName), isDirectory: false
         )
+        let partialSize = try readTransferPartialSize(temporary)
         defer {
             // TransferViewModel removes still-image parts on every failure,
             // including a complete data phase followed by an error response.
@@ -2115,20 +2125,31 @@ actor CameraRepository {
         // Android only resumes video-family objects. A stale still-image part
         // must never turn the next photo into a resumed transfer.
         if !videoTransfer { try? FileManager.default.removeItem(at: temporary) }
-        let existingSize = (try? temporary.resourceValues(forKeys: [.fileSizeKey]).fileSize)
-            .map { UInt64(max(0, $0)) } ?? 0
-        let resumeOffset = transferResumeOffset(existingSize: existingSize, totalSize: size, reportedSize: size) ?? 0
+        let existingSize = videoTransfer ? (partialSize ?? 0) : 0
+        let detectedOffset = transferResumeOffset(existingSize: existingSize, totalSize: size, reportedSize: size) ?? 0
+        let resumeOffset: UInt64
+        if size > 0, size != UInt64(UInt32.max), detectedOffset == size {
+            let startedAt = ContinuousClock.now
+            do {
+                let destination = try finalizeTransferTemporary(temporary: temporary, directory: directory,
+                                                               fileName: safeName, allowCopy: false)
+                return CameraDownloadResult(url: destination, bytes: size, transferredBytes: 0,
+                                            startedAt: startedAt, headerPrefix: nil)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // DL_RESUME_COMPLETE falls back to a new download when every
+                // allowed rename fails. Copy is reserved for new transfers.
+                resumeOffset = 0
+            }
+        } else {
+            resumeOffset = detectedOffset
+        }
         if resumeOffset == 0 { try? FileManager.default.removeItem(at: temporary) }
         if resumeOffset > 0 && resumeOffset < existingSize {
             let trim = try FileHandle(forWritingTo: temporary)
             try trim.truncate(atOffset: resumeOffset)
             try trim.close()
-        }
-        if size > 0, size != UInt64(UInt32.max), resumeOffset == size {
-            let startedAt = ContinuousClock.now
-            let destination = try finalizeDownloadedFile(temporary: temporary, directory: directory, fileName: safeName)
-            return CameraDownloadResult(url: destination, bytes: size, transferredBytes: 0,
-                                        startedAt: startedAt, headerPrefix: nil)
         }
         if !FileManager.default.fileExists(atPath: temporary.path) {
             guard FileManager.default.createFile(atPath: temporary.path, contents: nil) else {
@@ -2180,7 +2201,9 @@ actor CameraRepository {
         guard !requiresBoundedUSBRead || partialObjectSupported != false else {
             throw CameraRepositoryError.resumeUnavailable
         }
-        let boundedUnknownUSB = requiresBoundedUSBRead && !sizeKnown
+        // ImageCaptureCore must bound fresh reads, but Android requires a
+        // resolved size before resuming from a nonzero offset.
+        let boundedUnknownUSB = requiresBoundedUSBRead && !sizeKnown && resumeOffset == 0
         let usePartial = boundedUnknownUSB || shouldUsePartialObjectDownload(
             partialObjectSupported: partialObjectSupported, effectiveSize: effectiveSize,
             resumeOffset: resumeOffset, isUSBConnection: isUSBConnection,
@@ -2199,7 +2222,7 @@ actor CameraRepository {
             throw CameraDownloadError.photoExceedsSingleRequestLimit
         }
         let writer = CameraDownloadWriter(output: output, resumeOffset: resumeOffset,
-                                           totalHint: sizeKnown ? effectiveSize : 0, captureHeader: captureHeader,
+                                           totalHint: sizeKnown ? effectiveSize : 0, captureHeader: capturePhotoHeader,
                                            startedAt: startedAt, onProgress: progress, diagnostics: diagnostics)
         defer { try? writer.close() }
         let chunkSize = transferDownloadChunkSize(effectiveSize: effectiveSize,
@@ -2298,13 +2321,12 @@ actor CameraRepository {
         try writer.close()
         let destination = try finalizeDownloadedFile(temporary: temporary, directory: directory, fileName: safeName)
         diagnosticSuccess = true
-        return writer.result(url: destination)
+        return writer.result(url: destination, metadataSource: metadataSource)
     }
 
     /// Android first attempts the provider rename, then copies the completed
     /// temporary document when rename is refused. Keep both paths behind one
-    /// helper so complete-size resume and a fresh download have identical
-    /// collision handling and never overwrite an existing original.
+    /// helper so a freshly downloaded file never overwrites an original.
     private func finalizeDownloadedFile(
         temporary: URL,
         directory: URL,

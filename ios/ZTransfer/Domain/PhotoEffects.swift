@@ -135,6 +135,22 @@ enum PhotoFrameWatermarkPosition: String, CaseIterable, Codable, Sendable {
 enum PhotoFrameWatermarkEffect: String, CaseIterable, Codable, Sendable { case auto = "AUTO", none = "NONE", shadow = "SHADOW", outline = "OUTLINE" }
 enum PhotoFrameWatermarkColor: String, CaseIterable, Codable, Sendable { case adaptive = "ADAPTIVE", white = "WHITE", black = "BLACK", gold = "GOLD", mistBlue = "MIST_BLUE", roseGold = "ROSE_GOLD" }
 
+/// Kotlin's JVM Char.isWhitespace includes Java whitespace and space separators.
+func trimmedAndroidPhotoEffectText(_ text: String) -> String {
+    let scalars = text.unicodeScalars
+    func isWhitespace(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .spaceSeparator, .lineSeparator, .paragraphSeparator:
+            return true
+        default:
+            return (0x09...0x0d).contains(scalar.value) || (0x1c...0x1f).contains(scalar.value)
+        }
+    }
+    guard let first = scalars.firstIndex(where: { !isWhitespace($0) }),
+          let last = scalars.lastIndex(where: { !isWhitespace($0) }) else { return "" }
+    return String(scalars[first...last])
+}
+
 struct PhotoFrameWatermark: Codable, Equatable, Sendable {
     static let defaultText = "ZTransfer"
     static let maxTextLength = 24
@@ -152,8 +168,8 @@ struct PhotoFrameWatermark: Codable, Equatable, Sendable {
     var effect: PhotoFrameWatermarkEffect = .auto
 
     var displayText: String {
-        let trimmed = limitedText.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? Self.defaultText : trimmed
+        let displayed = Self.limitText(trimmedAndroidPhotoEffectText(text))
+        return displayed.isEmpty ? Self.defaultText : displayed
     }
 
     static func limitText(_ value: String) -> String {
@@ -163,7 +179,7 @@ struct PhotoFrameWatermark: Codable, Equatable, Sendable {
             options: .regularExpression
         )
         let scalars = singleLine.unicodeScalars.filter {
-            !CharacterSet.controlCharacters.contains($0)
+            $0.value >= 0x20 && !(0x7f...0x9f).contains($0.value)
         }
         return String(String.UnicodeScalarView(scalars.prefix(Self.maxTextLength)))
     }
@@ -339,6 +355,18 @@ struct PhotoFrameMetadataSettings: Codable, Equatable, Sendable {
     var backgroundMaskPercent = 100
     var datePattern = "yyyy-MM-dd"
     var timePattern = "HH:mm:ss"
+
+    /// Android normalizes the same frame metadata before rendering and hashing.
+    var normalized: Self {
+        var value = self
+        value.widthPercent = normalizePhotoFrameWidthPercent(widthPercent)
+        value.backgroundBlurPercent = normalizePhotoFrameBackdropPercent(backgroundBlurPercent)
+        value.backgroundMaskPercent = normalizePhotoFrameBackdropPercent(backgroundMaskPercent)
+        value.showAddress = false
+        value.datePattern = androidNormalizedDatePattern(datePattern)
+        value.timePattern = androidNormalizedTimePattern(timePattern)
+        return value
+    }
 
     private enum CodingKeys: String, CodingKey { case showDate, showTime, showFocalLength, showExposure, showBrand, showModel, showLensModel, showCoordinates, showAltitude, showAddress, showCity, showRegion, brandStyle, widthPercent, backgroundBlurPercent, backgroundMaskPercent, datePattern, timePattern }
     init() {}
@@ -694,10 +722,13 @@ struct PhotoEffectsSettings: Codable, Equatable, Sendable {
         result.favoriteFilterIDs = draft.favoriteFilterIDs
         result.favoriteFrameEffects = draft.favoriteFrameEffects
         result.favoriteFramePresets = draft.favoriteFramePresets
-        if !photoEffectModuleIsVisible(draft.photoEffectModules, .grain) {
-            result.photoGrain.intensityPercent = result.grainIntensities[result.photoGrain.style.rawValue] ?? result.photoGrain.normalizedIntensity
+        let modules = normalizePhotoEffectModules(draft.photoEffectModules)
+        if modules != result.photoEffectModules {
+            if !photoEffectModuleIsVisible(modules, .grain) {
+                result.photoGrain.intensityPercent = result.grainIntensities[result.photoGrain.style.rawValue] ?? result.photoGrain.normalizedIntensity
+            }
+            result.applyModuleVisibility(modules)
         }
-        result.applyModuleVisibility(draft.photoEffectModules)
         result.metadataByPreset = draft.metadataByPreset
         result.metadata = result.metadataByPreset[result.photoFramePreset.rawValue]
             ?? PhotoFrameMetadataSettings.defaults(for: result.photoFramePreset)
@@ -809,7 +840,7 @@ func androidPhotoFrameOutputName(sourceName: String, settings: PhotoEffectsSetti
     let renderedWatermark = androidWatermarkForBorderMode(watermarkPreference, borderEnabled: borderEnabled)
     // Match the renderer's captured active recipe. Per-preset editor memory
     // can contain an older draft and must not claim different pixels match.
-    let metadata = borderEnabled ? settings.metadata : PhotoFrameMetadataSettings.defaults(for: preset)
+    let metadata = borderEnabled ? settings.metadata.normalized : PhotoFrameMetadataSettings.defaults(for: preset)
     let filter = settings.photoFilterEnabled ? settings.selectedFilter : nil
     let watermarkSuffix: String
     if borderEnabled || renderedWatermark.enabled {
@@ -830,13 +861,13 @@ func androidPhotoFrameOutputName(sourceName: String, settings: PhotoEffectsSetti
     } else {
         style = "watermark"
     }
-    let stem = URL(fileURLWithPath: sourceName).deletingPathExtension().lastPathComponent
+    let stem = photoEffectSourceStem(sourceName)
     return "\(stem)_\(style)\(watermarkSuffix)\(filterSuffix).jpg"
 }
 
-/// TransferViewModel.kt effectivePhotoFrameWatermark. The caller captures this
-/// value at enqueue, and previews use the same policy without writing it back
-/// to the user's saved preferences. Renderers never read the live entitlement.
+/// TransferViewModel.kt effectivePhotoFrameWatermark. The transfer worker
+/// resolves it for lookup and rendering together. Previews and local batches
+/// use the same policy without writing it back to the saved preferences.
 func effectivePhotoFrameWatermark(isPro: Bool, preference: PhotoFrameWatermark,
                                  borderEnabled: Bool = true) -> PhotoFrameWatermark {
     var value = isPro ? preference : PhotoFrameWatermark(opacityPercent: 80)
@@ -873,6 +904,7 @@ struct PhotoColorEffectEditorVisibility: Equatable {
 
 func effectivePhotoEffectsSettings(_ preference: PhotoEffectsSettings, isPro: Bool) -> PhotoEffectsSettings {
     var value = preference
+    value.metadata = preference.metadata.normalized
     value.photoGrain = preference.photoGrain.normalized
     let modules = effectivePhotoEffectModules(preference.photoEffectModules, isPro: isPro)
     value.photoEffectModules = modules
@@ -907,7 +939,7 @@ private func androidPhotoPlacement(_ position: PhotoFrameWatermarkPosition) -> B
     }
 }
 
-private func androidFramePresetSuffix(_ preset: PhotoFramePreset) -> String {
+func androidFramePresetSuffix(_ preset: PhotoFramePreset) -> String {
     switch preset {
     case .mist: return "mist"
     case .cinema: return "dark"
@@ -943,9 +975,7 @@ private func androidResolvedWatermarkPosition(_ preset: PhotoFramePreset, _ requ
     switch preset {
     case .plaque: return .left
     case .immersive: return .auto
-    case .brandInset, .brandGallery, .classicSignature, .colorArchive, .filmEdge: return .photoBottomRight
-    case .filmNegative, .parameterPoster: return .center
-    case .galleryMat, .filmGallery: return .center
+    case .brandInset, .brandGallery: return .photoBottomRight
     default: return .center
     }
 }
@@ -977,14 +1007,14 @@ private func androidWatermarkOpacityToken(_ value: Int) -> String {
 
 private func androidNormalizedDatePattern(_ value: String) -> String {
     let allowed = ["yyyy-MM-dd", "yyyy/MM/dd", "yyyy.MM.dd", "MM-dd-yyyy"]
-    return allowed.contains(value.trimmingCharacters(in: .whitespacesAndNewlines))
-        ? value.trimmingCharacters(in: .whitespacesAndNewlines) : "yyyy-MM-dd"
+    let trimmed = trimmedAndroidPhotoEffectText(value)
+    return allowed.contains(trimmed) ? trimmed : "yyyy-MM-dd"
 }
 
 private func androidNormalizedTimePattern(_ value: String) -> String {
     let allowed = ["HH:mm", "HH:mm:ss", "HH.mm", "HH.mm.ss"]
-    return allowed.contains(value.trimmingCharacters(in: .whitespacesAndNewlines))
-        ? value.trimmingCharacters(in: .whitespacesAndNewlines) : "HH:mm:ss"
+    let trimmed = trimmedAndroidPhotoEffectText(value)
+    return allowed.contains(trimmed) ? trimmed : "HH:mm:ss"
 }
 
 private func androidMetadataFingerprintToken(_ preset: PhotoFramePreset, _ metadata: PhotoFrameMetadataSettings) -> String? {
@@ -992,13 +1022,12 @@ private func androidMetadataFingerprintToken(_ preset: PhotoFramePreset, _ metad
     var rendered = metadata
     if !rendered.showDate { rendered.datePattern = defaults.datePattern }
     if !rendered.showTime { rendered.timePattern = defaults.timePattern }
-    rendered.datePattern = androidNormalizedDatePattern(rendered.datePattern)
-    rendered.timePattern = androidNormalizedTimePattern(rendered.timePattern)
-    rendered.showAddress = false
-    rendered.widthPercent = preset == .immersive ? 100 : normalizePhotoFrameWidthPercent(rendered.widthPercent)
+    if preset == .immersive { rendered.widthPercent = 100 }
     let supportsBackdrop = preset.supportsBackdropControls
-    rendered.backgroundBlurPercent = supportsBackdrop ? normalizePhotoFrameBackdropPercent(rendered.backgroundBlurPercent) : 100
-    rendered.backgroundMaskPercent = supportsBackdrop ? normalizePhotoFrameBackdropPercent(rendered.backgroundMaskPercent) : 100
+    if !supportsBackdrop {
+        rendered.backgroundBlurPercent = 100
+        rendered.backgroundMaskPercent = 100
+    }
     guard rendered != defaults else { return nil }
     return PhotoEffectsStore.encodeAndroidMetadata([preset.rawValue: rendered])
 
@@ -1517,6 +1546,11 @@ final class PhotoEffectsStore: ObservableObject {
             }
         }
         result.applyModuleVisibility(value.photoEffectModules)
+        if scope == .cameraTransfer {
+            // TransferState restores the committed decoration switch separately
+            // from the saved border and watermark preferences.
+            result.photoFrameEnabled = value.photoFrameEnabled
+        }
         var watermark = result.watermark
         let candidateHash = watermark.imageHash?.lowercased()
         let validHash: String?
@@ -1593,13 +1627,7 @@ final class PhotoEffectsStore: ObservableObject {
         result.favoriteFramePresets.formUnion(result.favoriteFrameEffects.map(\.preset))
         result.metadataByPreset = value.metadataByPreset.reduce(into: [:]) { partial, entry in
             guard let preset = PhotoFramePreset(rawValue: entry.key) else { return }
-            var metadata = entry.value
-            metadata.widthPercent = normalizePhotoFrameWidthPercent(metadata.widthPercent)
-            metadata.backgroundBlurPercent = normalizePhotoFrameBackdropPercent(metadata.backgroundBlurPercent)
-            metadata.backgroundMaskPercent = normalizePhotoFrameBackdropPercent(metadata.backgroundMaskPercent)
-            metadata.showAddress = false
-            metadata.datePattern = androidNormalizedDatePattern(metadata.datePattern)
-            metadata.timePattern = androidNormalizedTimePattern(metadata.timePattern)
+            var metadata = entry.value.normalized
             if scope == .localPhotos {
                 metadata.showCoordinates = false
                 metadata.showAltitude = false

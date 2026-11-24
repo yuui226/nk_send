@@ -66,13 +66,37 @@ func queuePillVisibilityFeather(width: CGFloat, naturalWidth: CGFloat, transitio
     return fraction * fraction * (3 - 2 * fraction)
 }
 
+// Android Format.kt uses Locale.US, fixed precision and round-half-up.
+private let transferOneDecimal = FloatingPointFormatStyle<Double>.number.grouping(.never)
+    .precision(.fractionLength(1)).rounded(rule: .toNearestOrAwayFromZero)
+private let transferTwoDecimals = transferOneDecimal.precision(.fractionLength(2))
+private let transferUnitsLocale = Locale(identifier: "en_US_POSIX")
+
 func transferSpeedText(_ bytesPerSecond: Int64) -> String {
-    let speed = max(0, bytesPerSecond)
-    switch speed {
-    case ..<1024: return "\(speed) B/s"
-    case ..<(1024 * 1024): return String(format: "%.1f KB/s", Double(speed) / 1024)
-    default: return String(format: "%.1f MB/s", Double(speed) / (1024 * 1024))
+    let style = transferOneDecimal.locale(transferUnitsLocale)
+    switch bytesPerSecond {
+    case ..<1024: return "\(bytesPerSecond) B/s"
+    case ..<(1024 * 1024): return "\((Double(bytesPerSecond) / 1024).formatted(style)) KB/s"
+    default: return "\((Double(bytesPerSecond) / (1024 * 1024)).formatted(style)) MB/s"
     }
+}
+
+func transferFileSizeText(_ bytes: UInt64) -> String {
+    switch bytes {
+    case ..<1024: return "\(bytes) B"
+    case ..<(1024 * 1024): return "\(bytes / 1024) KB"
+    case ..<(1024 * 1024 * 1024):
+        let megabytes = Double(bytes) / (1024 * 1024)
+        return "\(megabytes.formatted(transferOneDecimal.locale(transferUnitsLocale))) MB"
+    default:
+        let gigabytes = Double(bytes) / (1024 * 1024 * 1024)
+        return "\(gigabytes.formatted(transferTwoDecimals.locale(transferUnitsLocale))) GB"
+    }
+}
+
+func completedTransferSpeedText(_ megabytesPerSecond: Double, locale: Locale = .current) -> String {
+    // TransferScreen uses the system locale for the completed Float sample.
+    "\(Double(Float(megabytesPerSecond)).formatted(transferOneDecimal.locale(locale))) MB/s"
 }
 
 struct QueuePillContentMotion {

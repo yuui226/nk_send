@@ -19,15 +19,18 @@ final class RemotePhotoReviewLifetime: ObservableObject {
 /// One projection per accepted catalog snapshot, shared by page construction
 /// and the RAW/JPEG title. Capture identity stays independent of preferred IO.
 final class RemoteReviewDisplaySnapshot {
+    let id = UUID()
     let files: [CameraFile]
     let captureByHandle: [UInt32: UInt32]
     let photosByPreferredHandle: [UInt32: RemoteReviewPhoto]
-    init(_ photos: [RemoteReviewPhoto]) {
+    init(_ items: [RemoteReviewListItem]) {
+        let photos = items.map(\.photo)
         files = photos.map(\.file)
         photosByPreferredHandle = Dictionary(uniqueKeysWithValues: zip(files, photos).map { ($0.0.id, $0.1) })
         var identities: [UInt32: UInt32] = [:]
-        for photo in photos {
-            for file in photo.files { identities[file.id] = photo.id }
+        for item in items {
+            identities[item.key] = item.key
+            for file in item.photo.files { identities[file.id] = item.key }
         }
         captureByHandle = identities
     }
@@ -40,26 +43,24 @@ struct RemoteReviewListItem: Equatable {
     var file: CameraFile { photo.file }
 }
 
-func remoteReviewDistinct(_ items: [RemoteReviewListItem]) -> [RemoteReviewListItem] {
-    var seen = Set<UInt32>()
-    return items.filter { seen.insert($0.key).inserted }
+/// Match the photo list's date order and retain page identity across JPG/RAW changes.
+func remoteReviewRows(_ photos: [RemoteReviewPhoto], preserving previous: [RemoteReviewListItem]) -> [RemoteReviewListItem] {
+    var keys: [UInt32: UInt32] = [:]
+    for item in previous {
+        keys[item.key] = item.key
+        keys[item.file.id] = item.key
+    }
+    let byHandle = Dictionary(uniqueKeysWithValues: photos.map { ($0.file.id, $0) })
+    return PhotoCatalogGrouping.byCaptureDay(photos.map(\.file)).flatMap(\.files).compactMap { file in
+        guard let photo = byHandle[file.id] else { return nil }
+        let key = photo.files.lazy.compactMap { keys[$0.id] }.first ?? photo.id
+        return RemoteReviewListItem(key: key, photo: photo)
+    }
 }
 
-/// RemotePhotoReview's poll merge. Newest rows stay first; a reused key replaces
-/// the older copy instead of inserting a second page.
-func remoteReviewFollowMerge(
-    existing: [RemoteReviewListItem],
-    recent: [RemoteReviewListItem],
-    incoming: [RemoteReviewPhoto],
-    preferredKeys: [UInt32: UInt32]
-) -> (items: [RemoteReviewListItem], recent: [RemoteReviewListItem], newestChanged: Bool) {
-    let head = incoming.map { photo in
-        let reused = photo.files.lazy.compactMap { preferredKeys[$0.id] }.first
-        return RemoteReviewListItem(key: reused ?? photo.id, photo: photo)
-    }
-    let newestChanged = head.first?.key != existing.first?.key
-    let nextRecent = remoteReviewDistinct(head + recent)
-    return (remoteReviewDistinct(nextRecent + existing), nextRecent, newestChanged)
+func remoteReviewShouldFollow(previous: [RemoteReviewListItem], next: [RemoteReviewListItem], added: Set<UInt32>) -> Bool {
+    guard let newest = next.first, newest.key != previous.first?.key else { return false }
+    return newest.photo.files.allSatisfy { added.contains($0.id) }
 }
 
 /// RemotePhotoReview.kt: a frozen catalog per opening, one compatibility stop,
@@ -78,7 +79,7 @@ final class RemotePhotoReviewModel: ObservableObject {
     private var displayCache: RemoteReviewDisplaySnapshot?
     var displaySnapshot: RemoteReviewDisplaySnapshot {
         if let displayCache { return displayCache }
-        let result = RemoteReviewDisplaySnapshot(photos)
+        let result = RemoteReviewDisplaySnapshot(displayed)
         displayCache = result
         return result
     }
@@ -98,8 +99,6 @@ final class RemotePhotoReviewModel: ObservableObject {
     private var restartRequired = false
     private var closing = false
     private var displayed: [RemoteReviewListItem] = []
-    private var recent: [RemoteReviewListItem] = []
-    private var knownHandles = Set<UInt32>()
 
     init(frames: RemoteReviewFrameGate,
          openCatalog: @escaping () async throws -> RemoteReviewCatalog,
@@ -137,9 +136,7 @@ final class RemotePhotoReviewModel: ObservableObject {
         active = true
         onActiveChanged(true)
         pollTask?.cancel()
-        recent = []
         displayed = []
-        knownHandles = []
         if followRevision != 0 { followRevision = 0 }
         if !photos.isEmpty { photos = [] }
         catalog = nil
@@ -187,8 +184,7 @@ final class RemotePhotoReviewModel: ObservableObject {
         try Task.checkCancellation()
         guard current(id) else { throw CancellationError() }
         catalog = snapshot
-        knownHandles = snapshot.handles
-        replaceDisplayed(result.map { RemoteReviewListItem(key: $0.id, photo: $0) })
+        replaceDisplayed(remoteReviewRows(result, preserving: displayed))
         if hasMore != more { hasMore = more }
         startFollowPolling(id)
     }
@@ -204,9 +200,8 @@ final class RemotePhotoReviewModel: ObservableObject {
                 let result = try await catalog.loadNextPage()
                 let more = await catalog.hasMore
                 try Task.checkCancellation()
-                guard current(id) else { return }
-                let page = result.map { RemoteReviewListItem(key: $0.id, photo: $0) }
-                replaceDisplayed(remoteReviewDistinct(recent + page))
+                guard current(id), self.catalog === catalog else { return }
+                replaceDisplayed(remoteReviewRows(result, preserving: displayed))
                 if hasMore != more { hasMore = more }
             } catch is CancellationError { }
             catch { if current(id) { failed = true } }
@@ -260,41 +255,38 @@ final class RemotePhotoReviewModel: ObservableObject {
 
     private func replaceDisplayed(_ items: [RemoteReviewListItem]) {
         let next = items.map(\.photo)
-        if displayed != items { displayed = items }
+        if displayed != items { displayed = items; displayCache = nil }
         if photos != next { photos = next }
     }
 
-    /// Every 1.5s, prepend captures that were not in the frozen handle set.
-    /// A busy camera is ignored until the next poll. Follow only advances when
-    /// the newest row actually changes.
+    /// Poll every 1.5s. Rebuild the displayed window when handles change,
+    /// including removals. Only genuinely new captures advance follow.
     private func startFollowPolling(_ id: UUID) {
         pollTask?.cancel()
         pollTask = Task { [self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(1500)) }
                 catch { return }
-                guard current(id), !loading else { continue }
-                let existing = displayed
-                let known = knownHandles
+                guard current(id), !loading, let previous = catalog else { continue }
                 do {
                     let fresh = try await openCatalog()
-                    guard current(id), !loading else { continue }
-                    let freshHandles = fresh.handles
-                    if freshHandles.contains(where: { !known.contains($0) }) {
-                        let preferred = Dictionary(existing.map { ($0.file.id, $0.key) }, uniquingKeysWith: { first, _ in first })
-                        let added = freshHandles.lazy.filter { !known.contains($0) }.count
-                        let page = try await fresh.loadNextPage(pageSize: max(12, added))
-                        guard current(id), !loading else { continue }
-                        // Merge onto the list as it stands after the read. A page loaded
-                        // while the catalog was opening stays in front of the older rows.
-                        let merged = remoteReviewFollowMerge(existing: displayed, recent: recent,
-                            incoming: page, preferredKeys: preferred)
-                        recent = merged.recent
-                        replaceDisplayed(merged.items)
-                        if merged.newestChanged && followLatest { followRevision += 1 }
+                    guard current(id), !loading, catalog === previous,
+                          fresh.handles != previous.handles else { continue }
+                    let added = fresh.handles.subtracting(previous.handles)
+                    let loadedCount = displayed.count
+                    await fresh.inheritReadCache(from: previous)
+                    let page = try await fresh.loadNextPage(pageSize: max(12, loadedCount + added.count))
+                    let more = await fresh.hasMore
+                    guard !Task.isCancelled, current(id), !loading, catalog === previous,
+                          displayed.count == loadedCount else { continue }
+                    let next = remoteReviewRows(page, preserving: displayed)
+                    if followLatest && remoteReviewShouldFollow(previous: displayed, next: next, added: added) {
+                        followRevision += 1
                     }
-                    guard current(id) else { continue }
-                    knownHandles = freshHandles
+                    catalog = fresh
+                    replaceDisplayed(next)
+                    if hasMore != more { hasMore = more }
+                    if failed { failed = false }
                 } catch is CancellationError { return }
                 catch { }
             }

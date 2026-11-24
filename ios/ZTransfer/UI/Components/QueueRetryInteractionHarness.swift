@@ -112,7 +112,9 @@ struct QueueRetryInteractionHarness: View {
     private func addLocal(_ ids: [Int]) {
         do {
             for id in ids { try Data(repeating: 1, count: 10).write(to: root.appendingPathComponent(fixtureName(id))) }
-            originals.refreshTransferredIDs(directory: root, storageMode: .unified)
+            // Fixture writes bypass the queue's publication event. Explicitly
+            // rescan so the completed initial scan cannot hide the new files.
+            originals.refreshTransferredIDs(directory: root, storageMode: .unified, resetDirectoryIndex: true)
         } catch { fixtureError = error.localizedDescription }
     }
 }

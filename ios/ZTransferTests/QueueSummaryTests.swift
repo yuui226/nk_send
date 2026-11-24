@@ -146,6 +146,18 @@ final class QueueSummaryTests: XCTestCase {
         XCTAssertTrue(generationRowSnapshots(previous: [], tasks: [], allTasks: tasks.map { finished($0) }).isEmpty)
     }
 
+    func testGenerationDepartureFreezesOnlyTheCurrentClockSegment() {
+        var running = task(1, generating: true, start: 100)
+        let sample = GenerationRowClockSample(startedAt: 100, elapsedMs: 350)
+        XCTAssertEqual(generationRowElapsed(running, phase: .exiting, sample: sample), 350)
+        running.pauseFrameGeneration(now: 500)
+        XCTAssertNil(generationRowElapsed(running, phase: .exiting, sample: sample))
+        running.startFrameGeneration(now: 1_000)
+        XCTAssertNil(generationRowElapsed(running, phase: .active, sample: sample))
+        running.finishFrameGeneration(now: 1_200, savedOutput: true)
+        XCTAssertEqual(generationRowElapsed(running, phase: .succeeded, sample: sample), 600)
+    }
+
     func testGenerationMotionExactTimingsAndLowerExitTravel() {
         var row = GenerationRowMotion(position: 1, height: 46)
         row.update(position: 1, height: 46, phase: .active)

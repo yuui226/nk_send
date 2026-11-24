@@ -256,6 +256,8 @@ private struct QueueGenerationAnimatedRow: View {
     }
     var body: some View {
         QueueGenerationRowFrame(animator: animator, row: row, geometry: geometry, active: active)
+            .accessibilityElement(children: .contain)
+            .accessibilityValue(row.phase.completed ? AppLocalized.resource("done") : "")
             .accessibilityHidden(row.phase.retiring || row.position >= 2)
             .accessibilityIdentifier("queue_generation_task_\(row.id)")
             .onAppear { update(input) }
@@ -275,6 +277,7 @@ private struct QueueGenerationRowFrame: View {
     let geometry: QueueSummaryGeometry
     let active: Bool
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.displayScale) private var displayScale
     var body: some View {
         let color = ZTransferColors.primaryText.mix(with: ZTransferColors.statusConnected, by: Double(animator.motion.success.value), scheme: scheme)
         Group {
@@ -291,7 +294,7 @@ private struct QueueGenerationRowFrame: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading).frame(height: geometry.row, alignment: geometry.stackedTime ? .topLeading : .leading)
-        .offset(y: CGFloat(animator.motion.top.value))
+        .offset(y: floor(CGFloat(animator.motion.top.value) * displayScale + 0.5) / displayScale)
         .opacity(Double(animator.motion.alpha.value))
         .transaction { $0.animation = nil }
     }
@@ -301,26 +304,22 @@ private struct QueueSummaryGenerationTime: View {
     let task: TransferQueueItem
     let phase: GenerationRowPhase
     let active: Bool
-    @State private var lastElapsed: Int64?
+    @State private var lastSample: GenerationRowClockSample?
     var body: some View {
         Group {
-            if active && !phase.frozen && task.frameGenerationStartedAtElapsedMs != nil {
+            if active, !phase.frozen, let startedAt = task.frameGenerationStartedAtElapsedMs {
                 TimelineView(.periodic(from: .now, by: 0.2)) { _ in
                     let elapsed = task.displayedFrameGenerationElapsedMs(now: PhotoGenerationClock.now())
-                    label(elapsed).onAppear { lastElapsed = elapsed }.onChange(of: elapsed) { lastElapsed = $0 }
+                    let sample = elapsed.map { GenerationRowClockSample(startedAt: startedAt, elapsedMs: $0) }
+                    label(elapsed).onAppear { lastSample = sample }.onChange(of: sample) { lastSample = $0 }
                 }
-            } else { label(phase.frozen ? (task.frameGenerationElapsedMs ?? lastElapsed) : nil) }
+            } else { label(generationRowElapsed(task, phase: phase, sample: lastSample)) }
         }
     }
     private func label(_ elapsed: Int64?) -> some View {
-        TransferInfoPill(text: elapsed.map(queueSummaryDuration) ?? "", color: ZTransferColors.accentPurple,
+        TransferInfoPill(text: elapsed.map(formatTransferQueueDuration) ?? "", color: ZTransferColors.accentYellow,
                          waiting: elapsed == nil, compact: true, allowsTruncation: false)
     }
-}
-
-func queueSummaryDuration(_ milliseconds: Int64) -> String {
-    let value = max(0, milliseconds)
-    return value < 60_000 ? String(format: "%.1fs", Double(value) / 1000) : String(format: "%dm%02ds", value / 60_000, value % 60_000 / 1000)
 }
 
 private struct QueueSummaryFilename: View {
@@ -329,7 +328,11 @@ private struct QueueSummaryFilename: View {
     var color: Color?
     @StateObject private var clock = QueueSummaryFilenameClock()
     var body: some View {
-        TransferFileTitle(name: includeExtension ? task.file.fileName : (task.file.fileName as NSString).deletingPathExtension,
+        let name = task.file.fileName
+        let scalars = name.unicodeScalars
+        let stemEnd = scalars.lastIndex(of: ".") ?? scalars.endIndex
+        let displayedName = includeExtension ? name : String(scalars[..<stemEnd])
+        TransferFileTitle(name: displayedName,
                           cancelled: false, style: .labelMedium, color: color, accessibilityName: task.file.fileName)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityLabel(task.file.fileName)

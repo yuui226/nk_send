@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 
@@ -307,6 +308,7 @@ private struct PhotoListSessionTaskID: Equatable {
     @State private var previewAnchor: PhotoPreviewAnchorBounds?
     @State private var previewExpandedBurstIDs: Set<String> = []
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.scenePhase) private var scenePhase
     @State private var remoteEntryAtTop = true
     private var storageMode: TransferStorageMode {
         TransferStorageMode.restored(
@@ -323,6 +325,10 @@ private struct PhotoListSessionTaskID: Equatable {
         saveDestination == .photoLibrary ? .unified : storageMode
     }
     private var indexedTransferDirectory: URL? { saveDestination.transferRoot(userDirectory: directoryStore.directoryURL) }
+    private var pendingAlbumFiles: [CameraFile] {
+        guard saveDestination == .photoLibrary else { return [] }
+        return queueModel.snapshot.items.filter { $0.status == .waiting || $0.canRetry }.map(\.file)
+    }
     @State private var photoListScrollProxy: ScrollViewProxy?
     @State private var previewReturnFileID: UInt32?
     @State private var previewReturnNonce = 0
@@ -954,11 +960,17 @@ private struct PhotoListSessionTaskID: Equatable {
             // Android retains this demand when Settings opens before the
             // first metadata batch and retries when a candidate appears.
             if effectPreviewRequested { requestEffectPreview() }
-            refreshTransferIndex()
+            if saveDestination == .folder { refreshTransferIndex() }
+        }
+        .onChange(of: model.availableFiles) { _ in
+            if saveDestination == .photoLibrary { refreshTransferIndex() }
+        }
+        .onChange(of: pendingAlbumFiles) { _ in
+            if saveDestination == .photoLibrary { refreshTransferIndex() }
         }
         .onReceive(directoryStore.selectionChanges) { directory in
             guard saveDestination == .folder else { return }
-            queueModel.attach(session: transferSession, directory: directory)
+            queueModel.attach(session: transferSession, directory: directory, resetDirectoryIndex: true)
             refreshTransferIndex(reset: true)
         }
         .onChange(of: storageModeRaw) { _ in
@@ -967,6 +979,13 @@ private struct PhotoListSessionTaskID: Equatable {
         .onChange(of: saveDestinationRaw) { _ in
             queueModel.attach(session: transferSession, directory: indexedTransferDirectory)
             refreshTransferIndex(reset: true)
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active, saveDestination == .photoLibrary { refreshTransferIndex() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: PhotoLibraryTransferChanges.changed)
+            .debounce(for: .milliseconds(350), scheduler: RunLoop.main)) { _ in
+            if saveDestination == .photoLibrary { refreshTransferIndex() }
         }
         .onReceive(NotificationCenter.default.publisher(for: FreeUsageStore.changed)) { notification in
             guard let left = notification.userInfo?["threshold"] as? Int else { return }
@@ -1777,10 +1796,9 @@ private struct PhotoListSessionTaskID: Equatable {
 
     private func refreshTransferIndex(reset: Bool = false) {
         let directory = indexedTransferDirectory
-        model.refreshTransferredIDs(directory: directory, storageMode: effectiveStorageMode, resetDirectoryIndex: reset)
-        if saveDestination == .photoLibrary, let directory {
-            PhotoLibraryTransferLedger.shared.apply(to: queueModel.originalStore, root: directory)
-        }
+        if saveDestination == .photoLibrary { PhotoLibraryTransferChanges.start() }
+        model.refreshTransferredIDs(directory: directory, storageMode: effectiveStorageMode,
+                                    resetDirectoryIndex: reset, pendingAlbumFiles: pendingAlbumFiles)
     }
 
     private func showPhotoAccessHint() {

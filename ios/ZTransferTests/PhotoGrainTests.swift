@@ -218,6 +218,7 @@ final class PhotoGrainTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         await queue.attach(session: nil, directory: directory)
         var settings = PhotoEffectsSettings()
+        settings.photoFrameEnabled = true
         settings.photoGrain = .init(intensityPercent: 180, enabled: true, style: .coarse)
         let files = ["A.JPG", "B.NEF", "C.MOV"].enumerated().map { index, name in
             CameraFile(id: UInt32(index + 1), storageID: 1, format: 0x3801, size: 10,
@@ -227,13 +228,33 @@ final class PhotoGrainTests: XCTestCase {
         settings.photoGrain = .off
         let items = await queue.snapshot().items
         XCTAssertEqual(items.first?.effects?.photoGrain, .init(intensityPercent: 100, enabled: true, style: .coarse))
-        XCTAssertEqual(items[1].effects?.photoGrain, .off)
-        XCTAssertEqual(items[2].effects?.photoGrain, .off)
+        XCTAssertNil(TransferQueueCardText(item: items[1]).effectText)
+        XCTAssertNil(TransferQueueCardText(item: items[2]).effectText)
         await queue.withdrawPending()
         let retry = await queue.retry(id: items[0].id)
         XCTAssertNotNil(retry)
         let retried = await queue.snapshot().items.first { $0.id == retry }
         XCTAssertEqual(retried?.effects?.photoGrain, items[0].effects?.photoGrain)
+    }
+
+    func testEffectFilenameMatchesTheFullNameWithJVMCaseRules() {
+        var settings = PhotoEffectsSettings()
+        settings.photoFrameEnabled = true
+        settings.photoFrameBorderEnabled = true
+        let german = PhotoEffectOutputMatch(sourceName: "Straße.JPG", settings: settings, renderedPlace: nil)
+        XCTAssertTrue(german.matchesShortName("STRAẞE_f (2).JPG"))
+        XCTAssertFalse(german.matchesShortName("STRASSE_f.jpg"))
+        XCTAssertFalse(german.matchesShortName("Straße_f.jpg\n"))
+        let turkish = PhotoEffectOutputMatch(sourceName: "İ.JPG", settings: settings, renderedPlace: nil)
+        XCTAssertTrue(turkish.matchesShortName("ı_f.jpg"))
+    }
+
+    func testEffectOutputClassificationDoesNotTreatAnOriginalSuffixAsProof() {
+        XCTAssertFalse(PhotoEffectOutputMatch.isEffectOutput(name: "DSC_1_f.JPG") { nil })
+        XCTAssertTrue(PhotoEffectOutputMatch.isEffectOutput(name: "DSC_1_f (2).JPG") { String(repeating: "1", count: 64) })
+        XCTAssertFalse(PhotoEffectOutputMatch.isEffectOutput(name: "DSC_1_f (٢).JPG") { String(repeating: "1", count: 64) })
+        XCTAssertTrue(PhotoEffectOutputMatch.isEffectOutput(name: "DSC_1_watermark_w0123456789ab.jpg") { nil })
+        XCTAssertFalse(PhotoEffectOutputMatch.isEffectOutput(name: "DSC_1.JPG") { String(repeating: "1", count: 64) })
     }
 
     func testJPEGIdentityRoundTripRejectsWrongAndMalformedHeaders() throws {
@@ -245,29 +266,33 @@ final class PhotoGrainTests: XCTestCase {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
         try tagged.write(to: url)
-        XCTAssertEqual(PhotoEffectIdentityJPEG.read(from: url), identity)
+        XCTAssertEqual(try PhotoEffectIdentityJPEG.read(from: url), identity)
         try Data(tagged.prefix(9)).write(to: url)
-        XCTAssertNil(PhotoEffectIdentityJPEG.read(from: url))
+        XCTAssertNil(try PhotoEffectIdentityJPEG.read(from: url))
         XCTAssertNil(PhotoEffectIdentityJPEG.inserting("bad", into: jpeg))
         XCTAssertNil(PhotoEffectIdentityJPEG.inserting(identity, into: Data([0xff, 0xd8, 0xff, 0xe0, 0, 1])))
     }
 
     func testGrainOnlyRealExportDedupAndChangedStyle() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let frames = directory.appendingPathComponent("ztframes", isDirectory: true)
+        try FileManager.default.createDirectory(at: frames, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let source = directory.appendingPathComponent("DSC.JPG")
+        let source = directory.appendingPathComponent(".DSC.JPG")
         try XCTUnwrap(makeImage(width: 128, height: 96).jpegData(compressionQuality: 1)).write(to: source)
         var settings = PhotoEffectsSettings()
         settings.photoGrain = .init(intensityPercent: 72, enabled: true)
         let output = try await TransferQueue.renderFrameFile(source: source, settings: settings, directory: directory, metadata: nil)
-        XCTAssertEqual(output.lastPathComponent, "DSC_g.jpg")
+        XCTAssertEqual(output.deletingLastPathComponent().lastPathComponent, "ztframes")
+        XCTAssertEqual(output.lastPathComponent, ".DSC_g.jpg")
         XCTAssertEqual(TransferQueue.existingFrameURL(source: source, settings: settings, in: directory), output)
         settings.photoGrain.style = .coarse
         XCTAssertNil(TransferQueue.existingFrameURL(source: source, settings: settings, in: directory))
         let changed = try await TransferQueue.renderFrameFile(source: source, settings: settings, directory: directory, metadata: nil)
-        XCTAssertNotEqual(output, changed)
+        XCTAssertEqual(changed.lastPathComponent, ".DSC_g (1).jpg")
         XCTAssertEqual(TransferQueue.existingFrameURL(source: source, settings: settings, in: directory), changed)
+        try FileManager.default.removeItem(at: changed)
+        XCTAssertNil(TransferQueue.existingFrameURL(source: source, settings: settings, in: directory))
     }
 
     func testGrainPreviewUsesSmoothPhotoScalingWithoutTileSeams() throws {
@@ -355,7 +380,7 @@ final class PhotoGrainTests: XCTestCase {
         let identity = String(repeating: "c", count: 64)
         let tagged = try XCTUnwrap(PhotoEffectIdentityJPEG.inserting(identity, into: Data([0xff, 0xd8, 0xff, 0xda])))
         var normalReads = 0
-        XCTAssertEqual(PhotoEffectIdentityJPEG.read { count in
+        XCTAssertEqual(try PhotoEffectIdentityJPEG.read { count in
             normalReads += 1
             return Data(tagged.prefix(count))
         }, identity)
@@ -367,14 +392,14 @@ final class PhotoGrainTests: XCTestCase {
         extended.append(Data(repeating: 7, count: 65_533))
         extended.append(tagged.dropFirst(2))
         var offset = 0
-        XCTAssertEqual(PhotoEffectIdentityJPEG.read { count in
+        XCTAssertEqual(try PhotoEffectIdentityJPEG.read { count in
             let end = min(extended.count, offset + min(count, 137))
             defer { offset = end }
             return extended[offset..<end]
         }, identity)
 
         var supplied = 0
-        XCTAssertNil(PhotoEffectIdentityJPEG.read { count in
+        XCTAssertNil(try PhotoEffectIdentityJPEG.read { count in
             defer { supplied += count }
             var bytes = Data(repeating: 0xff, count: count)
             if supplied == 0 { bytes[1] = 0xd8 }
@@ -384,8 +409,12 @@ final class PhotoGrainTests: XCTestCase {
         var malformed = tagged
         malformed[6 + Data("ZTransfer.PhotoEffectIdentity\0v1\0".utf8).count] = 0x7a
         malformed.append(tagged.dropFirst(2))
-        XCTAssertNil(PhotoEffectIdentityJPEG.read { count in Data(malformed.prefix(count)) },
+        XCTAssertNil(try PhotoEffectIdentityJPEG.read { count in Data(malformed.prefix(count)) },
                      "Like Android, a corrupt matching identity does not accept a later marker")
+        let interrupted = POSIXError(.EINTR)
+        XCTAssertThrowsError(try PhotoEffectIdentityJPEG.read { _ in throw interrupted }) { error in
+            XCTAssertEqual((error as? POSIXError)?.code, .EINTR)
+        }
     }
 
     @MainActor func testRepeatedGrainPreviewEditsReleaseObsoleteImagesAndMeasureCost() async throws {
@@ -586,7 +615,7 @@ final class PhotoGrainLifecycleTests: XCTestCase {
         for index in 0..<3 {
             let file = directory.appendingPathComponent("batch-\(index).jpg")
             XCTAssertEqual(try Data(contentsOf: file), expected)
-            XCTAssertEqual(PhotoEffectIdentityJPEG.read(from: file), identity)
+            XCTAssertEqual(try PhotoEffectIdentityJPEG.read(from: file), identity)
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("replacement.jpg").path))
         model.select(photos) // Cancel the existing terminal-result timer.

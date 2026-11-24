@@ -437,6 +437,7 @@ private struct LocalEffectPreview: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
         .background(GeometryReader { proxy in
             Color.clear
+                .allowsHitTesting(false)
                 .onAppear { geometry.previewAnchor = proxy.frame(in: .global) }
                 .onChange(of: proxy.frame(in: .global)) { geometry.previewAnchor = $0 }
         })

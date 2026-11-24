@@ -1,6 +1,7 @@
 import XCTest
 import UIKit
 import ImageIO
+import os
 @testable import ZTransfer
 
 final class PhotoMetadataHeaderStoreTests: XCTestCase {
@@ -96,16 +97,21 @@ private actor MetadataTestLatch {
 }
 
 private actor CapturedHeaderTestCamera: TransferDownloading {
-    let header: Data
+    let header: Data?
     let supplementalResult: Data?
     let sourceBytes: Data?
+    let supplementalCancelled: Bool
+    let bodyID: String
+    let downloadingBodyID: String?
     let readRelease = MetadataTestLatch()
     private(set) var reads = 0
-    init(header: Data, supplementalResult: Data? = nil, sourceBytes: Data? = nil) {
+    init(header: Data?, supplementalResult: Data? = nil, sourceBytes: Data? = nil,
+         supplementalCancelled: Bool = false, bodyID: String = "pipeline-camera", downloadingBodyID: String? = nil) {
         self.header = header; self.supplementalResult = supplementalResult; self.sourceBytes = sourceBytes
+        self.supplementalCancelled = supplementalCancelled; self.bodyID = bodyID; self.downloadingBodyID = downloadingBodyID
     }
     func photoMetadataIdentity() async -> PhotoMetadataCameraIdentity? {
-        PhotoMetadataCameraIdentity(cacheIdentity: "Nikon\u{0}Z 30\u{0}pipeline-camera", session: "pipeline-session")
+        PhotoMetadataCameraIdentity(cacheIdentity: "Nikon\u{0}Z 30\u{0}\(bodyID)", session: "pipeline-session")
     }
     func download(file: CameraFile, to directory: URL, progress: (@Sendable (Double) -> Void)?) throws -> URL {
         let output = directory.appendingPathComponent(file.fileName)
@@ -115,8 +121,11 @@ private actor CapturedHeaderTestCamera: TransferDownloading {
     func downloadResult(file: CameraFile, to directory: URL, captureHeader: Bool,
                         progress: (@Sendable (TransferDownloadProgress) -> Void)?) throws -> CameraDownloadResult {
         let output = try download(file: file, to: directory, progress: nil)
+        let source = downloadingBodyID.map {
+            PhotoMetadataCameraIdentity(cacheIdentity: "Nikon\u{0}Z 30\u{0}\($0)", session: "download-session")
+        }
         return CameraDownloadResult(url: output, bytes: file.size, transferredBytes: file.size,
-            startedAt: .now, headerPrefix: captureHeader ? header : nil)
+            startedAt: .now, headerPrefix: captureHeader ? header : nil, metadataSource: captureHeader ? source : nil)
     }
     func frameMetadataHeader(file: CameraFile, expectedSource: PhotoMetadataCameraIdentity?) async throws -> Data? {
         let identity = await photoMetadataIdentity()
@@ -126,6 +135,7 @@ private actor CapturedHeaderTestCamera: TransferDownloading {
     func frameMetadataHeader(file: CameraFile) async throws -> Data? {
         reads += 1
         await readRelease.wait()
+        if supplementalCancelled { throw CancellationError() }
         return supplementalResult // A nil FAILED result is deliberately not cached.
     }
 }
@@ -141,9 +151,15 @@ private actor HoldingMetadataParser {
 }
 
 private actor SharedMetadataRenderProbe {
+    private let expectedModel: String?
     private(set) var calls = 0
+
+    init(expectedModel: String? = "Metadata test") {
+        self.expectedModel = expectedModel
+    }
+
     func render(_ source: URL, metadata: PhotoFrameMetadata?) throws -> URL {
-        XCTAssertEqual(metadata?.model, "Metadata test")
+        XCTAssertEqual(metadata?.model, expectedModel)
         calls += 1
         if calls == 1 { throw CocoaError(.fileWriteUnknown) }
         return source
@@ -273,6 +289,73 @@ final class PhotoMetadataPipelineTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(5))
         }
     }
+    func testFreshDownloadWithNoCapturedHeaderReadsCameraMetadata() async throws {
+        let root = try directory(), source = file(1)
+        let camera = CapturedHeaderTestCamera(header: nil, supplementalResult: try jpeg())
+        let queue = TransferQueue(premiumAccess: PremiumAccess(.lifetime), renderFrame: { input, _, _, metadata in
+            XCTAssertEqual(metadata?.model, "Metadata test")
+            return input
+        })
+        var effects = PhotoEffectsSettings()
+        effects.photoFrameEnabled = true
+        await camera.readRelease.open()
+        await queue.enqueue(source, effects: effects)
+        await queue.start(session: camera, directory: root)
+        try await wait { await queue.snapshot().items.first?.frameURL != nil }
+        let reads = await camera.reads
+        XCTAssertEqual(reads, 1)
+        await queue.closePhotoGeneration()
+    }
+
+    func testOriginalHeaderRemainsUsableWhenTheCameraChangesBeforePreparation() async throws {
+        for partial in [false, true] {
+            let root = try directory(), header = try jpeg()
+            let camera = CapturedHeaderTestCamera(header: header, supplementalResult: header,
+                bodyID: "replacement-body", downloadingBodyID: "original-body")
+            await camera.readRelease.open()
+            let queue = TransferQueue(premiumAccess: PremiumAccess(.lifetime), parseMetadata: { captured in
+                let parsed = PreparedPhotoMetadata.parse(try captured.read())
+                return partial ? .init(value: parsed.value, state: .partial) : parsed
+            }, renderFrame: { input, _, _, metadata in
+                XCTAssertEqual(metadata?.model, "Metadata test")
+                return input
+            })
+            var effects = PhotoEffectsSettings()
+            effects.photoFrameEnabled = true
+            await queue.enqueue(file(1), effects: effects)
+            await queue.start(session: camera, directory: root)
+            try await wait { await queue.snapshot().items.first?.frameURL != nil }
+            let item = await queue.snapshot().items[0]
+            let reads = await camera.reads
+            XCTAssertEqual(item.metadataCameraIdentity?.camera, "Nikon\u{0}Z 30\u{0}original-body")
+            XCTAssertEqual(item.metadataCameraIdentity?.session, "download-session")
+            XCTAssertEqual(item.sourceMetadataPrepared, !partial)
+            XCTAssertEqual(item.sourceMetadataSnapshot?.model, "Metadata test")
+            XCTAssertEqual(reads, 0)
+            await queue.closePhotoGeneration()
+        }
+    }
+
+    func testCancelledCameraMetadataReadDoesNotCancelTheGenerationTask() async throws {
+        let root = try directory(), source = file(1)
+        try Data(count: Int(source.size)).write(to: root.appendingPathComponent(source.fileName))
+        let camera = CapturedHeaderTestCamera(header: Data(), supplementalCancelled: true)
+        let queue = TransferQueue(premiumAccess: PremiumAccess(.lifetime), renderFrame: { input, _, _, metadata in
+            XCTAssertNil(metadata)
+            return input
+        })
+        var effects = PhotoEffectsSettings()
+        effects.photoFrameEnabled = true
+        await camera.readRelease.open()
+        await queue.enqueue(source, effects: effects)
+        await queue.start(session: camera, directory: root)
+        try await wait { await queue.snapshot().items.first?.frameURL != nil }
+        let finished = await queue.snapshot()
+        XCTAssertNil(finished.items.first?.frameError)
+        XCTAssertFalse(finished.items.first?.sourceMetadataPrepared ?? true)
+        await queue.closePhotoGeneration()
+    }
+
     func testBlockedParserDoesNotBlockDownloadsAndBudgetFailureUsesEmptyMetadata() async throws {
         let root = try directory(), header = try jpeg()
         let store = PhotoMetadataHeaderStore(directory: root.appendingPathComponent("spool"),
@@ -384,6 +467,46 @@ final class PhotoMetadataPipelineTests: XCTestCase {
         try await wait { let snapshot = await queue.snapshot(); return snapshot.items.count == 3 && !snapshot.isTransferring && snapshot.items.allSatisfy { !$0.isGeneratingFrame && $0.status != .waiting } }
         let retriedReads = await camera.reads
         XCTAssertEqual(retriedReads, 2)
+        await queue.closePhotoGeneration()
+    }
+
+    func testRetryKeepsPartialMetadataWhenOriginalCameraIsUnavailable() async throws {
+        let root = try directory(), header = try jpeg()
+        let camera = CapturedHeaderTestCamera(header: header)
+        let otherCamera = CapturedHeaderTestCamera(header: header, supplementalResult: header, bodyID: "other-body")
+        let renderer = SharedMetadataRenderProbe()
+        let queue = TransferQueue(premiumAccess: PremiumAccess(.lifetime), parseMetadata: { captured in
+            let result = PreparedPhotoMetadata.parse(try captured.read())
+            return PreparedPhotoMetadata(value: result.value, state: .partial)
+        }, renderFrame: { source, _, _, metadata in
+            try await renderer.render(source, metadata: metadata)
+        })
+        var effects = PhotoEffectsSettings()
+        effects.photoFrameEnabled = true
+        let queued = await queue.enqueue(file(1), effects: effects)
+        let id = try XCTUnwrap(queued)
+        await camera.readRelease.open()
+        await otherCamera.readRelease.open()
+        await queue.start(session: camera, directory: root)
+        try await wait {
+            let snapshot = await queue.snapshot()
+            return !snapshot.isTransferring && snapshot.items.first?.frameError != nil
+        }
+        let failed = await queue.snapshot().items[0]
+        XCTAssertFalse(failed.sourceMetadataPrepared)
+        XCTAssertEqual(failed.sourceMetadataSnapshot?.model, "Metadata test")
+
+        await queue.attach(session: otherCamera, directory: root)
+        let replacement = await queue.retry(id: id)
+        XCTAssertNotNil(replacement)
+        try await wait { await queue.snapshot().items.first?.frameURL != nil }
+        let retried = await queue.snapshot().items[0]
+        let originalReads = await camera.reads, replacementReads = await otherCamera.reads
+        XCTAssertFalse(retried.sourceMetadataPrepared)
+        XCTAssertEqual(retried.sourceMetadataSnapshot, failed.sourceMetadataSnapshot)
+        XCTAssertEqual(retried.metadataCameraIdentity, failed.metadataCameraIdentity)
+        XCTAssertEqual(originalReads, 1)
+        XCTAssertEqual(replacementReads, 0)
         await queue.closePhotoGeneration()
     }
 }
@@ -528,6 +651,55 @@ extension PhotoMetadataPipelineTests {
             await queue.closePhotoGeneration()
         }
     }
+
+    func testFrameDestinationPrunesStaleFilesAndIsRepreparedOnlyOnRetry() async throws {
+        let root = try directory(), original = try jpeg()
+        let frames = root.appendingPathComponent("ztframes", isDirectory: true)
+        try FileManager.default.createDirectory(at: frames, withIntermediateDirectories: false)
+        let stale = frames.appendingPathComponent(".nkframe_previous.jpg")
+        let active = frames.appendingPathComponent(PhotoFrameTemporaryFiles.makeName())
+        for url in [stale, active] { try Data([1]).write(to: url) }
+        let file = CameraFile(id: 1, storageID: 1, format: 0x3801, size: UInt64(original.count),
+                              fileName: "DSC_1.JPG", captureDate: nil, isProtected: false)
+        let source = root.appendingPathComponent(file.fileName)
+        try original.write(to: source)
+        let firstRender = OSAllocatedUnfairLock(initialState: true)
+        let queue = TransferQueue(premiumAccess: PremiumAccess(.lifetime), generationNow: {
+            let shouldRemove = firstRender.withLock { first in
+                defer { first = false }
+                return first
+            }
+            if shouldRemove {
+                XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path))
+                XCTAssertTrue(FileManager.default.fileExists(atPath: active.path))
+                do { try FileManager.default.removeItem(at: frames) }
+                catch { XCTFail("Could not remove the test destination: \(error)") }
+            }
+            return PhotoGenerationClock.now()
+        })
+        var effects = PhotoEffectsSettings()
+        effects.photoFrameEnabled = true
+        effects.photoFrameBorderEnabled = false
+        let enqueued = await queue.enqueue(file, effects: effects)
+        let id = try XCTUnwrap(enqueued)
+        await queue.start(session: nil, directory: root)
+        try await wait { await queue.snapshot().items.first?.frameError != nil }
+        let failed = await queue.snapshot().items[0]
+        XCTAssertEqual(failed.status, .completed)
+        XCTAssertEqual(failed.frameError, AppLocalized.resource("error_dir_invalid"))
+        XCTAssertNil(failed.frameGenerationElapsedMs)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: frames.path))
+        XCTAssertEqual(try Data(contentsOf: source), original)
+
+        let retried = await queue.retry(id: id)
+        XCTAssertNotNil(retried)
+        try await wait { await queue.snapshot().items.first?.frameURL != nil }
+        let finished = await queue.snapshot().items[0]
+        XCTAssertNil(finished.elapsedMs)
+        XCTAssertNotNil(finished.frameGenerationElapsedMs)
+        XCTAssertEqual(try Data(contentsOf: source), original)
+        await queue.closePhotoGeneration()
+    }
 }
 
 private actor HoldingCropRenderer {
@@ -549,21 +721,12 @@ extension PhotoMetadataPipelineTests {
             rect: .init(left: 0, top: 0, right: 16, bottom: 16)))
     }
 
-    func testAllOriginalPathsContinueSecondDownloadWhileCropIsBlocked() async throws {
-        for route in ["local", "partial", "download"] {
+    func testLocalAndNewOriginalContinueSecondDownloadWhileJPEGCropIsBlocked() async throws {
+        for usesLocalOriginal in [true, false] {
             let root = try directory(), header = try jpeg()
-            let first: CameraFile
-            if route == "partial" {
-                // Only videos can legitimately reach complete-part recovery.
-                // Inject the crop renderer to exercise this queue branch without
-                // weakening the production JPEG-only/no-photo-resume policy.
-                first = CameraFile(id: 1, storageID: 1, format: 0x300d, size: 10,
-                    fileName: "DSC_1.MOV", captureDate: "20261016T000000", isProtected: false)
-                try Data(repeating: 4, count: 10).write(to: root.appendingPathComponent(
-                    transferPartialFileName(size: first.size, captureDate: first.captureDate, fileName: first.fileName)))
-            } else {
-                first = file(1)
-                if route == "local" { try Data(repeating: 4, count: 10).write(to: root.appendingPathComponent(first.fileName)) }
+            let first = file(1)
+            if usesLocalOriginal {
+                try Data(repeating: 4, count: 10).write(to: root.appendingPathComponent(first.fileName))
             }
             let crop = HoldingCropRenderer(), clock = GenerationTestClock()
             let queue = TransferQueue(premiumAccess: PremiumAccess(.lifetime), generationNow: clock.now,
@@ -583,7 +746,7 @@ extension PhotoMetadataPipelineTests {
             XCTAssertNotNil(original.outputURL)
             XCTAssertNil(original.cropURL)
             XCTAssertNotNil(before.items.last?.outputURL)
-            if route == "download" { XCTAssertNotNil(original.elapsedMs) }
+            if !usesLocalOriginal { XCTAssertNotNil(original.elapsedMs) }
             else { XCTAssertNil(original.elapsedMs); XCTAssertEqual(original.downloadMBps, 0) }
             clock.advance(5_000)
             await crop.release.open()
@@ -634,10 +797,11 @@ extension PhotoMetadataPipelineTests {
     }
 
     func testEffectFailureRetryReusesPublishedCropWithoutRepeatingCrop() async throws {
-        let root = try directory(), header = try jpeg(), first = file(1)
+        let root = try directory(), first = file(1)
+        let header = Data([0xff, 0xd8, 0xff, 0xd9])
         try Data(repeating: 4, count: 10).write(to: root.appendingPathComponent(first.fileName))
         let camera = CapturedHeaderTestCamera(header: header, supplementalResult: header)
-        let crop = HoldingCropRenderer(), renderer = SharedMetadataRenderProbe()
+        let crop = HoldingCropRenderer(), renderer = SharedMetadataRenderProbe(expectedModel: nil)
         let queue = TransferQueue(premiumAccess: PremiumAccess(.lifetime),
             renderCrop: { _, source, directory, _ in try await crop.render(source, directory: directory) },
             renderFrame: { source, _, _, metadata in try await renderer.render(source, metadata: metadata) })
@@ -650,7 +814,9 @@ extension PhotoMetadataPipelineTests {
         let task = try XCTUnwrap(failed.items.first)
         XCTAssertEqual(task.status, .completed)
         let saved = try XCTUnwrap(task.cropURL)
-        XCTAssertNotNil(task.frameGenerationElapsedMs) // A crop was actually saved, despite the effect failure.
+        XCTAssertNil(task.frameGenerationElapsedMs)
+        XCTAssertTrue(task.sourceMetadataPrepared)
+        XCTAssertNil(task.sourceMetadataSnapshot)
         let replacement = await queue.retry(id: task.id)
         XCTAssertNotNil(replacement)
         try await wait { let s = await queue.snapshot(); return !s.isTransferring && s.items.first?.frameURL != nil && s.items.first?.isGeneratingFrame == false }
@@ -658,6 +824,8 @@ extension PhotoMetadataPipelineTests {
         XCTAssertEqual(finished.items.first?.cropURL, saved)
         let crops = await crop.calls
         XCTAssertEqual(crops, 1)
+        let reads = await camera.reads
+        XCTAssertEqual(reads, 1)
         await queue.closePhotoGeneration()
     }
 }
@@ -783,7 +951,7 @@ extension PhotoMetadataPipelineTests {
     }
 
     func testEnablingDuringCropPausesForMetadataAndResumesWithoutRecropping() async throws {
-        for closeWhileWaiting in [false, true] {
+        for (closeWhileWaiting, removeCropWhileWaiting) in [(false, false), (true, false), (false, true)] {
             let root = try directory(), header = try jpeg(), first = file(1), defaults = UserDefaults(suiteName: gateDefaultsName())!
             defaults.set(true, forKey: "photo_effects_enabled")
             try Data(repeating: 4, count: 10).write(to: root.appendingPathComponent(first.fileName))
@@ -794,6 +962,7 @@ extension PhotoMetadataPipelineTests {
                 renderFrame: { source, _, _, metadata in
                     XCTAssertFalse(closeWhileWaiting)
                     XCTAssertEqual(metadata?.model, "Metadata test")
+                    _ = try Data(contentsOf: source)
                     clock.advance(300); return source
                 })
             var effects = PhotoEffectsSettings(); effects.photoFrameEnabled = true
@@ -814,12 +983,16 @@ extension PhotoMetadataPipelineTests {
             XCTAssertEqual(paused.items.first?.frameGenerationAccumulatedMs, 200)
             XCTAssertNil(paused.items.first?.displayedFrameGenerationElapsedMs(now: clock.now()))
             clock.advance(5_000)
+            let cropURL = try XCTUnwrap(paused.items.first?.cropURL)
+            if removeCropWhileWaiting { try FileManager.default.removeItem(at: cropURL) }
             if closeWhileWaiting { await queue.closePhotoGeneration() }
             await camera.readRelease.open()
             try await wait { await queue.snapshot().items.first?.isGeneratingFrame == false }
             let completed = await queue.snapshot()
-            XCTAssertEqual(completed.items.first?.frameGenerationElapsedMs, closeWhileWaiting ? 200 : 500)
-            XCTAssertEqual(completed.items.first?.frameURL != nil, !closeWhileWaiting)
+            XCTAssertEqual(completed.items.first?.frameGenerationElapsedMs, removeCropWhileWaiting ? nil : (closeWhileWaiting ? 200 : 500))
+            XCTAssertEqual(completed.items.first?.frameURL != nil, !closeWhileWaiting && !removeCropWhileWaiting)
+            XCTAssertEqual(completed.items.first?.frameError != nil, removeCropWhileWaiting)
+            XCTAssertEqual(FileManager.default.fileExists(atPath: cropURL.path), !removeCropWhileWaiting)
             XCTAssertEqual(completed.items.first?.cropEffectsSkipped, false)
             let crops = await crop.calls
             XCTAssertEqual(crops, 1)

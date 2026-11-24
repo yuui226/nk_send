@@ -11,18 +11,16 @@ final class TransferOriginalStore: @unchecked Sendable {
         let revision: UInt64
         let ids: Set<UInt32>
         let publishedIDs: Set<UInt32>
+        let publishedAlbumSizes: [String: Set<UInt64>]
     }
     typealias Scanner = @Sendable (URL, TransferStorageMode) async throws -> [Bucket]
     private struct Key: Hashable {
         let folder: String
         let name: String
-        let size: UInt64
+        let size: UInt64?
         init(_ entry: IndexedTransferOriginal, folder: String?) {
             self.folder = folder?.lowercased() ?? ""
             name = transferDirectoryLookupKey(entry.name); size = entry.size
-        }
-        init(folderKey: String, lookupKey: String, size: UInt64) {
-            folder = folderKey; name = lookupKey; self.size = size
         }
     }
     private let lock = NSLock()
@@ -87,7 +85,16 @@ final class TransferOriginalStore: @unchecked Sendable {
                 defer { withExtendedLifetime(access) {} }
                 do {
                     try Task.checkCancellation()
-                    let buckets = try await scan(root, mode)
+                    let buckets = try await scan(root, mode).map { bucket in
+                        var originals: [IndexedTransferOriginal] = []
+                        for entries in bucket.index.files.values {
+                            for entry in entries {
+                                try Task.checkCancellation()
+                                if try entry.isExportedOriginal { originals.append(entry) }
+                            }
+                        }
+                        return (folder: bucket.folder, originals: originals)
+                    }
                     try Task.checkCancellation()
                     self?.finishScan(id: id, root: root, mode: mode, started: started, buckets: buckets)
                 } catch { self?.finishScan(id: id, root: root, mode: mode, started: started, buckets: nil) }
@@ -97,7 +104,8 @@ final class TransferOriginalStore: @unchecked Sendable {
         old?.cancel()
     }
 
-    private func finishScan(id: UUID, root: URL, mode: TransferStorageMode, started: UInt64, buckets: [Bucket]?) {
+    private func finishScan(id: UUID, root: URL, mode: TransferStorageMode, started: UInt64,
+                            buckets: [(folder: String?, originals: [IndexedTransferOriginal])]?) {
         let changed = lock.withLock {
             guard scanID == id, directory == root else { return false }
             scanTask = nil; scanID = nil; scanMode = nil
@@ -105,10 +113,10 @@ final class TransferOriginalStore: @unchecked Sendable {
             guard let buckets else { return false } // Preserve successful concurrent publications on IO failure.
             for bucket in buckets {
                 let folderKey = bucket.folder?.lowercased() ?? ""
-                for (lookupKey, entries) in bucket.index.files {
-                    for entry in entries where mutations[Key(folderKey: folderKey, lookupKey: lookupKey, size: entry.size), default: 0] <= started {
-                        _ = index.add(entry.url, size: entry.size, folderKey: folderKey, lookupKey: lookupKey)
-                    }
+                for entry in bucket.originals {
+                    let key = Key(entry, folder: bucket.folder)
+                    guard mutations[key, default: 0] <= started else { continue }
+                    _ = index.add(entry.url, size: entry.size, folderKey: folderKey, lookupKey: key.name)
                 }
             }
             completedModes.insert(mode.rawValue); revision &+= 1
@@ -149,6 +157,18 @@ final class TransferOriginalStore: @unchecked Sendable {
         return changed
     }
 
+    /// A verified Photos resource belongs to the flat album. Staging URLs
+    /// never enter the folder index, and their cleanup cannot remove this event.
+    func recordAlbumOriginal(_ entry: IndexedTransferOriginal, root: URL, fileID: UInt32) {
+        let recorded = lock.withLock {
+            guard directory == root else { return false }
+            revision &+= 1
+            publications[Key(entry, folder: nil)] = (revision, fileID)
+            return true
+        }
+        if recorded { notify() }
+    }
+
     func original(for file: CameraFile, folder: String?, root: URL?) -> URL? {
         lock.withLock {
             guard let root, directory == root else { return nil }
@@ -156,18 +176,30 @@ final class TransferOriginalStore: @unchecked Sendable {
         }
     }
 
-    func membership(_ files: [CameraFile], root: URL?, mode: TransferStorageMode, since: UInt64) -> Membership {
+    func membership(_ files: [CameraFile], root: URL?, mode: TransferStorageMode,
+                    since: UInt64, album: Bool = false) -> Membership {
         lock.withLock {
-            guard let root, directory == root else { return Membership(revision: revision, ids: [], publishedIDs: []) }
-            let ids = Set(files.compactMap { file -> UInt32? in
+            guard let root, directory == root else {
+                return Membership(revision: revision, ids: [], publishedIDs: [], publishedAlbumSizes: [:])
+            }
+            let ids: Set<UInt32> = album ? [] : Set(files.compactMap { file -> UInt32? in
                 index.original(for: file, folderName: transferStorageFolderName(file: file, mode: mode)) != nil ? file.id : nil
             })
+            var publishedIDs: Set<UInt32> = []
+            var publishedAlbumSizes: [String: Set<UInt64>] = [:]
+            if since != revision {
+                for (key, publication) in publications where publication.revision > since {
+                    publishedIDs.insert(publication.id)
+                    if album, let size = key.size { publishedAlbumSizes[key.name, default: []].insert(size) }
+                }
+            }
             return Membership(revision: revision, ids: ids,
-                publishedIDs: revision == since ? [] : Set(publications.values.filter { $0.revision > since }.map(\.id)))
+                publishedIDs: publishedIDs, publishedAlbumSizes: publishedAlbumSizes)
         }
     }
 
     var isScanning: Bool { lock.withLock { scanID != nil } }
+    var currentRevision: UInt64 { lock.withLock { revision } }
 
     func updates() -> AsyncStream<Void> {
         AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in

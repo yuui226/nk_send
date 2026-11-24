@@ -101,7 +101,9 @@ enum NikonGeoPayloadEncoder {
     static func roundedAltitudeMeters(_ meters: Double) -> Int {
         guard meters.isFinite else { return 0 }
         let limit = Double(UInt16.max)
-        return Int(min(limit, max(-limit, meters.rounded())))
+        let lower = meters.rounded(.down)
+        let rounded = meters - lower >= 0.5 ? lower + 1 : lower
+        return Int(min(limit, max(-limit, rounded)))
     }
 
     static func encode(latitude: Double, longitude: Double, altitudeMeters: Double,

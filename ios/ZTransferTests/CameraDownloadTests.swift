@@ -335,9 +335,11 @@ final class CameraDownloadTests: XCTestCase {
             .init(0x9431, [7, 0, 0, 6, 0], chunks: [Data([1, 2])], declared: 2),
             .init(0x9431, [7, 2, 0, 4, 0], chunks: [Data([3, 4, 5, 6])], declared: 4),
         ])
-        let output = try await CameraRepository(session: PTPSession(transport: wire))
-            .download(handle: 7, size: 6, fileName: "a.MP4", to: directory())
-        XCTAssertEqual(try Data(contentsOf: output), Data([1, 2, 3, 4, 5, 6]))
+        let result = try await CameraRepository(session: PTPSession(transport: wire))
+            .downloadResult(handle: 7, size: 6, fileName: "a.MP4", to: directory(), captureHeader: true)
+        XCTAssertEqual(try Data(contentsOf: result.url), Data([1, 2, 3, 4, 5, 6]))
+        XCTAssertNil(result.headerPrefix)
+        XCTAssertNil(result.metadataSource)
     }
 
     func testUnsupportedEmptyPartialFallsBackAndCapabilityIsRemembered() async throws {
@@ -455,18 +457,42 @@ final class CameraDownloadTests: XCTestCase {
         }
     }
 
-    func testResumeRejectsUnresolvedSizeWithoutFullObjectRequest() async throws {
-        let target = try directory()
-        let part = target.appendingPathComponent(transferPartialFileName(size: UInt64(UInt32.max), captureDate: nil, fileName: "a.MP4"))
-        try Data(repeating: 1, count: Int(transferResumeChunkSize)).write(to: part)
-        let wire = DownloadReplay([.init(0x9421, [7], code: 0x2005)])
-        do {
-            _ = try await CameraRepository(session: PTPSession(transport: wire))
-                .download(handle: 7, size: UInt64(UInt32.max), fileName: "a.MP4", to: target)
-            XCTFail("An unknown-size resume cannot use full object")
-        } catch { XCTAssertEqual(error as? CameraRepositoryError, .resumeUnavailable) }
-        let calls = await wire.commands
-        XCTAssertEqual(calls.map(\.code), [0x9421])
+    func testResumeRejectsUnresolvedSizeAndQueueRetryStartsAtZero() async throws {
+        for usb in [false, true] {
+            let target = try directory()
+            let file = CameraFile(id: 7, storageID: 1, format: 0x300c, size: UInt64(UInt32.max),
+                                  fileName: "a.MP4", captureDate: nil, isProtected: false)
+            let part = target.appendingPathComponent(transferPartialFileName(size: file.size, captureDate: nil, fileName: file.fileName))
+            try Data(repeating: 1, count: Int(transferResumeChunkSize)).write(to: part)
+            let expected = Data([4, 5, 6])
+            let wire = DownloadReplay([
+                .init(0x9421, [7], code: 0x2005),
+                .init(0x9421, [7], code: 0x2005),
+                .init(usb ? 0x9431 : 0x1009, usb ? [7, 0, 0, UInt32(transferChunkSize), 0] : [7],
+                      chunks: [expected], declared: UInt64(expected.count)),
+            ])
+            let camera = CameraSession(repository: CameraRepository(session: PTPSession(transport: wire), isUSBConnection: usb))
+            let suite = "unknown-video-resume-\(UUID())"
+            defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+            let queue = TransferQueue(defaults: UserDefaults(suiteName: suite)!, premiumAccess: PremiumAccess(.lifetime))
+
+            let enqueued = await queue.enqueue(file)
+            await queue.start(session: camera, directory: target)
+            let failed = try await finish(queue)
+            XCTAssertEqual(failed.items.first?.status, .failed)
+            XCTAssertEqual(failed.items.first?.error, AppLocalized.resource("transfer_failed"))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: part.path))
+            let failedCalls = await wire.commands
+            XCTAssertEqual(failedCalls.map(\.code), [0x9421])
+
+            let retried = await queue.retry(id: try XCTUnwrap(enqueued))
+            XCTAssertNotNil(retried)
+            let completed = try await finish(queue)
+            XCTAssertEqual(completed.items.first?.status, .completed)
+            XCTAssertEqual(try Data(contentsOf: XCTUnwrap(completed.items.first?.outputURL)), expected)
+            let calls = await wire.commands
+            XCTAssertEqual(calls.map(\.code), [0x9421, 0x9421, usb ? 0x9431 : 0x1009])
+        }
     }
 
     func testResumedStreamTrimsTailAndDoesNotCaptureIncompleteHeader() async throws {
@@ -481,6 +507,26 @@ final class CameraDownloadTests: XCTestCase {
         XCTAssertEqual(result.bytes, size)
         XCTAssertNil(result.headerPrefix)
         XCTAssertEqual(try Data(contentsOf: result.url).suffix(6), Data([1, 2, 3, 4, 5, 6]))
+    }
+
+    func testDirectoryAtVideoPartPathIsNeitherReusedNorRemoved() async throws {
+        let target = try directory(), name = "a.MP4"
+        let part = target.appendingPathComponent(transferPartialFileName(size: 6, captureDate: nil, fileName: name),
+                                                 isDirectory: true)
+        try FileManager.default.createDirectory(at: part, withIntermediateDirectories: false)
+        let child = part.appendingPathComponent("keep")
+        try Data([42]).write(to: child)
+        let wire = DownloadReplay([])
+        let repository = CameraRepository(session: PTPSession(transport: wire))
+        do {
+            _ = try await repository.downloadResult(handle: 7, size: 6, fileName: name, to: target)
+            XCTFail("A directory is not a resumable part")
+        } catch {
+            XCTAssertEqual((error as? CocoaError)?.code, .fileWriteFileExists)
+        }
+        XCTAssertEqual(try Data(contentsOf: child), Data([42]))
+        let commands = await wire.commands
+        XCTAssertTrue(commands.isEmpty)
     }
 
     func testStillImageDeletesStaleResumePartAndUsesFullObject() async throws {
@@ -498,6 +544,7 @@ final class CameraDownloadTests: XCTestCase {
         await repository.setPreferHighThroughputTransfers(true)
         let result = try await repository.downloadResult(handle: 7, size: size, fileName: "a.JPG", to: target)
         XCTAssertEqual(result.bytes, size)
+        XCTAssertNil(result.metadataSource)
         XCTAssertEqual(try Data(contentsOf: result.url), fresh)
         XCTAssertFalse(FileManager.default.fileExists(atPath: part.path))
         let commands = await wire.commands
@@ -506,8 +553,10 @@ final class CameraDownloadTests: XCTestCase {
 
     func testFreshHeaderCaptureIsBoundedAcrossPackets() async throws {
         let wire = DownloadReplay([.init(0x1009, [7], chunks: [Data(repeating: 1, count: 200_000), Data(repeating: 2, count: 200_000)], declared: 400_000)])
-        let result = try await CameraRepository(session: PTPSession(transport: wire), isUSBConnection: true)
-            .downloadResult(handle: 7, size: 400_000, fileName: "a.JPG", to: directory(), captureHeader: true)
+        let repository = CameraRepository(session: PTPSession(transport: wire), isUSBConnection: true)
+        let source = await repository.photoMetadataIdentity()
+        let result = try await repository.downloadResult(handle: 7, size: 400_000, fileName: "a.JPG", to: directory(), captureHeader: true)
+        XCTAssertEqual(result.metadataSource, source)
         XCTAssertEqual(result.headerPrefix?.count, 256 * 1024)
         XCTAssertEqual(result.headerPrefix?.prefix(200_000), Data(repeating: 1, count: 200_000))
         XCTAssertEqual(result.headerPrefix?.suffix(62_144), Data(repeating: 2, count: 62_144))
@@ -547,19 +596,49 @@ final class CameraDownloadTests: XCTestCase {
         let target = try directory(), part = target.appendingPathComponent(".nkpart_test")
         try Data([1, 2, 3]).write(to: part)
         let copied = DownloadValueBox(false)
+        let moves = DownloadValueBox<[String]>([])
         let operations = TransferFileOperations(exists: TransferFileOperations.system.exists,
-            move: { _, _ in throw CocoaError(.fileWriteUnknown) }, copy: { _, dest in
+            move: { _, dest in
+                moves.mutate { $0.append(dest.lastPathComponent) }
+                throw CocoaError(.fileWriteUnknown)
+            }, copy: { _, dest in
                 copied.value = true
                 try Data([1]).write(to: dest)
             }, remove: TransferFileOperations.system.remove, size: TransferFileOperations.system.size)
         XCTAssertThrowsError(try finalizeTransferTemporary(temporary: part, directory: target, fileName: "a.JPG", allowCopy: false, operations: operations))
         XCTAssertFalse(copied.value)
-        XCTAssertThrowsError(try finalizeTransferTemporary(temporary: part, directory: target, fileName: "a.JPG", operations: operations)) { error in
+        XCTAssertEqual(moves.value, ["a.JPG"] + (1...99).map { "a (\($0)).JPG" })
+        let destination = target.appendingPathComponent("a.JPG")
+        try Data([1, 2, 3]).write(to: destination)
+        XCTAssertEqual(try destination.resourceValues(forKeys: [.fileSizeKey]).fileSize, 3)
+        try FileManager.default.removeItem(at: destination)
+        XCTAssertThrowsError(try publishCompletedTransferFile(part, to: destination, operations: operations)) { error in
             XCTAssertEqual(error as? CameraDownloadError, .copyIncomplete(received: 1, expected: 3))
         }
         XCTAssertTrue(copied.value)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: target.appendingPathComponent("a.JPG").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: part.path))
+    }
+
+    func testRecoveredCompleteVideoTriesNextFreeSuffixAfterRenameRefusal() throws {
+        let target = try directory(), part = target.appendingPathComponent(".nkpart_test")
+        let occupied = target.appendingPathComponent("A (1).mov")
+        try Data([7]).write(to: occupied)
+        try Data([1, 2, 3]).write(to: part)
+        let moves = DownloadValueBox<[String]>([])
+        let operations = TransferFileOperations(exists: TransferFileOperations.system.exists,
+            move: { source, dest in
+                moves.mutate { $0.append(dest.lastPathComponent) }
+                if dest.lastPathComponent == "a.MOV" { throw CocoaError(.fileWriteUnknown) }
+                try FileManager.default.moveItem(at: source, to: dest)
+            }, copy: { _, _ in XCTFail("Recovery must only rename the completed part") },
+            remove: TransferFileOperations.system.remove, size: TransferFileOperations.system.size)
+        let output = try finalizeTransferTemporary(temporary: part, directory: target, fileName: "a.MOV",
+                                                    allowCopy: false, operations: operations)
+        XCTAssertEqual(moves.value, ["a.MOV", "a (2).MOV"])
+        XCTAssertEqual(output.lastPathComponent, "a (2).MOV")
+        XCTAssertEqual(try Data(contentsOf: output), Data([1, 2, 3]))
+        XCTAssertEqual(try Data(contentsOf: occupied), Data([7]))
     }
 
     func testSaveSuccessfulCopyDeletesTemporary() throws {

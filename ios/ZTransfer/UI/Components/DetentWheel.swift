@@ -17,7 +17,7 @@ struct DetentWheel<Option: Hashable>: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.isEnabled) private var parentEnabled
     let label: String
-    let labelIcon: String?
+    let labelGlobe: Bool
     let options: [Option]
     let selected: Option
     let optionLabel: (Option) -> String
@@ -61,7 +61,7 @@ struct DetentWheel<Option: Hashable>: View {
     let selectedIndex: Int
     private let gestureConfiguration: DetentWheelConfiguration<Option>
 
-    init(label: String, labelIcon: String? = nil, options: [Option], selected: Option,
+    init(label: String, labelGlobe: Bool = false, options: [Option], selected: Option,
          optionLabel: @escaping (Option) -> String,
          onCommit: @escaping (Option) -> Void,
          sizing: DetentWheelSizing? = nil,
@@ -85,7 +85,7 @@ struct DetentWheel<Option: Hashable>: View {
          contentAnchorSpace: AnyHashable? = nil,
          onContentAnchorChange: ((CGRect) -> Void)? = nil) {
         precondition(!options.isEmpty, "DetentWheel requires at least one option")
-        self.label = label; self.labelIcon = labelIcon; self.options = options; self.selected = selected
+        self.label = label; self.labelGlobe = labelGlobe; self.options = options; self.selected = selected
         self.optionLabel = optionLabel; self.onCommit = onCommit
         let resolvedRowHeight = sizing?.rowHeight ?? rowHeight
         self.rowHeight = resolvedRowHeight; self.wheelHeight = sizing?.height ?? wheelHeight
@@ -155,24 +155,31 @@ struct DetentWheel<Option: Hashable>: View {
                         .fill(ambientEffectColor.opacity(ambientEffectAlpha)).allowsHitTesting(false)
                 }
                 wheelRows(center: center)
-                if !label.isEmpty || labelIcon != nil {
-                    // Android ReleaseCommitWheel uses a smaller badge at <=34dp.
-                    Group {
-                        if let labelIcon {
-                            Image(systemName: labelIcon).resizable().scaledToFit()
-                                .frame(width: wheelHeight <= 34 ? 11 : 13, height: wheelHeight <= 34 ? 11 : 13)
+                if !label.isEmpty {
+                    let compact = wheelHeight <= 34
+                    let corner = UnevenRoundedRectangle(bottomTrailingRadius: compact ? 4 : 5)
+                    HStack(spacing: 2) {
+                        if labelGlobe {
+                            let size: CGFloat = compact ? 9 : 11
+                            LanguageGlobeMark(tint: badgeColor)
+                                .frame(width: size, height: size)
                                 .accessibilityHidden(true)
-                        } else { Text(label) }
+                        }
+                        Text(label)
                     }
-                        .font(.system(size: wheelHeight <= 34 ? 8 : 9, weight: .medium))
-                        .lineLimit(1)
-                        .foregroundStyle(badgeColor)
-                        .padding(.horizontal, labelIcon != nil ? (wheelHeight <= 34 ? 1.5 : 2) : (wheelHeight <= 34 ? 4 : 6))
-                        .padding(.vertical, labelIcon != nil ? (wheelHeight <= 34 ? 1.5 : 2) : 1)
-                        .frame(minHeight: wheelHeight <= 34 ? 11 : 15)
-                        .background(badgeColor.opacity(0.10), in: UnevenRoundedRectangle(bottomTrailingRadius: wheelHeight <= 34 ? 4 : 5))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .opacity(dragging ? 0 : 1)
+                    .font(.system(size: compact ? 8 : 9, weight: .medium))
+                    .lineLimit(1)
+                    .foregroundStyle(badgeColor)
+                    .padding(.horizontal, labelGlobe ? (compact ? 3 : 4) : (compact ? 4 : 6))
+                    .padding(.vertical, 1)
+                    .frame(minHeight: compact ? 11 : 15)
+                    .background(badgeColor.opacity(0.10), in: corner)
+                    .overlay {
+                        if labelGlobe { corner.strokeBorder(badgeColor.opacity(0.18), lineWidth: 0.5) }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .opacity(dragging ? 0 : 1)
+                    .allowsHitTesting(false)
                 }
                 if canDrag && showDragHint && enabled && !readOnly {
                     DetentWheelDragHint()
@@ -508,6 +515,31 @@ final class WheelDragRegionView: UIView {
                 ancestor = view.superview
             }
             return region.bounds.contains(region.convert(point, from: source ?? window))
+        }
+    }
+}
+
+
+/// Android LanguageGlobeMark: a circle, an equator and a single meridian.
+private struct LanguageGlobeMark: View {
+    let tint: Color
+    var body: some View {
+        Canvas { context, size in
+            let side = min(size.width, size.height)
+            let radius = side * 0.40
+            let stroke = side * 0.085
+            let center = CGPoint(x: size.width / 2, y: size.height / 2)
+            let disc = Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius,
+                                              width: radius * 2, height: radius * 2))
+            context.stroke(disc, with: .color(tint), lineWidth: stroke)
+            context.clip(to: disc)
+            var equator = Path()
+            equator.move(to: CGPoint(x: center.x - radius, y: center.y))
+            equator.addLine(to: CGPoint(x: center.x + radius, y: center.y))
+            context.stroke(equator, with: .color(tint), lineWidth: stroke)
+            let meridian = Path(ellipseIn: CGRect(x: center.x - radius * 0.42, y: center.y - radius,
+                                                  width: radius * 0.84, height: radius * 2))
+            context.stroke(meridian, with: .color(tint), lineWidth: stroke)
         }
     }
 }

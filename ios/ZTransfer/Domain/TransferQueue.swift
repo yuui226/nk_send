@@ -34,7 +34,7 @@ enum TransferStorageMode: String, CaseIterable, Codable, Sendable {
 }
 
 func exportedOriginalBaseName(_ name: String) -> String {
-    name.replacingOccurrences(of: " \\(\\d+\\)(?=\\.[^.]*$|$)", with: "", options: .regularExpression)
+    name.replacingOccurrences(of: " \\([0-9]+\\)(?=\\.[^.]*$|$)", with: "", options: .regularExpression)
 }
 
 /// Android's PTP capture date is `yyyyMMdd'T'HHmmss`; malformed or missing
@@ -108,22 +108,24 @@ func uniquePhotoFrameName(_ preferred: String, occupied: Set<String>, fallbackMi
     return ext.isEmpty ? "\(stem)_\(millis)" : "\(stem)_\(millis).\(ext)"
 }
 
-/// Original transfers use Android ExistingFileNameIndex's unbounded numeric
-/// suffixes; derived exports retain PhotoFrameExporter's timestamp fallback.
+/// Transfer originals and effects use Android's unbounded numeric suffixes.
+/// Other exporters can retain their existing timestamp fallback.
 enum OutputFileNamePolicy { case original, derived }
 
 func uniqueOriginalFileName(_ preferred: String, occupied: Set<String>) -> String {
     let normalized = Set(occupied.map { $0.lowercased() })
-    let dot = preferred.lastIndex(of: ".").flatMap { $0 == preferred.startIndex ? nil : $0 }
-    let stem = dot.map { String(preferred[..<$0]) } ?? preferred
-    let ext = dot.map { String(preferred[$0...]) } ?? ""
     var candidate = preferred
     var number = 1
     while normalized.contains(candidate.lowercased()) {
-        candidate = "\(stem) (\(number))\(ext)"
+        candidate = suffixedOriginalFileName(preferred, number: number)
         number += 1
     }
     return candidate
+}
+
+private func suffixedOriginalFileName(_ name: String, number: Int) -> String {
+    guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return "\(name) (\(number))" }
+    return "\(name[..<dot]) (\(number))\(name[dot...])"
 }
 
 /// Shared by originals, derived JPEG and local MP4 publication. Following Android's
@@ -136,14 +138,9 @@ final class OutputFileNameReservations: @unchecked Sendable {
     private var reserved: [URL: Set<String>] = [:]
 
     func withReservedName<T>(_ preferred: URL, policy: OutputFileNamePolicy = .derived, write: (URL) throws -> T) throws -> T {
-        let directory = preferred.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
-        let name = try lock.withLock {
-            let existing = try FileManager.default.contentsOfDirectory(atPath: directory.path)
-            let occupied = Set(existing).union(reserved[directory] ?? [])
+        try withReservedName(preferred, select: { occupied in
             if policy == .original {
-                let candidate = uniqueOriginalFileName(preferred.lastPathComponent, occupied: occupied)
-                reserved[directory, default: []].insert(candidate)
-                return candidate
+                return uniqueOriginalFileName(preferred.lastPathComponent, occupied: occupied)
             }
             var millis = Int64((Date().timeIntervalSince1970 * 1_000).rounded(.down))
             var candidate = uniquePhotoFrameName(preferred.lastPathComponent, occupied: occupied, fallbackMillis: millis)
@@ -155,8 +152,50 @@ final class OutputFileNameReservations: @unchecked Sendable {
                 millis += 1
                 candidate = uniquePhotoFrameName(preferred.lastPathComponent, occupied: occupied, fallbackMillis: millis)
             }
-            reserved[directory, default: []].insert(candidate)
             return candidate
+        }, write: write)
+    }
+
+    /// Android DL_RESUME_COMPLETE tries a plain rename, then suffixes 1...99.
+    func renameCompletedPart(_ temporary: URL, preferred: URL, move: (URL, URL) throws -> Void) throws -> URL {
+        let name = preferred.lastPathComponent
+        var nextSuffix = 0
+        var lastError: any Error = CocoaError(.fileWriteFileExists)
+        while nextSuffix <= 99 {
+            try Task.checkCancellation()
+            let moved = try withReservedName(preferred, select: { occupied in
+                let normalized = Set(occupied.map { $0.lowercased() })
+                while nextSuffix <= 99 {
+                    let suffix = nextSuffix
+                    nextSuffix += 1
+                    let candidate = suffix == 0 ? name : suffixedOriginalFileName(name, number: suffix)
+                    if !normalized.contains(candidate.lowercased()) { return candidate }
+                }
+                throw lastError
+            }) { target -> URL? in
+                do {
+                    try move(temporary, target)
+                    return target
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    lastError = error
+                    return nil
+                }
+            }
+            if let moved { return moved }
+        }
+        throw lastError
+    }
+
+    private func withReservedName<T>(_ preferred: URL, select: (Set<String>) throws -> String,
+                                     write: (URL) throws -> T) throws -> T {
+        let directory = preferred.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+        let name = try lock.withLock {
+            let existing = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            let name = try select(Set(existing).union(reserved[directory] ?? []))
+            reserved[directory, default: []].insert(name)
+            return name
         }
         defer {
             lock.withLock {
@@ -209,6 +248,7 @@ struct TransferQueueItem: Identifiable, Equatable, Sendable {
     var metadataSourceBound = false
     var metadataCameraIdentity: PhotoMetadataCameraIdentity?
     var sourceMetadataSnapshot: PhotoFrameMetadata?
+    var sourceMetadataPrepared = false
     /// Optional lossless crop captured from the preview; the original transfer
     /// is published first, then the derived JPEG is generated beside it.
     var cropTask: LosslessCropTask?
@@ -358,20 +398,6 @@ protocol TransferDownloading: Sendable {
     func frameMetadataHeader(file: CameraFile, expectedSource: PhotoMetadataCameraIdentity?, maxBytes: Int) async throws -> Data?
 }
 
-/// A single detached verification owns the removed directory index until it
-/// returns it to the worker. Keeping that ownership unique avoids copying the
-/// entire dictionary for every stale candidate in a large batch.
-private final class TransferDirectoryVerificationJob: @unchecked Sendable {
-    private var index: TransferDirectoryIndex
-    init(_ index: consuming TransferDirectoryIndex) { self.index = index }
-    func run(file: CameraFile,
-             verify: (IndexedTransferOriginal) throws -> IndexedTransferOriginal?,
-             invalidated: (IndexedTransferOriginal) -> Void) -> (TransferDirectoryIndex, Result<IndexedTransferOriginal?, Error>) {
-        let result = Result { try index.findVerified(for: file, verify: verify, onInvalidated: invalidated) }
-        return (index, result)
-    }
-}
-
 extension CameraSession: TransferDownloading {}
 
 extension TransferDownloading {
@@ -516,12 +542,18 @@ func existingTransferDestination(for file: CameraFile, in directory: URL) -> URL
     TransferDirectoryIndex.scan(directory: directory).existingOriginal(for: file)
 }
 
-/// Resolves the exact Android destination: root when the option is off, or a
-/// `ZTyyyy-MM-dd` child when it is on. Existing files are only considered in
-/// that selected directory, never in an unrelated dated folder.
-func transferDestinationDirectory(root: URL, folderName: String?) -> URL {
+/// Android reuses an existing child directory regardless of its name's case.
+func transferDestinationDirectory(root: URL, folderName: String?, createIfMissing: Bool = false) throws -> URL {
     guard let folderName, !folderName.isEmpty else { return root }
-    return root.appendingPathComponent(folderName, isDirectory: true)
+    let children = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey])
+    for child in children where child.lastPathComponent.caseInsensitiveCompare(folderName) == .orderedSame {
+        if (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+            return root.appendingPathComponent(child.lastPathComponent, isDirectory: true)
+        }
+    }
+    let target = root.appendingPathComponent(folderName, isDirectory: true)
+    if createIfMissing { try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true) }
+    return target
 }
 
 /// Serial transfer queue. Android permits repeated manual exports of one camera
@@ -540,6 +572,7 @@ actor TransferQueue {
         var metadata: PhotoFrameMetadata?
         var preparedMetadata: PreparedPhotoMetadata? = nil
         var metadataReady = false
+        var activeCropURL: URL? = nil
         let cropTask: LosslessCropTask?
         var cropSelection: JpegCropSelection? = nil
         var hasCrop: Bool { cropTask != nil || cropSelection != nil }
@@ -563,15 +596,23 @@ actor TransferQueue {
     }
     private var frameWorkers: [UUID: Task<Void, Never>] = [:]
     private var frameJobs: [UUID: FrameJob] = [:]
+    private struct FrameDestination: Hashable {
+        let root: URL
+        let parent: URL
+
+        init(root: URL, parent: URL) {
+            self.root = root.standardizedFileURL
+            self.parent = parent.standardizedFileURL
+        }
+    }
     /// Warm name-only proof for admission. Exact recipe/existence checks stay
     /// in the worker; unknown destinations never trigger transfer-side IO.
-    private var knownFrameOutputNames: [URL: Set<String>] = [:]
+    private var knownFrameOutputNames: [FrameDestination: Set<String>] = [:]
     private var frameQueueState: PhotoGenerationQueueState
     private struct FrameAdmissionJob: Sendable {
         let frame: FrameJob
         let file: CameraFile
         let camera: (any TransferDownloading)?
-        let allowCameraMetadataRead: Bool
         let header: PhotoMetadataHeaderStore.Header?
     }
     private var frameAdmissionJobs: [UUID: FrameAdmissionJob] = [:]
@@ -605,22 +646,37 @@ actor TransferQueue {
     private var preparingFrameIDs: Set<UUID> = []
     private let generationNow: @Sendable () -> Int64
     private let renderCrop: CropRenderer
-    private let renderFrame: FrameRenderer
+    private let renderFrame: FrameRenderer?
     private let placeResolver: PhotoFramePlaceResolver
     private let placeAllowed: @Sendable () async -> Bool
     private var session: (any TransferDownloading)?
+    // Android's destination index is shared by downloads and published crops.
+    // Keep the transfer worker's indexes on the actor while file IO suspends.
+    private var downloadIndexRoot: URL?
+    private var directorySelectionRevision: UInt64 = 0
+    private var downloadIndexRevision: UInt64 = 0
+    private var directoryIndexes: [URL: TransferDirectoryIndex] = [:]
+    private var indexedDestinationDirectories: [String: URL] = [:]
+    private var cropsDuringDirectoryScan: [URL: [IndexedTransferOriginal]]?
     /// Immutable publication locations survive changes to the current picker.
     /// Retain URLs, not an open scope; each retry acquires its own root lease.
     private struct SavedGenerationSource {
         let source: URL
         let parent: URL
         let root: URL
+        var pendingMetadataIdentity: Task<PhotoMetadataCameraIdentity?, Never>?
     }
     private var savedGenerationSources: [UUID: SavedGenerationSource] = [:]
-    private var publishingPhotoSources: Set<URL> = []
     private var publishedPhotoOutputs: Set<URL> = []
-    private let photoLibraryLedger: PhotoLibraryTransferLedger
-    private let importPhotoFile: @Sendable (URL) async throws -> Void
+    private var stagedPhotoAssetIDs: [URL: String] = [:]
+    private var albumRootReservations: [URL: String] = [:]
+    private var albumRootPublicationRevision: UInt64 = 0
+    private let occupiedAlbumRootNames: @Sendable () throws -> Set<String>
+    private var uncountedAlbumDownloads: [URL: UUID] = [:]
+    private let importPhotoFile: @Sendable (URL) async throws -> String?
+    private let containsPublishedAsset: @Sendable (String) -> Bool
+    private let stageAlbumOriginal: @Sendable (CameraFile, URL, IndexedTransferOriginal?) async throws -> PhotoLibraryOriginalLookup
+    private let lookupAlbumEffect: @Sendable (PhotoEffectOutputMatch) async throws -> (exists: Bool, names: Set<String>)
 
     private var directoryAccess: DirectoryAccessLease?
     private var directory: URL? { directoryAccess?.url }
@@ -628,7 +684,11 @@ actor TransferQueue {
     private let directoryPreparation: TransferDirectoryPreparation
     private var invalidatedDirectory: URL?
     private struct MetadataKey: Hashable, Sendable {
-        let source: URL
+        enum Source: Hashable, Sendable {
+            case file(URL)
+            case photoAsset(String)
+        }
+        let source: Source
         let camera: String?
         let handle: UInt32
         let size: UInt64
@@ -663,12 +723,27 @@ actor TransferQueue {
              try await LosslessCropProcessor.processAsync(task: task, sourceURL: source, directory: directory, locationFallback: location)
          },
          renderFrame: FrameRenderer? = nil,
-         photoLibraryLedger: PhotoLibraryTransferLedger = .shared,
-         importPhotoFile: @escaping @Sendable (URL) async throws -> Void = {
+         importPhotoFile: @escaping @Sendable (URL) async throws -> String? = {
              try await PhotoLibraryTransferImporter.importFile($0)
+         },
+         occupiedAlbumRootNames: @escaping @Sendable () throws -> Set<String> = {
+             try PhotoLibraryTransferImporter.occupiedRootNames()
+         },
+         containsPublishedAsset: @escaping @Sendable (String) -> Bool = {
+             PhotoLibraryTransferImporter.containsPublishedAsset($0)
+         },
+         stageAlbumOriginal: @escaping @Sendable (CameraFile, URL, IndexedTransferOriginal?) async throws -> PhotoLibraryOriginalLookup = {
+             try await PhotoLibraryTransferImporter.stageExistingOriginal($0, in: $1, reusing: $2)
+         },
+         lookupAlbumEffect: @escaping @Sendable (PhotoEffectOutputMatch) async throws -> (exists: Bool, names: Set<String>) = {
+             try await PhotoLibraryTransferImporter.lookupEffect($0)
          }) {
-        self.photoLibraryLedger = photoLibraryLedger
         self.importPhotoFile = importPhotoFile
+        self.occupiedAlbumRootNames = occupiedAlbumRootNames
+        self.containsPublishedAsset = containsPublishedAsset
+        self.stageAlbumOriginal = stageAlbumOriginal
+        self.lookupAlbumEffect = lookupAlbumEffect
+        defaults.removeObject(forKey: "photo_library_transfer_records")
         self.photoEffectsEnabled = defaults.object(forKey: "photo_effects_enabled") as? Bool ?? true
         self.preparationCapacity = generationCapacity
         self.generationNow = generationNow
@@ -683,10 +758,7 @@ actor TransferQueue {
         self.accessOperations = accessOperations
         self.directoryPreparation = directoryPreparation
         self.renderCrop = renderCrop
-        self.renderFrame = renderFrame ?? { source, settings, directory, metadata in
-            try await TransferQueue.renderFrameFile(source: source, settings: settings, directory: directory,
-                metadata: metadata, placeAllowed: placeAllowed, placeAlreadyPrepared: true)
-        }
+        self.renderFrame = renderFrame
         self.placeResolver = placeResolver
         self.placeAllowed = placeAllowed
         self.premiumAccess = premiumAccess
@@ -768,11 +840,12 @@ actor TransferQueue {
     @discardableResult
     func enqueueCrop(_ file: CameraFile, selection: JpegCropSelection,
                      storageMode: TransferStorageMode, effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil) -> UUID? {
-        guard !Task.isCancelled else { return nil }
+        guard !Task.isCancelled, Self.isJpegPhotoName(file.fileName) else { return nil }
         let effects = queuedEffects(effects, enabled: photoEffectsEnabled)
         let item = TransferQueueItem(attemptOrder: allocateAttemptOrder(), id: UUID(), file: file,
             destinationFolderName: transferStorageFolderName(file: file, mode: storageMode),
-            effects: Self.effectsForFile(effects, file: file), cropSelection: selection)
+            effects: Self.effectsForFile(effects, file: file),
+            cropSelection: selection)
         items.append(item); pending.append(item.id); publish(); return item.id
     }
 
@@ -780,10 +853,12 @@ actor TransferQueue {
     func enqueueCrop(_ file: CameraFile, task: LosslessCropTask,
                      storageMode: TransferStorageMode,
                      effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil) -> UUID? {
+        guard !Task.isCancelled, Self.isJpegPhotoName(file.fileName) else { return nil }
         let effects = queuedEffects(effects, enabled: photoEffectsEnabled)
         let item = TransferQueueItem(attemptOrder: allocateAttemptOrder(), id: UUID(), file: file,
                                      destinationFolderName: transferStorageFolderName(file: file, mode: storageMode),
-                                     effects: Self.effectsForFile(effects, file: file), cropTask: task)
+                                     effects: Self.effectsForFile(effects, file: file),
+                                     cropTask: task)
         items.append(item); pending.append(item.id); publish(); return item.id
     }
 
@@ -796,8 +871,8 @@ actor TransferQueue {
     @discardableResult
     func enqueue(_ files: [CameraFile], storageMode: TransferStorageMode,
                  effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil) -> [UUID] {
-        // User-confirmed P05: all files in this enqueue share the effective
-        // watermark captured now. Derived jobs and retries use this value.
+        // Snapshot the editor once; Android resolves the watermark entitlement
+        // against the requested preference when generation actually runs.
         let effects = queuedEffects(effects, enabled: photoEffectsEnabled)
         var seen: Set<UInt32> = []
         let queuedAt = Date()
@@ -855,20 +930,27 @@ actor TransferQueue {
     }
 
     /// Android createQueueTasks: capture the master switch with the user's
-    /// enqueue command, independent of later worker gates or editor changes.
+    /// enqueue command. The worker resolves the captured watermark preference
+    /// against the entitlement in force when it checks the destination.
     private func queuedEffects(_ settings: PhotoEffectsSettings?, enabled: Bool?) -> PhotoEffectsSettings? {
         guard enabled ?? photoEffectsEnabled else { return nil }
-        return settings.map { effectivePhotoEffectsSettings($0, isPro: premiumAccess.isPro) }
+        return settings
     }
 
-    private func setDirectory(_ url: URL?) {
+    private func setDirectory(_ url: URL?, resetDirectoryIndex: Bool = false) {
         originalStore.select(url)
-        if let url, PhotoLibraryTransferStaging.isStaging(url) {
-            PhotoLibraryTransferLedger.shared.apply(to: originalStore, root: url)
-        }
-        guard directory != url else { return }
+        let changed = directory != url
+        guard changed || resetDirectoryIndex else { return }
+        directorySelectionRevision &+= 1
+        if worker == nil { clearDownloadIndexes() }
         knownFrameOutputNames.removeAll()
-        directoryAccess = url.map { DirectoryAccessLease(url: $0, operations: accessOperations) }
+        if changed { directoryAccess = url.map { DirectoryAccessLease(url: $0, operations: accessOperations) } }
+    }
+
+    private func clearDownloadIndexes() {
+        downloadIndexRoot = nil
+        directoryIndexes.removeAll()
+        indexedDestinationDirectories.removeAll()
     }
 
     func start(session: (any TransferDownloading)?, directory: URL) {
@@ -937,12 +1019,12 @@ actor TransferQueue {
 
     /// Refreshes the transport used by later retries without changing the
     /// deferred-start decision or interrupting an active transfer.
-    func attach(session: (any TransferDownloading)?, directory: URL?) {
+    func attach(session: (any TransferDownloading)?, directory: URL?, resetDirectoryIndex: Bool = false) {
         self.session = session
         // A nil bookmark is meaningful: Android clears the destination after
         // an invalid directory and must not let a reconnect resurrect the
         // stale URL for an automatically started task.
-        setDirectory(directory)
+        setDirectory(directory, resetDirectoryIndex: resetDirectoryIndex)
         if directory != nil, invalidatedDirectory != nil {
             invalidatedDirectory = nil
             publish()
@@ -1041,47 +1123,61 @@ actor TransferQueue {
     /// directly through generation; download failures return to the download queue.
     @discardableResult
     func retry(id: UUID) async -> UUID? {
-        guard let index = items.firstIndex(where: { $0.id == id }),
-              items[index].canRetry else { return nil }
-        let old = items[index]
-        if old.frameError != nil, let saved = savedGenerationSources[id] {
-            var replacement = old
-            replacement.id = UUID()
-            replacement.attemptOrder = allocateAttemptOrder()
-            replacement.status = .completed
-            replacement.error = nil
-            replacement.skipped = false
-            replacement.cropEffectsSkipped = false
-            replacement.queueFrameGeneration(pendingCheck: true)
-            items[index] = replacement
-            savedGenerationSources[id] = nil
-            savedGenerationSources[replacement.id] = saved
-            publish()
-            let access = DirectoryAccessLease(url: saved.root, operations: accessOperations)
-            await startFrameGeneration(for: replacement.id, source: saved.source, file: replacement.file,
-                settings: replacement.effects ?? PhotoEffectsSettings(), in: saved.parent, access: access)
-            return replacement.id
+        await retryAttempts { $0.id == id }.first
+    }
+
+    /// Android applies all replacements together, then dispatches downloads
+    /// and generation-only retries without releasing a paused download queue.
+    private func retryAttempts(where includes: (TransferQueueItem) -> Bool) async -> [UUID] {
+        var replacementIDs: [UUID] = []
+        var generationAttempts: [(item: TransferQueueItem, source: SavedGenerationSource)] = []
+        var hasDownloads = false
+        for index in items.indices where includes(items[index]) && items[index].canRetry {
+            let old = items[index]
+            if old.frameError != nil, let saved = savedGenerationSources.removeValue(forKey: old.id) {
+                var replacement = old
+                replacement.id = UUID()
+                replacement.attemptOrder = allocateAttemptOrder()
+                replacement.status = .completed
+                replacement.error = nil
+                replacement.skipped = false
+                replacement.cropEffectsSkipped = false
+                // A retry can supplement only from the previously verified body.
+                replacement.metadataSourceBound = true
+                replacement.queueFrameGeneration(pendingCheck: true)
+                items[index] = replacement
+                savedGenerationSources[replacement.id] = saved
+                generationAttempts.append((replacement, saved))
+            } else {
+                guard directory != nil else { continue }
+                let replacement = TransferQueueItem(
+                    attemptOrder: allocateAttemptOrder(), id: UUID(), file: old.file,
+                    outputURL: old.outputURL, destinationFolderName: old.destinationFolderName,
+                    effects: old.effects,
+                    metadataSourceBound: old.metadataSourceBound,
+                    metadataCameraIdentity: old.metadataCameraIdentity,
+                    sourceMetadataSnapshot: old.sourceMetadataSnapshot,
+                    sourceMetadataPrepared: old.sourceMetadataPrepared,
+                    cropTask: old.cropTask, cropSelection: old.cropSelection, cropURL: old.cropURL
+                )
+                items[index] = replacement
+                savedGenerationSources[old.id] = nil
+                pending.append(replacement.id)
+                hasDownloads = true
+            }
+            replacementIDs.append(items[index].id)
         }
-        guard directory != nil else { return nil }
-        let replacement = TransferQueueItem(
-            attemptOrder: allocateAttemptOrder(),
-            id: UUID(), file: old.file,
-            outputURL: old.outputURL,
-            destinationFolderName: old.destinationFolderName,
-            effects: old.effects,
-            metadataSourceBound: old.metadataSourceBound,
-            metadataCameraIdentity: old.metadataCameraIdentity,
-            sourceMetadataSnapshot: old.sourceMetadataSnapshot,
-            cropTask: old.cropTask,
-            cropSelection: old.cropSelection,
-            cropURL: old.cropURL
-        )
-        items[index] = replacement
-        savedGenerationSources[id] = nil
-        pending.append(replacement.id)
+        guard !replacementIDs.isEmpty else { return [] }
         publish()
-        startWorkerIfAllowed()
-        return replacement.id
+        if hasDownloads { startWorkerIfAllowed() }
+        for (item, saved) in generationAttempts {
+            let access = DirectoryAccessLease(url: saved.root, operations: accessOperations)
+            await startFrameGeneration(for: item.id, source: saved.source, file: item.file,
+                settings: item.effects ?? PhotoEffectsSettings(), in: saved.parent, access: access)
+            // A disabled or closed queue can finish without a generation worker.
+            cleanupAlbumStaging(itemID: item.id, directory: saved.root)
+        }
+        return replacementIDs
     }
 
     /// Removes only terminal cards. Active downloads are deliberately left alone,
@@ -1126,16 +1222,37 @@ actor TransferQueue {
         }
     }
 
-    /// Single and batch retry use the same eligibility and routing rules.
     func retryFailed(excluding excludedIDs: Set<UUID> = []) async {
-        let ids = items.filter { !excludedIDs.contains($0.id) }.map(\.id)
-        for id in ids { await retry(id: id) }
+        _ = await retryAttempts { !excludedIDs.contains($0.id) }
     }
 
     private func processCrop(itemID: UUID, task: LosslessCropTask, sourceURL: URL, directory: URL,
-                             metadata: PhotoFrameMetadata?) async throws -> URL {
+                             root: URL, metadata: PhotoFrameMetadata?) async throws -> URL {
         let location = PhotoCaptureLocation(latitude: metadata?.latitude, longitude: metadata?.longitude, altitude: metadata?.altitude)
-        let output = try await renderCrop(task, sourceURL, directory, location)
+        let staged = try await renderCrop(task, sourceURL, directory, location)
+        let output: URL
+        if PhotoLibraryTransferStaging.isStaging(root) {
+            do {
+                let preferredName = LosslessCropProcessor.outputURL(for: sourceURL, in: directory).lastPathComponent
+                guard let reserved = try await reserveAlbumOutputName(staged, preferredName: preferredName) else {
+                    throw CancellationError()
+                }
+                output = reserved
+                try await publishAlbumDerivative(output, directory: root)
+            } catch {
+                try? FileManager.default.removeItem(at: staged)
+                throw error
+            }
+        } else {
+            output = staged
+            if downloadIndexRoot == root.standardizedFileURL,
+               (directoryIndexes[directory] != nil || cropsDuringDirectoryScan != nil),
+               let size = try? TransferFileOperations.system.size(output) {
+                let published = IndexedTransferOriginal(url: output, size: size)
+                directoryIndexes[directory]?.addOriginal(published)
+                cropsDuringDirectoryScan?[directory, default: []].append(published)
+            }
+        }
         // Match Android's NonCancellable publication + savedCropOutput update.
         // Record before observing cancellation so a foreground retry reuses it.
         if let index = items.firstIndex(where: { $0.id == itemID }) {
@@ -1147,11 +1264,18 @@ actor TransferQueue {
 
     private func run() async {
         let retainedAccess = directoryAccess
+        let selectionRevision = directorySelectionRevision
+        let savesToAlbum = retainedAccess.map { PhotoLibraryTransferStaging.isStaging($0.url) } ?? false
         let holdsBackgroundActivity = session?.allowsBackgroundTransferContinuation ?? true
         if holdsBackgroundActivity { await beginBackgroundTransferActivity() }
         var stoppedAfterCurrent = false
         defer {
             if holdsBackgroundActivity { endBackgroundTransferActivity() }
+            // Android keeps the folder index across transfers in this selection.
+            // PhotoKit membership is queried separately from private staging.
+            if Task.isCancelled || savesToAlbum || selectionRevision != directorySelectionRevision {
+                clearDownloadIndexes()
+            }
             activeProgress = nil
             lastValidTransferSpeed = 0
             publishProgress()
@@ -1162,82 +1286,120 @@ actor TransferQueue {
         }
         guard let retainedAccess else { invalidateDirectory(); return }
         let directory = retainedAccess.url
+        let root = directory.standardizedFileURL
+        if downloadIndexRoot != root || downloadIndexRevision != selectionRevision {
+            clearDownloadIndexes()
+            downloadIndexRoot = root
+            downloadIndexRevision = selectionRevision
+        }
         defer { withExtendedLifetime(retainedAccess) {} }
         do { try await directoryPreparation.waitUntilReady(directory) }
         catch { return } // No task has been claimed; cancellation keeps it waiting.
         let directoryValid = await Task.detached(priority: .utility) {
-            (try? directory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true &&
-                (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) != nil
+            let resolved = directory.resolvingSymlinksInPath()
+            let attributes = try? FileManager.default.attributesOfItem(atPath: resolved.path)
+            return attributes?[.type] as? FileAttributeType == .typeDirectory
         }.value
-        guard directoryValid else { invalidateDirectory(); return }
+        guard !Task.isCancelled else { return }
+        guard directoryValid else { invalidateDirectory(directory); return }
+        do {
+            if directoryIndexes[directory] == nil {
+                _ = try await indexTransferDirectory(root: directory, folder: nil, resolved: directory)
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            failDirectoryIndex(directory, message: transferErrorMessage(error))
+            return
+        }
 
         // SAF indexing is off the UI/scheduler thread on Android. Each await
         // below is also a withdrawal point; identify tasks by ID after it.
-        var directoryIndexes: [URL: TransferDirectoryIndex] = [:]
+        var taskToRecheck: UUID?
         while !Task.isCancelled {
-            if pauseAfterCurrent { stoppedAfterCurrent = true; break }
-            guard let itemID = pending.takeFirst() else { break }
+            if pauseAfterCurrent && taskToRecheck == nil { stoppedAfterCurrent = true; break }
+            guard let itemID = taskToRecheck ?? pending.takeFirst() else { break }
+            taskToRecheck = nil
             guard let task = items.first(where: { $0.id == itemID && $0.status == .waiting }) else { continue }
             let hasEffects = task.effects?.hasEffect == true && Self.supportsRenderedOutput(task.file.fileExtension)
             // Android getOrCreateTransferDirectory checks before lookup or
             // creation. Recheck queued/retried recipes, not only new input.
             if let folder = task.destinationFolderName, !isValidTransferFolderName(folder) {
-                fail(itemID, message: "Invalid transfer folder name: \(folder)")
-                continue
+                failDirectoryIndex(directory, message: "Invalid transfer folder name: \(folder)")
+                return
             }
-            let destinationDirectory = PhotoLibraryTransferStaging.isStaging(directory)
-                ? directory
-                : transferDestinationDirectory(root: directory, folderName: task.destinationFolderName)
+            let folder = savesToAlbum ? nil : task.destinationFolderName
+            var resolvedDirectory: URL?
             do {
-                if directoryIndexes[destinationDirectory] == nil {
-                    let scan = Task.detached(priority: .utility) {
-                        if destinationDirectory != directory {
-                            try FileManager.default.createDirectory(at: destinationDirectory, withIntermediateDirectories: true)
-                        }
-                        return try TransferDirectoryIndex.read(directory: destinationDirectory)
+                let cachedDirectory = folder.flatMap { indexedDestinationDirectories[$0] } ?? (folder == nil ? directory : nil)
+                let destinationDirectory: URL
+                if let cachedDirectory, directoryIndexes[cachedDirectory] != nil {
+                    destinationDirectory = cachedDirectory
+                } else {
+                    do {
+                        destinationDirectory = try await indexTransferDirectory(root: directory, folder: folder,
+                                                                                 resolved: cachedDirectory)
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        failDirectoryIndex(directory, message: transferErrorMessage(error))
+                        return
                     }
-                    directoryIndexes[destinationDirectory] = try await withTaskCancellationHandler {
-                        try await scan.value
-                    } onCancel: { scan.cancel() }
+                    if let folder { indexedDestinationDirectories[folder] = destinationDirectory }
                 }
-            guard isWaiting(itemID) else { continue }
-            try Task.checkCancellation()
-            if skipPhotoLibraryOriginal(itemID, file: task.file, directory: directory) { continue }
-            var original: IndexedTransferOriginal?
-                if directoryIndexes[destinationDirectory]?.candidate(for: task.file) != nil {
-                    let verify = verifyOriginal, store = originalStore
-                    let job = TransferDirectoryVerificationJob(directoryIndexes.removeValue(forKey: destinationDirectory)!)
-                    let lookup = Task.detached(priority: .utility) {
-                        job.run(file: task.file, verify: verify) { stale in
-                            _ = store.forget(stale, root: directory, folder: task.destinationFolderName)
-                        }
+                resolvedDirectory = destinationDirectory
+                guard isWaiting(itemID) else { continue }
+                try Task.checkCancellation()
+                var original: IndexedTransferOriginal?
+                if savesToAlbum {
+                    do {
+                        original = try await findAlbumOriginal(for: task, in: destinationDirectory,
+                            candidate: directoryIndexes[destinationDirectory]?.candidate(for: task.file))
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        guard isWaiting(itemID) else { continue }
+                        fail(itemID, message: AppLocalized.resource("error_open_file"))
+                        continue
                     }
-                    let result = await withTaskCancellationHandler {
-                        await lookup.value
-                    } onCancel: { lookup.cancel() }
-                    directoryIndexes[destinationDirectory] = result.0
-                    try Task.checkCancellation()
                     guard isWaiting(itemID) else { continue }
-                    original = try result.1.get()
+                } else {
+                    do {
+                        original = try await findVerifiedOriginal(for: task.file, in: destinationDirectory,
+                                                                  root: directory, folder: task.destinationFolderName)
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        // Android keeps the candidate on a verification error.
+                        guard isWaiting(itemID) else { continue }
+                        fail(itemID, message: AppLocalized.resource("error_open_file"))
+                        continue
+                    }
+                    guard isWaiting(itemID) else { continue }
                 }
-                if let original {
-                    let destination = original.url
+                if var original {
+                    guard let destination = try await publishAlbumOriginal(original.url, task: task, directory: directory),
+                          isWaiting(itemID) else { continue }
+                    if original.url != destination {
+                        original = IndexedTransferOriginal(url: destination, size: original.size)
+                    }
                     guard let index = items.firstIndex(where: { $0.id == itemID }) else { continue }
+                    if savesToAlbum { directoryIndexes[destinationDirectory]?.addOriginal(original) }
                     items[index].status = .completed
                     items[index].progress = 1
                     items[index].bytesPerSecond = 0
                     items[index].downloadMBps = 0
                     items[index].elapsedMs = nil
-                    items[index].downloadedBytes = original.size
+                    items[index].downloadedBytes = original.size ?? 0
                     items[index].outputURL = destination
-                    originalStore.record(original, root: directory, folder: task.destinationFolderName, fileID: task.file.id)
+                    recordTransferredOriginal(original, task: task, root: directory, savesToAlbum: savesToAlbum)
                     items[index].skipped = !task.hasCrop && !(photoEffectsEnabled && hasEffects)
                     if task.hasCrop || hasEffects {
                         await startFrameGeneration(for: itemID, source: destination, file: task.file,
                             settings: task.effects ?? PhotoEffectsSettings(), in: destinationDirectory,
                             access: retainedAccess)
                     }
-                    await finishPhotoLibraryPublication(itemID: itemID, directory: directory)
+                    cleanupAlbumStaging(itemID: itemID, directory: directory)
                     publish()
                     continue
                 }
@@ -1269,13 +1431,23 @@ actor TransferQueue {
                 // effect check without touching the camera session.
                 if let partial = directoryIndexes[destinationDirectory]?.completePartial(for: task.file) {
                     do {
-                        let output = try finalizeTransferTemporary(
+                        let staged = try finalizeTransferTemporary(
                             temporary: partial, directory: destinationDirectory, fileName: task.file.fileName, allowCopy: false
                         )
                         directoryIndexes[destinationDirectory]?.removePartial(partial)
-                        directoryIndexes[destinationDirectory]?.addOriginal(output, size: task.file.size)
-                        guard isWaiting(itemID) else { continue }
+                        if !savesToAlbum {
+                            directoryIndexes[destinationDirectory]?.addOriginal(staged, size: task.file.size)
+                            originalStore.record(IndexedTransferOriginal(url: staged, size: task.file.size),
+                                                 root: directory, folder: task.destinationFolderName, fileID: task.file.id)
+                            // Android re-enters original verification ahead of
+                            // the next task, including when pause was requested.
+                            taskToRecheck = itemID
+                            continue
+                        }
+                        guard let output = try await publishAlbumOriginal(staged, task: task, directory: directory),
+                              isWaiting(itemID) else { continue }
                         guard let index = items.firstIndex(where: { $0.id == itemID }) else { continue }
+                        directoryIndexes[destinationDirectory]?.addOriginal(output, size: task.file.size)
                         items[index].status = .completed
                         items[index].progress = 1
                         items[index].bytesPerSecond = 0
@@ -1284,22 +1456,21 @@ actor TransferQueue {
                         items[index].skipped = !task.hasCrop && !(photoEffectsEnabled && hasEffects)
                         items[index].downloadedBytes = task.file.size
                         items[index].outputURL = output
-                        originalStore.record(IndexedTransferOriginal(url: output, size: task.file.size),
-                                             root: directory, folder: task.destinationFolderName, fileID: task.file.id)
+                        originalStore.recordAlbumOriginal(.init(url: output, size: task.file.size),
+                                                          root: directory, fileID: task.file.id)
                         if task.hasCrop || hasEffects {
                             await startFrameGeneration(for: itemID, source: output, file: task.file,
                                 settings: task.effects ?? PhotoEffectsSettings(), in: destinationDirectory,
                                 access: retainedAccess)
                         }
-                        await finishPhotoLibraryPublication(itemID: itemID, directory: directory)
+                        cleanupAlbumStaging(itemID: itemID, directory: directory)
                         publish()
                         continue
                     } catch is CancellationError {
                         throw CancellationError()
                     } catch {
-                        // A provider may reject both rename and copy. Android
-                        // deletes that unusable part and falls through to a
-                        // fresh download, preserving the task's FIFO slot.
+                        // Android deletes a part that could not be renamed and
+                        // falls through to a fresh download in the same slot.
                         try? FileManager.default.removeItem(at: partial)
                         directoryIndexes[destinationDirectory]?.removePartial(partial)
                     }
@@ -1318,35 +1489,57 @@ actor TransferQueue {
                                                               captureHeader: Self.needsCameraMetadata(task.effects, file: task.file)) { [weak self] progress in
                     Task { await self?.updateProgress(id: itemID, progress: progress) }
                 }
-                let output = result.url
+                if let part = directoryIndexes[destinationDirectory]?.partialURL(for: task.file) {
+                    directoryIndexes[destinationDirectory]?.removePartial(part)
+                }
+                if savesToAlbum { uncountedAlbumDownloads[result.url] = itemID }
+                guard let output = try await publishAlbumOriginal(result.url, task: task, directory: directory) else {
+                    continue
+                }
+                directoryIndexes[destinationDirectory]?.addOriginal(output, size: result.bytes)
                 // The original is committed. Derived rendering failure must
                 // not undo this count or count its offline retry a second time.
-                freeUsage.recordTransfer(id: itemID, isPro: premiumAccess.isPro)
+                if !savesToAlbum { freeUsage.recordTransfer(id: itemID, isPro: premiumAccess.isPro) }
                 if let index = items.firstIndex(where: { $0.id == itemID }) {
+                    let elapsed = Self.milliseconds(since: result.startedAt)
+                    let completedSpeed = endToEndBytesPerSecond(transferredBytes: result.transferredBytes,
+                                                                 elapsedMs: elapsed)
+                    // Android also publishes the completed measurement when a
+                    // fast file finishes before its first periodic sample.
+                    lastValidTransferSpeed = retainLastValidTransferSpeed(previous: lastValidTransferSpeed,
+                                                                          sample: completedSpeed)
+                    if let progress = activeProgress, progress.taskID == itemID {
+                        activeProgress = TransferActiveProgress(taskID: itemID, fraction: 1,
+                                                                bytesPerSecond: completedSpeed,
+                                                                retainedBytesPerSecond: retainLastValidTransferSpeed(
+                                                                    previous: progress.retainedBytesPerSecond,
+                                                                    sample: completedSpeed
+                                                                ), downloadedBytes: result.bytes)
+                        publishProgress()
+                    }
                     items[index].status = .completed
                     items[index].progress = 1
                     items[index].bytesPerSecond = 0
-                    let elapsed = Self.milliseconds(since: result.startedAt)
-                    items[index].downloadMBps = Double(endToEndBytesPerSecond(
-                        transferredBytes: result.transferredBytes, elapsedMs: elapsed
-                    )) / (1024 * 1024)
+                    items[index].downloadMBps = Double(Float(completedSpeed) / (1024 * 1024))
                     items[index].elapsedMs = elapsed
                     items[index].downloadedBytes = result.bytes
                     items[index].outputURL = output
-                    originalStore.record(IndexedTransferOriginal(url: output, size: result.bytes),
-                                         root: directory, folder: task.destinationFolderName, fileID: task.file.id)
+                    if let source = result.metadataSource, !items[index].metadataSourceBound {
+                        items[index].metadataSourceBound = true
+                        items[index].metadataCameraIdentity = source
+                    }
+                    recordTransferredOriginal(.init(url: output, size: result.bytes), task: task,
+                                              root: directory, savesToAlbum: savesToAlbum)
                     if task.hasCrop || hasEffects {
                         await startFrameGeneration(
                             for: itemID, source: output, file: task.file, settings: task.effects ?? PhotoEffectsSettings(), in: destinationDirectory, access: retainedAccess,
                             capturedHeader: result.headerPrefix,
-                            allowCameraMetadataRead: result.bytes > result.transferredBytes,
                             sourceCamera: session
                         )
                     }
-                    await finishPhotoLibraryPublication(itemID: itemID, directory: directory)
+                    cleanupAlbumStaging(itemID: itemID, directory: directory)
                     publish()
                 }
-                directoryIndexes[destinationDirectory]?.addOriginal(output, size: result.bytes)
             } catch is CancellationError {
                 if let index = items.firstIndex(where: { $0.id == itemID }),
                    items[index].status == .waiting || items[index].status == .transferring {
@@ -1371,14 +1564,11 @@ actor TransferQueue {
                 // Android deletes the identity-matching part when a resumed
                 // stream cannot use partial-object reads. Keeping it would
                 // make every retry fail at the same preflight boundary.
-                let partial = destinationDirectory.appendingPathComponent(
-                    transferPartialFileName(size: task.file.size,
-                                            captureDate: task.file.captureDate,
-                                            fileName: task.file.fileName),
-                    isDirectory: false
-                )
-                try? FileManager.default.removeItem(at: partial)
-                directoryIndexes[destinationDirectory] = TransferDirectoryIndex.scan(directory: destinationDirectory)
+                if let destinationDirectory = resolvedDirectory,
+                   let partial = directoryIndexes[destinationDirectory]?.partialURL(for: task.file) {
+                    try? FileManager.default.removeItem(at: partial)
+                    directoryIndexes[destinationDirectory]?.removePartial(partial)
+                }
                 if activeProgress?.taskID == itemID {
                     activeProgress = nil
                     publishProgress()
@@ -1388,9 +1578,17 @@ actor TransferQueue {
                 // Android refreshes only the failed task's part index so a
                 // retry queued on the same worker can see a newly preserved
                 // .nkpart_ without rescanning unrelated destinations.
-                directoryIndexes[destinationDirectory] = await Task.detached(priority: .utility) {
-                    TransferDirectoryIndex.scan(directory: destinationDirectory)
-                }.value
+                if let destinationDirectory = resolvedDirectory,
+                   let partial = directoryIndexes[destinationDirectory]?.partialURL(for: task.file) {
+                    let recorded: URL?
+                    if supportsVideoResume(fileName: task.file.fileName) {
+                        recorded = await Task.detached(priority: .utility) {
+                            (try? readTransferPartialSize(partial)) != nil ? partial : nil
+                        }.value
+                    } else { recorded = nil }
+                    if let recorded { directoryIndexes[destinationDirectory]?.recordPartial(recorded) }
+                    else { directoryIndexes[destinationDirectory]?.removePartial(partial) }
+                }
                 if activeProgress?.taskID == itemID {
                     activeProgress = nil
                     publishProgress()
@@ -1402,74 +1600,216 @@ actor TransferQueue {
         }
     }
 
+    private func indexTransferDirectory(root: URL, folder: String?, resolved: URL?) async throws -> URL {
+        cropsDuringDirectoryScan = [:]
+        defer { cropsDuringDirectoryScan = nil }
+        let scan = Task.detached(priority: .utility) {
+            try Task.checkCancellation()
+            let directory = try resolved ?? transferDestinationDirectory(root: root, folderName: folder, createIfMissing: true)
+            return try TransferDirectoryIndex.read(directory: directory)
+        }
+        let result = await withTaskCancellationHandler {
+            await scan.result
+        } onCancel: { scan.cancel() }
+        try Task.checkCancellation()
+        var index = try result.get()
+        for crop in cropsDuringDirectoryScan?[index.directory] ?? [] {
+            index.addOriginal(crop)
+        }
+        directoryIndexes[index.directory] = index
+        return index.directory
+    }
+
+    private func findVerifiedOriginal(for file: CameraFile, in directory: URL,
+                                      root: URL, folder: String?) async throws -> IndexedTransferOriginal? {
+        let verify = verifyOriginal
+        while let cached = directoryIndexes[directory]?.candidate(for: file) {
+            try Task.checkCancellation()
+            let lookup = Task.detached(priority: .utility) { try verify(cached) }
+            let result = await withTaskCancellationHandler {
+                await lookup.result
+            } onCancel: { lookup.cancel() }
+            try Task.checkCancellation()
+            let actual = try result.get()
+            switch directoryIndexes[directory]?.applyVerification(of: cached, actual: actual) {
+            case .matched: return cached
+            case .invalidated: _ = originalStore.forget(cached, root: root, folder: folder)
+            case .superseded, nil: break
+            }
+        }
+        return nil
+    }
+
     private func isWaiting(_ id: UUID) -> Bool {
         items.contains { $0.id == id && $0.status == .waiting }
     }
 
-    /// Album mode keeps one copy in Photos. A recorded original is not downloaded
-    /// again. A failed Photos import leaves the staged file so the next attempt
-    /// can publish it without asking the camera for the same bytes.
-    private func skipPhotoLibraryOriginal(_ itemID: UUID, file: CameraFile, directory: URL) -> Bool {
-        guard PhotoLibraryTransferStaging.isStaging(directory),
-              photoLibraryLedger.contains(file) else { return false }
-        guard let index = items.firstIndex(where: { $0.id == itemID }) else { return true }
-        items[index].status = .completed
-        items[index].progress = 1
-        items[index].skipped = true
-        items[index].downloadedBytes = file.size
-        originalStore.record(
-            IndexedTransferOriginal(url: directory.appendingPathComponent(file.fileName), size: file.size, name: file.fileName),
-            root: directory, folder: nil, fileID: file.id
-        )
-        publish()
-        return true
+    private func recordTransferredOriginal(_ entry: IndexedTransferOriginal, task: TransferQueueItem,
+                                           root: URL, savesToAlbum: Bool) {
+        if savesToAlbum {
+            originalStore.recordAlbumOriginal(entry, root: root, fileID: task.file.id)
+        } else {
+            originalStore.record(entry, root: root, folder: task.destinationFolderName, fileID: task.file.id)
+        }
     }
 
-    private func finishPhotoLibraryPublication(itemID: UUID, directory: URL) async {
-        guard PhotoLibraryTransferStaging.isStaging(directory),
-              let item = items.first(where: { $0.id == itemID }),
-              item.status == .completed, let output = item.outputURL else { return }
-        // Android keeps originals for the asynchronous generation worker. In
-        // album mode the private original is its input too, until every reader
-        // has finished, including another queued attempt for the same file.
-        guard !items.contains(where: { $0.outputURL == output && $0.isGeneratingFrame }),
-              publishingPhotoSources.insert(output).inserted else { return }
-        defer { publishingPhotoSources.remove(output); publish() }
-        do {
-            if !photoLibraryLedger.contains(item.file) {
-                try await importPhotoFile(output)
-                photoLibraryLedger.record(item.file)
-                originalStore.record(
-                    IndexedTransferOriginal(url: output, size: item.file.size, name: item.file.fileName),
-                    root: directory, folder: nil, fileID: item.file.id
-                )
+    private func findAlbumOriginal(for task: TransferQueueItem, in directory: URL,
+                                   candidate: IndexedTransferOriginal?) async throws -> IndexedTransferOriginal? {
+        let retained = task.outputURL.flatMap { output -> URL? in
+            guard !publishedPhotoOutputs.contains(output),
+                  PhotoLibraryTransferStaging.outputDirectory(for: output).standardizedFileURL.path == directory.standardizedFileURL.path
+            else { return nil }
+            return output
+        }
+        // Only a verified Photos hit can reuse another task's saved original.
+        // A private copy retained after an import failure belongs to its retry.
+        let reusable = candidate.flatMap { publishedPhotoOutputs.contains($0.url) ? $0 : nil }
+        var lookup = try await stageAlbumOriginal(task.file, directory, reusable)
+        if isWaiting(task.id), let staged = lookup.original, staged.url == reusable?.url,
+           !FileManager.default.fileExists(atPath: staged.url.path) || stagedPhotoAssetIDs[staged.url] != lookup.assetID {
+            try Task.checkCancellation()
+            lookup = try await stageAlbumOriginal(task.file, directory, nil)
+        }
+        if Task.isCancelled || !isWaiting(task.id) {
+            if let staged = lookup.original, staged.url != reusable?.url {
+                try? PhotoLibraryTransferStaging.removeOutput(staged.url)
             }
-            let completed = items.filter { $0.outputURL == output && !$0.isGeneratingFrame }
-            for task in completed {
-                for derivative in Set([task.cropURL, task.frameURL].compactMap { $0 }) where derivative != output {
-                    guard !publishedPhotoOutputs.contains(derivative) else { continue }
-                    do {
-                        try await importPhotoFile(derivative)
-                        publishedPhotoOutputs.insert(derivative)
-                    } catch {
-                        if let index = items.firstIndex(where: { $0.id == task.id }) {
-                            items[index].frameError = AppLocalized.resource("transfer_photo_import_failed")
-                        }
-                    }
+            try Task.checkCancellation()
+            return nil
+        }
+        if let staged = lookup.original {
+            if let retained, retained != staged.url {
+                uncountedAlbumDownloads[retained] = nil
+                try? PhotoLibraryTransferStaging.removeOutput(retained)
+            }
+            publishedPhotoOutputs.insert(staged.url)
+            stagedPhotoAssetIDs[staged.url] = lookup.assetID
+            return staged
+        }
+        guard let retained, let verified = try verifyOriginal(.init(url: retained, size: nil)),
+              let size = verified.size,
+              size == task.file.size || task.file.size == UInt64(UInt32.max) else { return nil }
+        return verified
+    }
+
+    // The destination original must be committed before marking the transfer
+    // complete or handing its staged bytes to the generation worker.
+    private func publishAlbumOriginal(_ staged: URL, task: TransferQueueItem, directory: URL) async throws -> URL? {
+        guard PhotoLibraryTransferStaging.isStaging(directory),
+              !publishedPhotoOutputs.contains(staged) else { return staged }
+        let id = task.id
+        guard let index = albumOriginalPublicationIndex(id) else { return nil }
+        // Keep the completed private source on this card even when the
+        // album name query fails before PhotoKit can start publishing.
+        items[index].outputURL = staged
+        var reserved: URL?
+        defer {
+            if let reserved { releaseAlbumRootName(reserved, published: publishedPhotoOutputs.contains(reserved)) }
+        }
+        do {
+            guard let output = try await reserveAlbumOutputName(staged, preferredName: task.file.fileName,
+                                                                forOriginal: id) else { return nil }
+            reserved = output
+            guard albumOriginalPublicationIndex(id) != nil else { return nil }
+            stagedPhotoAssetIDs[output] = try await importPhotoFile(output)
+            publishedPhotoOutputs.insert(output)
+            if let downloadID = uncountedAlbumDownloads.removeValue(forKey: output) {
+                freeUsage.recordTransfer(id: downloadID, isPro: premiumAccess.isPro)
+            }
+            return output
+        } catch is CancellationError where Task.isCancelled {
+            throw CancellationError()
+        } catch {
+            if activeProgress?.taskID == id {
+                activeProgress = nil
+                publishProgress()
+            }
+            if albumOriginalPublicationIndex(id) != nil {
+                fail(id, message: AppLocalized.resource("transfer_photo_import_failed"))
+            }
+            return nil
+        }
+    }
+
+    private func albumOriginalPublicationIndex(_ id: UUID) -> Int? {
+        items.firstIndex { $0.id == id && ($0.status == .waiting || $0.status == .transferring) }
+    }
+
+    private func reserveAlbumOutputName(_ output: URL, preferredName: String,
+                                        forOriginal id: UUID? = nil) async throws -> URL? {
+        let preferred = URL(fileURLWithPath: preferredName).lastPathComponent
+        let query = occupiedAlbumRootNames
+        while true {
+            let revision = albumRootPublicationRevision
+            let scan = Task.detached(priority: .utility) { try query() }
+            let occupied = try await withTaskCancellationHandler {
+                try await scan.value
+            } onCancel: { scan.cancel() }
+            try Task.checkCancellation()
+            let originalIndex = id.flatMap(albumOriginalPublicationIndex)
+            if id != nil && originalIndex == nil { return nil }
+            // A commit during the query can make its snapshot stale.
+            guard revision == albumRootPublicationRevision else { continue }
+            let name = uniqueOriginalFileName(preferred, occupied: occupied.union(albumRootReservations.values))
+            let destination = try PhotoLibraryTransferStaging.moveOutput(output, into: output.deletingLastPathComponent(), name: name)
+            albumRootReservations[destination] = name
+            if let originalIndex {
+                // The move and the card's retained source change together.
+                items[originalIndex].outputURL = destination
+                if let downloadID = uncountedAlbumDownloads.removeValue(forKey: output) {
+                    uncountedAlbumDownloads[destination] = downloadID
                 }
             }
-            // Failed generation/import retains its input for a local retry.
-            // Recheck after Photos suspends us: another reader may have started.
-            let readers = items.filter { $0.outputURL == output }
-            guard readers.allSatisfy({ !$0.isGeneratingFrame && $0.frameError == nil }) else { return }
-            try? FileManager.default.removeItem(at: output)
-            for derivative in publishedPhotoOutputs where
-                completed.contains(where: { $0.cropURL == derivative || $0.frameURL == derivative }) {
-                try? FileManager.default.removeItem(at: derivative)
-            }
+            return destination
+        }
+    }
+
+    private func releaseAlbumRootName(_ output: URL, published: Bool) {
+        if albumRootReservations.removeValue(forKey: output) != nil, published {
+            albumRootPublicationRevision &+= 1
+        }
+    }
+
+    private func publishAlbumDerivative(_ output: URL, directory: URL) async throws {
+        guard PhotoLibraryTransferStaging.isStaging(directory),
+              !publishedPhotoOutputs.contains(output) else { return }
+        defer { releaseAlbumRootName(output, published: publishedPhotoOutputs.contains(output)) }
+        do {
+            try Task.checkCancellation()
+            stagedPhotoAssetIDs[output] = try await importPhotoFile(output)
+            publishedPhotoOutputs.insert(output)
+        } catch is CancellationError {
+            try? PhotoLibraryTransferStaging.removeOutput(output)
+            throw CancellationError()
         } catch {
-            if let index = items.firstIndex(where: { $0.id == itemID }) { items[index].skipped = false }
-            fail(itemID, message: AppLocalized.resource("transfer_photo_import_failed"))
+            // Android leaves the original available when a derivative cannot
+            // be published, and retries the same recipe from that original.
+            try? PhotoLibraryTransferStaging.removeOutput(output)
+            throw PhotoLibraryTransferError.publicationFailed
+        }
+    }
+
+    private func cleanupAlbumStaging(itemID: UUID, directory: URL) {
+        guard PhotoLibraryTransferStaging.isStaging(directory),
+              let item = items.first(where: { $0.id == itemID }),
+              item.status == .completed, let output = item.outputURL,
+              publishedPhotoOutputs.contains(output) else { return }
+        // Failed generation/import retains its input for a local retry.
+        let readers = items.filter { $0.outputURL == output }
+        guard readers.allSatisfy({ !$0.isGeneratingFrame && $0.frameError == nil }) else { return }
+        let derivatives = Set(readers.flatMap { [$0.cropURL, $0.frameURL].compactMap { $0 } })
+        for derivative in derivatives where publishedPhotoOutputs.contains(derivative) {
+            guard (try? PhotoLibraryTransferStaging.removeOutput(derivative)) != nil else { continue }
+            publishedPhotoOutputs.remove(derivative)
+            stagedPhotoAssetIDs[derivative] = nil
+            for index in items.indices where items[index].outputURL == output {
+                if items[index].cropURL == derivative { items[index].cropURL = nil }
+                if items[index].frameURL == derivative { items[index].frameURL = nil }
+            }
+        }
+        if (try? PhotoLibraryTransferStaging.removeOutput(output)) != nil {
+            publishedPhotoOutputs.remove(output)
+            stagedPhotoAssetIDs[output] = nil
         }
     }
 
@@ -1481,13 +1821,26 @@ actor TransferQueue {
         publish()
     }
 
-    private func invalidateDirectory() {
-        invalidatedDirectory = directory
-        originalStore.select(nil)
-        directoryAccess = nil
+    private func invalidateDirectory(_ root: URL? = nil) {
+        // An earlier worker may finish its check after a new selection.
+        if directory == root {
+            invalidatedDirectory = root
+            setDirectory(nil)
+        }
+        failDirectoryIndex(root, message: AppLocalized.resource("error_dir_invalid"))
+    }
+
+    private func failDirectoryIndex(_ root: URL?, message: String) {
         pending.clear()
-        let message = AppLocalized.resource("error_dir_invalid")
-        for index in items.indices where items[index].status == .waiting {
+        if root == nil || root?.standardizedFileURL == downloadIndexRoot { clearDownloadIndexes() }
+        if let root {
+            knownFrameOutputNames = knownFrameOutputNames.filter { $0.key.root != root.standardizedFileURL }
+        }
+        for index in items.indices where items[index].status == .waiting || items[index].status == .transferring {
+            if items[index].status == .transferring, let activeProgress, activeProgress.taskID == items[index].id {
+                items[index].progress = activeProgress.fraction
+                items[index].downloadedBytes = activeProgress.downloadedBytes
+            }
             items[index].status = .failed
             items[index].bytesPerSecond = 0
             items[index].error = message
@@ -1512,7 +1865,6 @@ actor TransferQueue {
     private func startFrameGeneration(for id: UUID, source: URL, file: CameraFile, settings: PhotoEffectsSettings,
                                       in directory: URL, access: DirectoryAccessLease,
                                       metadata: PhotoFrameMetadata? = nil, capturedHeader: Data? = nil,
-                                      allowCameraMetadataRead: Bool = true,
                                       sourceCamera: (any TransferDownloading)? = nil) async {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
         guard items[index].hasCrop || Self.supportsRenderedOutput(file.fileExtension) else { return }
@@ -1523,7 +1875,9 @@ actor TransferQueue {
             publish()
             return
         }
-        savedGenerationSources[id] = SavedGenerationSource(source: source, parent: directory, root: access.url)
+        let pendingMetadataIdentity = savedGenerationSources[id]?.pendingMetadataIdentity
+        savedGenerationSources[id] = SavedGenerationSource(source: source, parent: directory, root: access.url,
+                                                           pendingMetadataIdentity: pendingMetadataIdentity)
         switch frameQueueState.submit(id, ready: false) {
         case .duplicate: return
         case .closed:
@@ -1532,6 +1886,12 @@ actor TransferQueue {
             publish()
             return
         case .full:
+            // Android captures the source identity even when admission fails.
+            // Capture it off the download path for a generation-only retry.
+            if pendingMetadataIdentity == nil, !items[index].metadataSourceBound,
+               Self.needsCameraMetadata(settings, file: file), let camera = sourceCamera ?? session {
+                savedGenerationSources[id]?.pendingMetadataIdentity = Task { await camera.photoMetadataIdentity() }
+            }
             items[index].isGeneratingFrame = false
             items[index].frameGenerationPendingCheck = false
             items[index].frameError = "Photo generation queue capacity reached"
@@ -1543,18 +1903,23 @@ actor TransferQueue {
         var frame = FrameJob(id: id, source: source, settings: settings, directory: directory, access: access,
                              metadata: metadata,
                              cropTask: items[index].cropTask, cropSelection: items[index].cropSelection)
+        let destination = FrameDestination(root: access.url, parent: directory)
         let sameSourceInProgress = frameJobs.values.contains { other in
-            other.id != id && other.directory.standardizedFileURL == directory.standardizedFileURL &&
-                other.source.deletingPathExtension().lastPathComponent.caseInsensitiveCompare(
-                    source.deletingPathExtension().lastPathComponent) == .orderedSame
+            other.id != id && FrameDestination(root: other.access.url, parent: other.directory) == destination &&
+                photoEffectNamesEqualIgnoringCase(photoEffectSourceStem(other.source.lastPathComponent),
+                                                   photoEffectSourceStem(source.lastPathComponent))
         }
         let confirmed = canConfirmPhotoGeneration(sourceName: source.lastPathComponent,
-            knownOutputNames: knownFrameOutputNames[directory.standardizedFileURL],
+            knownOutputNames: knownFrameOutputNames[destination],
             sameSourceInProgress: sameSourceInProgress,
             cropRequested: items[index].hasCrop, hasSavedCrop: items[index].cropURL != nil)
         items[index].queueFrameGeneration(pendingCheck: !confirmed)
         frameJobs[id] = frame
-        if !Self.needsCameraMetadata(settings, file: file) {
+        let retainedMetadata = items[index].sourceMetadataSnapshot
+        let retainedIsReady = items[index].sourceMetadataPrepared &&
+            (!settings.usesRenderedPlaceIdentity || retainedMetadata == nil)
+        if !Self.needsCameraMetadata(settings, file: file) || retainedIsReady {
+            if retainedIsReady { frame.metadata = retainedMetadata }
             frame.metadataReady = true
             frameJobs[id] = frame
             frameQueueState.markReady(id)
@@ -1566,6 +1931,7 @@ actor TransferQueue {
         // while their already-running camera preparation still owns a slot.
         guard preparingFrameIDs.count < preparationCapacity else {
             frame.metadataReady = true
+            frame.metadata = retainedMetadata
             frame.preparedMetadata = PreparedPhotoMetadata(value: nil, state: .failed)
             frameJobs[id] = frame
             frameQueueState.markReady(id)
@@ -1591,7 +1957,7 @@ actor TransferQueue {
             return
         }
         frameAdmissionJobs[id] = FrameAdmissionJob(frame: frame, file: file, camera: sourceCamera ?? session,
-                                                   allowCameraMetadataRead: allowCameraMetadataRead, header: header)
+                                                   header: header)
         pendingFrameAdmissions.append(id)
         publish()
         guard frameAdmissionWorker == nil else { return }
@@ -1605,28 +1971,34 @@ actor TransferQueue {
         while !Task.isCancelled, !frameQueueState.isClosed, let id = pendingFrameAdmissions.takeFirst() {
             guard let admission = frameAdmissionJobs.removeValue(forKey: id) else { continue }
             var frame = admission.frame
+            let capturedIdentity = await savedGenerationSources[id]?.pendingMetadataIdentity?.value
             let currentIdentity = await admission.camera?.photoMetadataIdentity()
             guard !Task.isCancelled, !frameQueueState.isClosed,
                   let index = items.firstIndex(where: { $0.id == id && $0.isGeneratingFrame }) else { preparingFrameIDs.remove(id); continue }
             let wasBound = items[index].metadataSourceBound
-            let expected = wasBound ? items[index].metadataCameraIdentity : currentIdentity
+            let expected = wasBound ? (items[index].metadataCameraIdentity ?? capturedIdentity) : currentIdentity
+            savedGenerationSources[id]?.pendingMetadataIdentity = nil
             items[index].metadataSourceBound = true
             items[index].metadataCameraIdentity = expected
-            let key = MetadataKey(source: frame.source, camera: expected?.camera,
+            // Android keys preparation by the published source URI. A Photos
+            // staging path can be reused by an entirely different asset.
+            let source = stagedPhotoAssetIDs[frame.source].map(MetadataKey.Source.photoAsset) ?? .file(frame.source)
+            let key = MetadataKey(source: source, camera: expected?.camera,
                                   handle: admission.file.id, size: admission.file.size,
                                   name: admission.file.fileName, captureDate: admission.file.captureDate)
             let matches = expected.map { $0.camera == currentIdentity?.camera } ?? (!wasBound && currentIdentity == nil)
             let cached = frameMetadataCache.value(for: key)
-            let retained = items[index].sourceMetadataSnapshot.map { PreparedPhotoMetadata(value: $0, state: .complete) }
+            let retained = items[index].sourceMetadataPrepared
+                ? PreparedPhotoMetadata(value: items[index].sourceMetadataSnapshot, state: .complete)
+                : nil
             if let available = retained ?? cached {
                 frame.preparedMetadata = available
                 frame.metadata = available.value
-                makeFrameReady(frame, key: key)
+                makeFrameReady(frame)
                 continue
             }
-            if !matches { frame.metadata = nil; frame.preparedMetadata = nil }
-            if frame.metadata != nil || !matches {
-                makeFrameReady(frame, key: key)
+            if frame.metadata != nil {
+                makeFrameReady(frame)
                 continue
             }
             // Same-source callers share preparation, including a FAILED result.
@@ -1636,18 +2008,20 @@ actor TransferQueue {
                 continue
             }
             if frame.preparedMetadata != nil {
-                makeFrameReady(frame, key: key)
+                makeFrameReady(frame)
                 continue
             }
             metadataWaiters[key] = [frame]
-            let camera = Self.needsCameraMetadata(frame.settings, file: admission.file) ? admission.camera : nil
+            // The captured header belongs to the saved original. Android
+            // limits only supplemental reads to the original camera body.
+            let camera = matches && Self.needsCameraMetadata(frame.settings, file: admission.file) ? admission.camera : nil
             let preparation = FrameMetadataJob(frame: frame, file: admission.file, camera: camera,
                                                 expectedIdentity: expected, key: key)
             if let header = admission.header {
                 frameParserJobs[id] = FrameParserJob(preparation: preparation, header: header)
                 pendingFrameParses.append(id)
                 startFrameParserWorker()
-            } else if admission.allowCameraMetadataRead, camera != nil {
+            } else if camera != nil {
                 enqueueMetadataRead(preparation)
             } else {
                 finishMetadata(preparation, result: PreparedPhotoMetadata(value: nil, state: .failed))
@@ -1668,11 +2042,15 @@ actor TransferQueue {
             do { result = try await parseMetadata(job.header) }
             catch { result = PreparedPhotoMetadata(value: nil, state: .failed) }
             guard !Task.isCancelled, !frameQueueState.isClosed else { continue }
-            if result.state == .partial, job.preparation.camera != nil {
+            if result.state == .partial {
+                guard let camera = job.preparation.camera else {
+                    finishMetadata(job.preparation, result: PreparedPhotoMetadata(value: result.value, state: .failed))
+                    continue
+                }
                 var frame = job.preparation.frame
                 frame.preparedMetadata = result; frame.metadata = result.value
                 enqueueMetadataRead(FrameMetadataJob(frame: frame, file: job.preparation.file,
-                    camera: job.preparation.camera, expectedIdentity: job.preparation.expectedIdentity,
+                    camera: camera, expectedIdentity: job.preparation.expectedIdentity,
                     key: job.preparation.key))
             } else { finishMetadata(job.preparation, result: result) }
             // `job` is the last owner of the captured header. It is released
@@ -1689,14 +2067,17 @@ actor TransferQueue {
     private func finishMetadata(_ preparation: FrameMetadataJob, result: PreparedPhotoMetadata) {
         guard !frameQueueState.isClosed,
               let waiters = metadataWaiters.removeValue(forKey: preparation.key) else { return }
-        frameMetadataCache.insert(result, for: preparation.key)
+        frameMetadataCache.insert(
+            PreparedPhotoMetadata(value: result.value?.boundedForQueue(), state: result.state),
+            for: preparation.key
+        )
         for var frame in waiters {
             frame.preparedMetadata = result; frame.metadata = result.value
-            makeFrameReady(frame, key: preparation.key)
+            makeFrameReady(frame)
         }
     }
 
-    private func makeFrameReady(_ frame: FrameJob, key: MetadataKey) {
+    private func makeFrameReady(_ frame: FrameJob) {
         var frame = frame
         frame.metadata = frame.metadata?.boundedForQueue()
         guard !frameQueueState.isClosed,
@@ -1704,16 +2085,19 @@ actor TransferQueue {
             preparingFrameIDs.remove(frame.id)
             return
         }
+        if let prepared = frame.preparedMetadata {
+            // A conclusive no-EXIF result is prepared even with no snapshot.
+            // A failed read remains retryable and keeps any prior snapshot.
+            items[index].sourceMetadataPrepared = prepared.state != .failed
+            frame.metadata = frame.metadata ?? items[index].sourceMetadataSnapshot
+        }
         if let metadata = frame.metadata {
             items[index].sourceMetadataSnapshot = metadata
-        }
-        if let prepared = frame.preparedMetadata {
-            frameMetadataCache.insert(PreparedPhotoMetadata(value: frame.metadata, state: prepared.state), for: key)
         }
         if frame.settings.usesRenderedPlaceIdentity, frame.metadata != nil {
             // Android prepares places before the compute consumer. Keep this
             // bounded slot until lookup ends, even if effects get skipped.
-            frameJobs[frame.id] = frame
+            frameJobs[frame.id]?.metadata = frame.metadata
             pendingFramePlaces.append(frame.id)
             if framePlaceWorker == nil {
                 framePlaceWorker = Task(priority: .utility) { [weak self] in
@@ -1727,9 +2111,8 @@ actor TransferQueue {
         preparingFrameIDs.remove(frame.id)
         guard !frameQueueState.isClosed,
               items.contains(where: { $0.id == frame.id && $0.isGeneratingFrame }) else { return }
-        var frame = frame
-        frame.metadataReady = true
-        frameJobs[frame.id] = frame
+        frameJobs[frame.id]?.metadata = frame.metadata
+        frameJobs[frame.id]?.metadataReady = true
         frameQueueState.markReady(frame.id)
         startWaitingFrames()
     }
@@ -1766,14 +2149,19 @@ actor TransferQueue {
                 // The repository also verifies the file after reconnection and
                 // acquires Android's background-thumbnail metadata lane.
                 var size = frame.preparedMetadata?.state == .partial ? 1024 * 1024 : cameraExifHeaderCaptureBytes
+                var verifiedSource = preparation.expectedIdentity
                 while true {
                     try Task.checkCancellation()
                     let current = await camera.photoMetadataIdentity()
                     let matches = preparation.expectedIdentity.map { $0.camera == current?.camera } ?? (current == nil)
                     let parsed: PreparedPhotoMetadata
                     if matches, let header = try await camera.frameMetadataHeader(
-                        file: preparation.file, expectedSource: preparation.expectedIdentity, maxBytes: size
+                        file: preparation.file, expectedSource: verifiedSource, maxBytes: size
                     ) {
+                        // Android clears the reconnect check after the first
+                        // successful read. Use this session for expansions,
+                        // while still checking again if a different session appears.
+                        verifiedSource = current
                         parsed = await metadataParser.parse(header)
                     } else {
                         parsed = PreparedPhotoMetadata(value: nil, state: .failed)
@@ -1784,7 +2172,7 @@ actor TransferQueue {
                     size = size < 1024 * 1024 ? 1024 * 1024 : 2 * 1024 * 1024
                 }
                 try Task.checkCancellation()
-            } catch is CancellationError {
+            } catch is CancellationError where Task.isCancelled || frameQueueState.isClosed {
                 frameMetadataJobs[id] = nil
                 let waiters = metadataWaiters.removeValue(forKey: preparation.key) ?? []
                 for frame in waiters {
@@ -1843,12 +2231,18 @@ actor TransferQueue {
             guard let job = frameJobs[id] else { frameQueueState.finish(id); continue }
             frameWorkers[id] = Task(priority: .utility) { [weak self] in
                 await self?.generateFrame(job)
-                await self?.finishPhotoLibraryPublication(itemID: id, directory: job.access.url)
+                await self?.cleanupAlbumStaging(itemID: id, directory: job.access.url)
             }
         }
     }
 
+    private func savedPhotoSourceExists(_ url: URL) -> Bool {
+        guard let id = stagedPhotoAssetIDs[url] else { return true }
+        return containsPublishedAsset(id)
+    }
+
     private func generateFrame(_ job: FrameJob) async {
+        let destination = FrameDestination(root: job.access.url, parent: job.directory)
         var savedOutput = false
         var deferForMetadata = false
         defer { withExtendedLifetime(job.access) {} }
@@ -1876,13 +2270,21 @@ actor TransferQueue {
                 return
             }
             if !job.metadataReady && photoEffectsEnabled { deferForMetadata = true; return }
-            var effectSource = job.source
+            var effectSource = job.activeCropURL ?? job.source
             if job.hasCrop {
-                if let saved = items.first(where: { $0.id == job.id })?.cropURL,
-                   FileManager.default.fileExists(atPath: saved.path),
-                   saved.deletingLastPathComponent().standardizedFileURL == job.directory.standardizedFileURL {
-                    effectSource = saved
-                } else {
+                if job.activeCropURL == nil,
+                   let saved = items.first(where: { $0.id == job.id })?.cropURL,
+                   savedPhotoSourceExists(saved),
+                   (PhotoLibraryTransferStaging.isStaging(job.access.url)
+                     ? PhotoLibraryTransferStaging.outputDirectory(for: saved) : saved.deletingLastPathComponent())
+                    .standardizedFileURL.path == job.directory.standardizedFileURL.path,
+                   let handle = try? FileHandle(forReadingFrom: saved) {
+                    defer { try? handle.close() }
+                    if (try? handle.read(upToCount: 1))?.isEmpty == false { effectSource = saved }
+                }
+                if effectSource == job.source {
+                    startPhotoFrameWork(job.id)
+                    guard savedPhotoSourceExists(job.source) else { throw CocoaError(.fileNoSuchFile) }
                     let crop: LosslessCropTask
                     if let existing = job.cropTask {
                         crop = existing
@@ -1897,36 +2299,84 @@ actor TransferQueue {
                         }
                         crop = LosslessCropTask(fileID: fileID, recipe: try selection.resolve(source))
                     }
-                    startPhotoFrameWork(job.id)
                     effectSource = try await processCrop(itemID: job.id, task: crop,
-                        sourceURL: job.source, directory: job.directory,
+                        sourceURL: job.source, directory: job.directory, root: job.access.url,
                         metadata: frameJobs[job.id]?.metadata ?? job.metadata)
                 }
+                try await publishAlbumDerivative(effectSource, directory: job.access.url)
                 savedOutput = true
-                if let legacyCrop = job.cropTask {
-                    LosslessCropTaskStore().remove(fileID: legacyCrop.fileID)
-                }
                 if let index = items.firstIndex(where: { $0.id == job.id }) {
                     items[index].cropEffectsSkipped = !photoEffectsEnabled && job.settings.hasEffect
                 }
                 if !photoEffectsEnabled || !job.settings.hasEffect { return }
-                if frameJobs[job.id]?.metadataReady != true { deferForMetadata = true; return }
+                if frameJobs[job.id]?.metadataReady != true {
+                    // As on Android, resuming after preparation keeps this attempt's crop.
+                    // A new attempt checks the published crop before reusing it.
+                    frameJobs[job.id]?.activeCropURL = effectSource
+                    deferForMetadata = true
+                    return
+                }
             }
-            var metadata = frameJobs[job.id]?.metadata ?? job.metadata
-            if job.settings.usesRenderedPlaceIdentity {
-                metadata = metadata?.withAllowedFramePlace(await placeAllowed())
+            let folder: FrameOutputFolder?
+            if PhotoLibraryTransferStaging.isStaging(job.access.url) {
+                folder = nil
+            } else {
+                let prepare = Task.detached(priority: .utility) {
+                    try Task.checkCancellation()
+                    let directory = try transferDestinationDirectory(root: job.directory,
+                        folderName: transferFrameOutputDirectoryName, createIfMissing: true)
+                    return try FrameOutputFolder(directory: directory, cleanStaleFiles: true)
+                }
+                folder = try await withTaskCancellationHandler {
+                    try await prepare.value
+                } onCancel: { prepare.cancel() }
             }
             try Task.checkCancellation()
-            let preparedMetadata = metadata
+            // Android prepares the destination before sampling the entitlement,
+            // then uses that watermark for both lookup and export.
+            var effectiveSettings = job.settings
+            if effectiveSettings.photoFrameEnabled {
+                effectiveSettings.watermark = effectivePhotoFrameWatermark(
+                    isPro: premiumAccess.isPro,
+                    preference: job.settings.watermark,
+                    borderEnabled: effectiveSettings.photoFrameBorderEnabled
+                )
+            } else {
+                effectiveSettings.watermark = PhotoFrameWatermark(enabled: false)
+            }
+            let preparedSettings = effectiveSettings
+            var preparedMetadata = frameJobs[job.id]?.metadata ?? job.metadata
+            if job.settings.usesRenderedPlaceIdentity {
+                preparedMetadata = preparedMetadata?.withAllowedFramePlace(await placeAllowed())
+            }
+            try Task.checkCancellation()
             // Recheck when a worker becomes available: an earlier identical
             // export may have completed while this job was waiting.
-            let preparedSource = effectSource
-            let lookup = await Task.detached(priority: .utility) {
-                Self.lookupFrameOutput(source: preparedSource, settings: job.settings, in: job.directory, renderedPlace: preparedMetadata?.renderedPlace)
-            }.value
-            try Task.checkCancellation()
-            knownFrameOutputNames[job.directory.standardizedFileURL] = lookup.names
-            if let existing = lookup.existing {
+            let match = PhotoEffectOutputMatch(sourceName: effectSource.lastPathComponent,
+                                               settings: preparedSettings, renderedPlace: preparedMetadata?.renderedPlace)
+            let existing: URL?
+            let alreadyExists: Bool
+            let albumOutputNames: Set<String>?
+            if let folder {
+                let scan = Task.detached(priority: .utility) {
+                    try folder.existingOutput(matching: match)
+                }
+                existing = try await withTaskCancellationHandler {
+                    try await scan.value
+                } onCancel: { scan.cancel() }
+                try Task.checkCancellation()
+                alreadyExists = existing != nil
+                albumOutputNames = nil
+                knownFrameOutputNames[destination] = Set(folder.entries.map(\.lastPathComponent))
+            } else {
+                let album = try await lookupAlbumEffect(match)
+                try Task.checkCancellation()
+                existing = nil
+                alreadyExists = album.exists
+                albumOutputNames = album.names
+                knownFrameOutputNames[destination] = album.names
+            }
+            if alreadyExists {
                 if let index = items.firstIndex(where: { $0.id == job.id }) {
                     items[index].skipFrameGeneration()
                     items[index].frameURL = existing
@@ -1938,17 +2388,26 @@ actor TransferQueue {
             // Android uses EMPTY_METADATA for absent EXIF or failed preparation.
             // Missing fields do not invalidate the pixels or permit local EXIF reads.
             startPhotoFrameWork(job.id)
-            let output = try await renderFrame(effectSource, job.settings, job.directory, metadata)
-            savedOutput = true
-            if knownFrameOutputNames[job.directory.standardizedFileURL] != nil {
-                knownFrameOutputNames[job.directory.standardizedFileURL]?.insert(output.lastPathComponent)
+            guard savedPhotoSourceExists(effectSource) else { throw CocoaError(.fileNoSuchFile) }
+            let output: URL
+            if let renderFrame {
+                output = try await renderFrame(effectSource, preparedSettings, job.directory, preparedMetadata)
+                if !PhotoLibraryTransferStaging.isStaging(job.access.url) { try Task.checkCancellation() }
+            } else {
+                output = try await Self.renderFrameFile(source: effectSource, settings: preparedSettings,
+                    directory: job.directory, metadata: preparedMetadata, placeAlreadyPrepared: true,
+                    placeAlreadyAuthorized: true, albumOutputNames: albumOutputNames,
+                    preparedFramesDirectory: folder?.directory)
             }
-            try Task.checkCancellation()
+            try await publishAlbumDerivative(output, directory: job.access.url)
+            savedOutput = true
+            knownFrameOutputNames[destination]?.insert(output.lastPathComponent)
             if let index = items.firstIndex(where: { $0.id == job.id }) { items[index].frameURL = output }
         } catch is CancellationError {
             // Completion cleanup above runs even when the renderer is cancelled.
         } catch {
-            knownFrameOutputNames[job.directory.standardizedFileURL] = nil
+            savedOutput = false
+            knownFrameOutputNames[destination] = nil
             if let index = items.firstIndex(where: { $0.id == job.id }) {
                 items[index].frameError = transferErrorMessage(error)
                 // Android preserves the published original and its download metrics.
@@ -1970,9 +2429,13 @@ actor TransferQueue {
                                           availableMemory: @escaping @Sendable () -> Int64 = PhotoAllocationBudget.availableMemory,
                                           placeResolver: PhotoFramePlaceResolver = .shared,
                                           placeAllowed: @escaping @Sendable () async -> Bool = { await PhotoFramePlaceAvailability.shared.allowed },
-                                          placeAlreadyPrepared: Bool = false) async throws -> URL {
+                                          placeAlreadyPrepared: Bool = false,
+                                          placeAlreadyAuthorized: Bool = false,
+                                          albumOutputNames: Set<String>? = nil,
+                                          preparedFramesDirectory: URL? = nil) async throws -> URL {
         let resolvedMetadata: PhotoFrameMetadata?
-        if settings.photoFrameEnabled && settings.photoFrameBorderEnabled, let metadata {
+        if placeAlreadyAuthorized { resolvedMetadata = metadata }
+        else if settings.photoFrameEnabled && settings.photoFrameBorderEnabled, let metadata {
             resolvedMetadata = placeAlreadyPrepared
                 ? metadata.withAllowedFramePlace(await placeAllowed())
                 : await placeResolver.enriching(metadata, settings: settings.metadata, allowed: placeAllowed)
@@ -1993,17 +2456,25 @@ actor TransferQueue {
                     photoEffectOutputIdentity(sourceName: source.lastPathComponent, settings: settings,
                         renderedPlace: resolvedMetadata?.renderedPlace), into: jpeg
                 ) else { throw CocoaError(.fileWriteUnknown) }
-                let framesDirectory = directory.appendingPathComponent("ZTFrames", isDirectory: true)
-                try FileManager.default.createDirectory(at: framesDirectory, withIntermediateDirectories: true)
+                let framesDirectory = try preparedFramesDirectory ?? transferDestinationDirectory(root: directory,
+                    folderName: transferFrameOutputDirectoryName, createIfMissing: true)
                 let preferred = frameURL(source: source, settings: settings, framesDirectory: framesDirectory)
-                return try OutputFileNameReservations.shared.withReservedName(preferred) { destination in
+                if let albumOutputNames {
                     let temporary = framesDirectory.appendingPathComponent(PhotoFrameTemporaryFiles.makeName())
                     defer { try? FileManager.default.removeItem(at: temporary) }
                     try encoded.write(to: temporary, options: .withoutOverwriting)
                     try Task.checkCancellation()
-                    // Unlike Data.write(.atomic), moveItem refuses to replace
-                    // a destination created externally after our reservation.
-                    try FileManager.default.moveItem(at: temporary, to: destination)
+                    let name = uniqueOriginalFileName(preferred.lastPathComponent, occupied: albumOutputNames)
+                    return try PhotoLibraryTransferStaging.moveOutput(temporary, into: framesDirectory, name: name)
+                }
+                return try OutputFileNameReservations.shared.withReservedName(preferred, policy: .original) { destination in
+                    let temporary = framesDirectory.appendingPathComponent(PhotoFrameTemporaryFiles.makeName())
+                    defer { try? FileManager.default.removeItem(at: temporary) }
+                    try encoded.write(to: temporary, options: .withoutOverwriting)
+                    try Task.checkCancellation()
+                    // Android's exporter falls back to a verified copy if the
+                    // provider rejects rename after encoding has finished.
+                    try publishCompletedTransferFile(temporary, to: destination)
                     return destination
                 }
             }
@@ -2014,9 +2485,9 @@ actor TransferQueue {
     }
 
     private nonisolated static func effectsForFile(_ settings: PhotoEffectsSettings?, file: CameraFile) -> PhotoEffectsSettings? {
-        guard var settings else { return nil }
-        // Android snapshots grain only for supported photo outputs, never RAW/video.
-        settings.photoGrain = supportsRenderedOutput(file.fileExtension) ? settings.photoGrain.normalized : .off
+        guard var settings, supportsRenderedOutput(file.fileExtension) else { return nil }
+        settings.metadata = settings.metadata.normalized
+        settings.photoGrain = settings.photoGrain.normalized
         return settings
     }
 
@@ -2027,53 +2498,57 @@ actor TransferQueue {
     private nonisolated static func needsCameraMetadata(_ settings: PhotoEffectsSettings?, name: String) -> Bool {
         guard let settings, settings.photoFrameEnabled, settings.photoFrameBorderEnabled,
               settings.metadata.requiresCameraMetadata else { return false }
-        return ["jpg", "jpeg"].contains((name as NSString).pathExtension.lowercased())
+        return isJpegPhotoName(name)
+    }
+
+    private nonisolated static func isJpegPhotoName(_ name: String) -> Bool {
+        guard let dot = name.lastIndex(of: ".") else { return false }
+        let ext = name.suffix(from: name.index(after: dot)).lowercased()
+        return ext == "jpg" || ext == "jpeg"
     }
 
     nonisolated static func existingFrameURL(source: URL, settings: PhotoEffectsSettings, in directory: URL,
                                             renderedPlace: PhotoFramePlace? = nil) -> URL? {
-        lookupFrameOutput(source: source, settings: settings, in: directory, renderedPlace: renderedPlace).existing
+        let match = PhotoEffectOutputMatch(sourceName: source.lastPathComponent, settings: settings, renderedPlace: renderedPlace)
+        guard let frames = try? transferDestinationDirectory(root: directory, folderName: transferFrameOutputDirectoryName) else { return nil }
+        return try? FrameOutputFolder(directory: frames, cleanStaleFiles: false).existingOutput(matching: match)
     }
 
-    private struct FrameOutputLookup: Sendable {
-        let existing: URL?
-        let names: Set<String>?
-    }
-
-    private nonisolated static func lookupFrameOutput(source: URL, settings: PhotoEffectsSettings, in directory: URL,
-                                                       renderedPlace: PhotoFramePlace?) -> FrameOutputLookup {
-        let framesDirectory = directory.appendingPathComponent("ZTFrames", isDirectory: true)
-        let preferred = frameURL(source: source, settings: settings, framesDirectory: framesDirectory)
+    private struct FrameOutputFolder: Sendable {
+        let directory: URL
         let entries: [URL]
-        do {
-            entries = try FileManager.default.contentsOfDirectory(at: framesDirectory,
-                includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles])
-        } catch {
-            let error = error as NSError
-            let missing = error.domain == NSCocoaErrorDomain &&
-                (error.code == NSFileNoSuchFileError || error.code == NSFileReadNoSuchFileError)
-            return FrameOutputLookup(existing: nil, names: missing ? [] : nil)
+
+        init(directory: URL, cleanStaleFiles: Bool) throws {
+            try Task.checkCancellation()
+            self.directory = directory
+            // Android prepareDestination excludes every temporary name and
+            // removes only files belonging to a previous process.
+            entries = try FileManager.default.contentsOfDirectory(at: directory,
+                includingPropertiesForKeys: [.isRegularFileKey]).filter { url in
+                    try Task.checkCancellation()
+                    guard url.lastPathComponent.hasPrefix(PhotoFrameTemporaryFiles.prefix) else { return true }
+                    if cleanStaleFiles { _ = PhotoFrameTemporaryFiles.removeStaleFile(url) }
+                    return false
+                }
         }
-        let legacyName = androidPhotoFrameOutputName(sourceName: source.lastPathComponent, settings: settings)
-        let identity = photoEffectOutputIdentity(sourceName: source.lastPathComponent, settings: settings, renderedPlace: renderedPlace)
-        func pattern(for name: String) -> NSRegularExpression? {
-            let url = URL(fileURLWithPath: name)
-            let stem = NSRegularExpression.escapedPattern(for: url.deletingPathExtension().lastPathComponent)
-            let ext = NSRegularExpression.escapedPattern(for: url.pathExtension)
-            return try? NSRegularExpression(pattern: "^" + stem + #"(?: \(\d+\)|_\d+)?\."# + ext + "$", options: .caseInsensitive)
+
+        func existingOutput(matching match: PhotoEffectOutputMatch) throws -> URL? {
+            func isRegularFile(_ entry: URL) -> Bool {
+                var url = entry
+                url.removeAllCachedResourceValues()
+                return (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+            }
+            let legacy = try entries.first {
+                try Task.checkCancellation()
+                return match.matchesLegacyName($0.lastPathComponent) && isRegularFile($0)
+            }
+            let existing = try legacy ?? entries.first {
+                try Task.checkCancellation()
+                guard match.matchesShortName($0.lastPathComponent), isRegularFile($0) else { return false }
+                return match.matchesIdentity(try PhotoEffectIdentityJPEG.read(from: $0))
+            }
+            return existing.map { directory.appendingPathComponent($0.lastPathComponent, isDirectory: false) }
         }
-        let shortPattern = pattern(for: preferred.lastPathComponent)
-        let legacyPattern = settings.photoGrain.isEnabled || settings.usesRenderedPlaceIdentity ? nil : pattern(for: legacyName)
-        func matches(_ name: String, _ regex: NSRegularExpression?) -> Bool {
-            regex?.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil
-        }
-        let existing = entries.first { candidate in
-            guard (try? candidate.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return false }
-            if matches(candidate.lastPathComponent, legacyPattern) { return true }
-            return matches(candidate.lastPathComponent, shortPattern)
-                && PhotoEffectIdentityJPEG.read(from: candidate) == identity
-        }
-        return FrameOutputLookup(existing: existing, names: Set(entries.map(\.lastPathComponent)))
     }
 
     private nonisolated static func frameURL(source: URL, settings: PhotoEffectsSettings, framesDirectory: URL) -> URL {
@@ -2134,6 +2609,10 @@ actor TransferQueue {
             return AppLocalized.resource("error_camera_metadata_unavailable")
         case CameraRepositoryError.resumeUnavailable:
             return AppLocalized.resource("transfer_failed")
+        case PhotoLibraryTransferError.failed:
+            return AppLocalized.resource("error_open_file")
+        case PhotoLibraryTransferError.publicationFailed:
+            return AppLocalized.resource("transfer_photo_import_failed")
         default:
             // Android's friendlyError normalizes transport failures even when
             // ImageCaptureCore/PTP wraps them in an NSError with only a text
@@ -2144,7 +2623,10 @@ actor TransferQueue {
                 "timed out", "timeout", "socket", "econn", "etimedout"].contains(where: { lower.contains($0) }) {
                 return AppLocalized.resource("error_camera_connection_lost")
             }
-            if error is CocoaError, (error as NSError).code == CocoaError.fileNoSuchFile.rawValue {
+            let native = error as NSError
+            if native.domain == NSCocoaErrorDomain &&
+                [CocoaError.fileNoSuchFile.rawValue, CocoaError.fileReadNoSuchFile.rawValue].contains(native.code) ||
+                native.domain == NSPOSIXErrorDomain && native.code == Int(ENOENT) {
                 return AppLocalized.resource("error_dir_invalid")
             }
             return message

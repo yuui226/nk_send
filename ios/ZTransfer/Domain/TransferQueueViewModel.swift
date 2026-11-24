@@ -142,7 +142,9 @@ final class TransferQueueViewModel: ObservableObject {
     func enqueue(_ file: CameraFile, autoStart session: CameraSession?, directory: URL?, organizeByDate: Bool = false, effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil) {
         enqueue(file, autoStart: session, directory: directory, storageMode: organizeByDate ? .byDay : .unified, effects: effects, photoEffectsEnabled: photoEffectsEnabled)
     }
-    func attach(session: CameraSession?, directory: URL?) { Task { await queue.attach(session: session, directory: directory) } }
+    func attach(session: CameraSession?, directory: URL?, resetDirectoryIndex: Bool = false) {
+        Task { await queue.attach(session: session, directory: directory, resetDirectoryIndex: resetDirectoryIndex) }
+    }
     func detach() { Task { await queue.detach() } }
     func start(session: CameraSession?, directory: URL) { Task { await queue.startPendingTransfers(session: session, directory: directory) } }
     func pause() { Task { await queue.pauseAfterCurrentFile() } }

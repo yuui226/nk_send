@@ -65,13 +65,39 @@ final class ExportedOriginalIdentityTests: XCTestCase {
         XCTAssertEqual(index.existingOriginal(for: file("Z30_9049.JPG")), output)
         XCTAssertEqual(existingTransferDestination(for: file("Z30_9049.JPG"), in: directory), output)
         var exported = ExportedOriginalIndex()
-        exported.merge(index, folderName: nil)
+        try exported.merge(index, folderName: nil)
         XCTAssertEqual(exported.original(for: file("Z30_9049.JPG"), folderName: nil), output)
     }
 }
 
 
 extension ExportedOriginalIdentityTests {
+    @MainActor
+    func testAlbumIndexAdmitsOfflineRetryAndRemovesDeletedOriginalWithoutCatalog() async throws {
+        let directory = PhotoLibraryTransferStaging.url
+        let source = file("Z30_9049.JPG")
+        let model = PhotoListViewModel(scanCatalog: nil, setRemoteGate: { _ in })
+
+        func assertIndexed(_ expected: Bool) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+            while model.hasTransferredOriginal(source, folderName: nil, directory: directory) != expected,
+                  ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertEqual(model.hasTransferredOriginal(source, folderName: nil, directory: directory), expected)
+            XCTAssertEqual(model.canEnqueueManually([source], connected: false, directory: directory,
+                                                    storageMode: .unified), expected)
+        }
+
+        model.refreshTransferredIDs(directory: directory, storageMode: .unified, pendingAlbumFiles: [source]) { candidates, _ in
+            XCTAssertEqual(candidates, [source])
+            return [transferDirectoryLookupKey("DSC_9049 (2).JPG"): [123]]
+        }
+        try await assertIndexed(true)
+        model.refreshTransferredIDs(directory: directory, storageMode: .unified, pendingAlbumFiles: [source]) { _, _ in [:] }
+        try await assertIndexed(false)
+    }
+
     @MainActor
     func testRetryReadsDiskIndexUsingCapturedFolderAndPublishesWithoutCatalog() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("retry-index-\(UUID())")

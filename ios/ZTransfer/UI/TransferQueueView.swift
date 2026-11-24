@@ -950,7 +950,7 @@ struct QueueItemView: View {
                     }
                     QueuePillVisibility(visible: item.elapsedMs != nil, delay: 150) {
                         if let elapsed = item.elapsedMs {
-                            TransferInfoPill(text: formatDuration(elapsed), color: ZTransferColors.accentBlue,
+                            TransferInfoPill(text: formatTransferQueueDuration(elapsed), color: ZTransferColors.accentBlue,
                                              allowsTruncation: false)
                         }
                     }
@@ -965,18 +965,16 @@ struct QueueItemView: View {
                         HStack(spacing: 5) {
                             TransferInfoPill(text: effectText, color: ZTransferColors.accentPurple,
                                 respond: item.isGeneratingFrame && !item.frameGenerationSkipped &&
-                                    item.displayedFrameGenerationElapsedMs(now: PhotoGenerationClock.now()) != nil,
+                                    item.frameGenerationStartedAtElapsedMs != nil,
                                 allowsTruncation: true)
                                 .layoutPriority(-1)
                             TimelineView(QueueGenerationTimelineSchedule(running:
                                 item.isGeneratingFrame && item.frameGenerationStartedAtElapsedMs != nil)) { _ in
-                                let presentation = TransferQueueCardText(item: item)
-                                let elapsed = item.frameGenerationSkipped ? nil :
-                                    item.displayedFrameGenerationElapsedMs(now: PhotoGenerationClock.now())
-                                QueuePillVisibility(visible: item.frameGenerationSkipped || presentation.generationWaiting || elapsed != nil, delay: 80) {
-                                    TransferInfoPill(text: item.frameGenerationSkipped ? AppLocalized.resource("status_skipped") : elapsed.map { formatDuration($0) } ?? "",
-                                        color: item.frameGenerationSkipped ? ZTransferColors.secondaryText : ZTransferColors.accentYellow,
-                                        waiting: presentation.generationWaiting, allowsTruncation: false)
+                                let badge = TransferQueueCardText(item: item).generationBadge(now: PhotoGenerationClock.now())
+                                QueuePillVisibility(visible: badge != nil, delay: 80) {
+                                    TransferInfoPill(text: badge?.text ?? "",
+                                        color: badge == .skipped ? ZTransferColors.secondaryText : ZTransferColors.accentYellow,
+                                        waiting: badge == .waiting, allowsTruncation: false)
                                 }
                             }
                         }
@@ -1058,7 +1056,7 @@ struct QueueItemView: View {
 
     private var speedText: String? {
         if item.status == .completed, item.downloadMBps > 0 {
-            return String(format: "%.1f MB/s", item.downloadMBps)
+            return completedTransferSpeedText(item.downloadMBps)
         }
         guard item.status == .transferring, displayedBytesPerSecond > 0 else { return nil }
         return transferSpeedText(displayedBytesPerSecond)
@@ -1072,13 +1070,6 @@ struct QueueItemView: View {
         activeProgress?.taskID == item.id ? activeProgress!.bytesPerSecond : item.bytesPerSecond
     }
 
-    private func formatDuration(_ milliseconds: Int64) -> String {
-        guard milliseconds >= 0 else { return "0.0s" }
-        let seconds = Double(milliseconds) / 1000
-        if seconds < 60 { return String(format: "%.1fs", seconds) }
-        return String(format: "%dm%02ds", milliseconds / 60000, (milliseconds % 60000) / 1000)
-    }
-
     private var fileSizeText: String {
         TransferQueueCardText(item: item).fileSizeText(activeProgress: activeProgress)
     }
@@ -1090,6 +1081,18 @@ struct QueueItemView: View {
 /// TransferTaskCardContent: a generation error wins over a transfer error;
 /// failure replaces the effect row, and skipped text needs an actual effect.
 struct TransferQueueCardText {
+    enum GenerationBadge: Equatable {
+        case waiting, skipped, elapsed(Int64)
+
+        var text: String {
+            switch self {
+            case .waiting: return ""
+            case .skipped: return AppLocalized.resource("status_skipped")
+            case let .elapsed(duration): return formatTransferQueueDuration(duration)
+            }
+        }
+    }
+
     let item: TransferQueueItem
     /// Android d973f0f5: a reused original has no download duration. `skipped`
     /// can also describe a duplicate derived image after a real download, so
@@ -1098,17 +1101,23 @@ struct TransferQueueCardText {
         item.status == .completed && item.elapsedMs == nil && (item.skipped || item.outputURL != nil)
     }
     var generationWaiting: Bool {
-        item.isQueuedForFrameGeneration && item.frameGenerationStartedAtElapsedMs == nil && !item.frameGenerationSkipped
+        item.isGeneratingFrame && item.frameGenerationStartedAtElapsedMs == nil && !item.frameGenerationSkipped
+    }
+
+    func generationBadge(now: Int64) -> GenerationBadge? {
+        if item.frameGenerationSkipped { return .skipped }
+        if generationWaiting { return .waiting }
+        return item.displayedFrameGenerationElapsedMs(now: now).map(GenerationBadge.elapsed)
     }
 
     func fileSizeText(activeProgress: TransferActiveProgress? = nil) -> String {
-        let downloaded = activeProgress?.taskID == item.id ? activeProgress!.downloadedBytes : item.downloadedBytes
-        let bytes = item.file.size == UInt64(UInt32.max) ? downloaded : item.file.size
-        if item.file.size == UInt64(UInt32.max) && bytes == 0 { return "—" }
-        if bytes < 1024 { return "\(bytes) B" }
-        if bytes < 1024 * 1024 { return "\(bytes / 1024) KB" }
-        if bytes < 1024 * 1024 * 1024 { return String(format: "%.1f MB", Double(bytes) / (1024 * 1024)) }
-        return String(format: "%.2f GB", Double(bytes) / (1024 * 1024 * 1024))
+        guard item.file.size == UInt64(UInt32.max) else { return transferFileSizeText(item.file.size) }
+        let downloaded = if item.status == .transferring, let activeProgress, activeProgress.taskID == item.id {
+            activeProgress.downloadedBytes
+        } else {
+            item.downloadedBytes
+        }
+        return downloaded > 0 ? transferFileSizeText(downloaded) : "—"
     }
 
     var errorText: String? {

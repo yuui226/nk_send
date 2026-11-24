@@ -2029,7 +2029,6 @@ final class DomainModelTests: XCTestCase {
     func testEffectsPinchSurvivesAnEarlierDragAndAppliesSmallReversingMovements() {
         let marker = PreviewPinchObserver.Marker(frame: CGRect(x: 0, y: 0, width: 400, height: 600))
         let input = marker.recognizer
-        input.retainsTouchesForPinch = true
         let drag = UIPanGestureRecognizer()
         let interaction = PhotoEffectsExpandedInteraction()
         marker.onActive = interaction.setMagnifying
@@ -2920,11 +2919,14 @@ final class DomainModelTests: XCTestCase {
     }
 
     func testTransferDestinationDirectoryKeepsRootAndDatedFoldersSeparate() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let dated = transferDestinationDirectory(root: root, folderName: "ZT2026-08-17")
+        let datedAlias = root.appendingPathComponent("zt2026-08-16", isDirectory: true)
+        try FileManager.default.createDirectory(at: datedAlias, withIntermediateDirectories: true)
+        let dated = try transferDestinationDirectory(root: root, folderName: "ZT2026-08-17")
         XCTAssertEqual(dated.lastPathComponent, "ZT2026-08-17")
-        XCTAssertEqual(transferDestinationDirectory(root: root, folderName: nil), root)
+        XCTAssertEqual(try transferDestinationDirectory(root: root, folderName: "ZT2026-08-16"), datedAlias)
+        XCTAssertEqual(try transferDestinationDirectory(root: root, folderName: nil), root)
     }
 
     func testStorageModeUsesAndroidTypePrefixAndProviderSafeNames() {
@@ -3136,6 +3138,9 @@ final class DomainModelTests: XCTestCase {
         XCTAssertEqual(watermark.displayText, PhotoFrameWatermark.defaultText)
         watermark.text = String(repeating: "x", count: 30)
         XCTAssertEqual(watermark.displayText.count, PhotoFrameWatermark.maxTextLength)
+        watermark.text = "  " + String(repeating: "x", count: 24)
+        XCTAssertEqual(watermark.displayText, String(repeating: "x", count: 24))
+        XCTAssertEqual(PhotoFrameWatermark.limitText("👩‍🚀"), "👩‍🚀")
         XCTAssertEqual(
             PhotoFrameWatermark.limitText("line one\nline two\t\u{0007}"),
             "line one line two "
@@ -4632,7 +4637,7 @@ final class TransferQueueScenarioTests: XCTestCase {
         XCTAssertNil(pending.items[1].frameGenerationStartedAtElapsedMs)
         XCTAssertTrue(pending.items[2].frameGenerationPendingCheck, "Same source in flight cannot use a stale missing-name proof")
         XCTAssertFalse(pending.items[2].isQueuedForFrameGeneration)
-        XCTAssertFalse(TransferQueueCardText(item: pending.items[2]).generationWaiting)
+        XCTAssertTrue(TransferQueueCardText(item: pending.items[2]).generationWaiting)
         XCTAssertEqual(QueuePillTaskSummary(items: pending.items).generationRemaining, 2)
         let clearTargets = await queue.beginClearQueue()
         XCTAssertTrue(clearTargets.isEmpty, "Hidden preflight remains protected")
@@ -4840,6 +4845,8 @@ final class TransferQueueScenarioTests: XCTestCase {
         XCTAssertEqual(TransferQueueCardText(item: empty).fileSizeText(), "—")
         let live = TransferActiveProgress(taskID: item.id, fraction: 0, bytesPerSecond: 100,
                                          retainedBytesPerSecond: 100, downloadedBytes: 2048)
+        XCTAssertEqual(TransferQueueCardText(item: empty).fileSizeText(activeProgress: live), "—")
+        empty.status = .transferring
         XCTAssertEqual(TransferQueueCardText(item: empty).fileSizeText(activeProgress: live), "2 KB")
         empty.id = UUID()
         XCTAssertEqual(TransferQueueCardText(item: empty).fileSizeText(activeProgress: live), "—")
@@ -4851,19 +4858,27 @@ final class TransferQueueScenarioTests: XCTestCase {
 
     func testQueueGenerationWaitingDistinguishesPreparingRunningPausedAndSkipped() {
         var item = TransferQueueItem(id: UUID(), file: file(1))
-        XCTAssertFalse(TransferQueueCardText(item: item).generationWaiting)
-        item.isGeneratingFrame = true
-        XCTAssertTrue(TransferQueueCardText(item: item).generationWaiting)
-        item.frameGenerationStartedAtElapsedMs = 100
-        XCTAssertFalse(TransferQueueCardText(item: item).generationWaiting)
-        item.frameGenerationStartedAtElapsedMs = nil
-        item.frameGenerationAccumulatedMs = 500
-        XCTAssertTrue(TransferQueueCardText(item: item).generationWaiting)
-        item.frameGenerationSkipped = true
-        XCTAssertFalse(TransferQueueCardText(item: item).generationWaiting)
-        item.frameGenerationSkipped = false
-        item.isGeneratingFrame = false
-        XCTAssertFalse(TransferQueueCardText(item: item).generationWaiting)
+        var effects = PhotoEffectsSettings()
+        effects.photoFrameEnabled = true
+        item.effects = effects
+        item.status = .completed
+        item.outputURL = URL(fileURLWithPath: "/DSC_1.JPG")
+        XCTAssertTrue(TransferQueueCardText(item: item).transferSkipped)
+        XCTAssertNil(TransferQueueCardText(item: item).generationBadge(now: 250))
+        item.queueFrameGeneration(pendingCheck: true)
+        XCTAssertEqual(TransferQueueCardText(item: item).generationBadge(now: 250), .waiting)
+        item.startFrameGeneration(now: 100)
+        XCTAssertEqual(TransferQueueCardText(item: item).generationBadge(now: 250), .elapsed(150))
+        XCTAssertEqual(TransferQueueCardText(item: item).generationBadge(now: 250)?.text, "0.2s")
+        item.pauseFrameGeneration(now: 250)
+        XCTAssertEqual(TransferQueueCardText(item: item).generationBadge(now: 1000), .waiting)
+        item.startFrameGeneration(now: 1000)
+        item.finishFrameGeneration(now: 1200, savedOutput: true)
+        XCTAssertEqual(TransferQueueCardText(item: item).generationBadge(now: 1700), .elapsed(350))
+        item.queueFrameGeneration(pendingCheck: true)
+        item.skipFrameGeneration()
+        XCTAssertEqual(TransferQueueCardText(item: item).generationBadge(now: 1700), .skipped)
+        XCTAssertEqual(TransferQueueCardText(item: item).generationBadge(now: 1700)?.text, AppLocalized.resource("status_skipped"))
     }
 
     func testQueueCardErrorsOverrideEffectsAndWatermarkUsesItsOwnLabel() {
@@ -5377,6 +5392,7 @@ final class TransferQueueScenarioTests: XCTestCase {
         effects.photoFrameEnabled = false
         effects.photoFilterEnabled = true
         effects.selectedFilter = try XCTUnwrap(store.restoreSelection())
+        let requested = effects
         let locked = effectivePhotoEffectsSettings(effects, isPro: true)
         let original = CameraFile(id: 1, storageID: 1, format: 0x3801,
                                   size: UInt64(try Data(contentsOf: source).count),
@@ -5393,7 +5409,7 @@ final class TransferQueueScenarioTests: XCTestCase {
         let final = try await wait(queue) { !$0.isTransferring && !$0.items[0].isGeneratingFrame && $0.items[0].frameURL != nil }
         let selections = await renderer.selections
         XCTAssertEqual(selections, [locked, locked])
-        XCTAssertEqual(final.items[0].effects, locked)
+        XCTAssertEqual(final.items[0].effects, requested)
         let input = try XCTUnwrap(UIImage(contentsOfFile: source.path))
         let expected = try PhotoEffectsRenderer.render(input, settings: locked)
         let changed = try PhotoEffectsRenderer.render(input, settings: effects)
@@ -5423,7 +5439,7 @@ final class TransferQueueScenarioTests: XCTestCase {
         let replacement = await queue.retry(id: id)
         XCTAssertNotEqual(replacement, id)
         let final = try await wait(queue) { !$0.isTransferring && $0.items[0].status == .completed && !$0.items[0].isGeneratingFrame }
-        XCTAssertEqual(final.items[0].effects, effectivePhotoEffectsSettings(effects, isPro: true))
+        XCTAssertEqual(final.items[0].effects, effects)
         XCTAssertNotNil(final.items[0].frameURL)
         XCTAssertNil(final.items[0].error)
         let selections = await renderer.selections
@@ -5569,7 +5585,9 @@ final class TransferQueueScenarioTests: XCTestCase {
                 await queue.attach(session: nil, directory: clearDirectory ? nil : other)
                 if batch { await queue.retryFailed() }
                 else { let replacement = await queue.retry(id: id); XCTAssertNotNil(replacement) }
-                let result = try await wait(queue) { !$0.items[0].isGeneratingFrame && $0.items[0].frameURL != nil }
+                let result = try await wait(queue) {
+                    !$0.items[0].isGeneratingFrame && $0.items[0].frameURL != nil && probe.count(directory) == 0
+                }
                 let retried = result.items[0]
                 XCTAssertNotEqual(retried.id, old.id)
                 XCTAssertEqual(retried.status, .completed)
@@ -5583,7 +5601,6 @@ final class TransferQueueScenarioTests: XCTestCase {
                 XCTAssertTrue(result.pauseAfterCurrent)
                 XCTAssertFalse(result.isTransferring)
                 XCTAssertEqual(result.items[1].status, .waiting)
-                XCTAssertEqual(probe.count(directory), 0)
                 XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: other.path).isEmpty)
             }
         }
@@ -6627,34 +6644,32 @@ extension CropSerialAdmissionTests {
 }
 
 extension TransferQueueScenarioTests {
-    func testInvalidTypeFoldersFailBeforeFilesystemOrCameraAccessAndValidTaskContinues() async throws {
-        let (queue, directory) = try fixture()
-        let camera = ControlledTransferCamera()
+    func testInvalidTypeFolderStopsBatchBeforeFilesystemOrCameraAccess() async throws {
         let extensions = ["J PG", "J/PG", "J\\PG", String(repeating: "X", count: 62), "照片", "J\nPG"]
-        for (index, ext) in extensions.enumerated() {
-            await queue.enqueue(file(UInt32(index + 1), name: "photo." + ext), storageMode: .byType)
+        for ext in extensions {
+            let (queue, directory) = try fixture()
+            let camera = ControlledTransferCamera()
+            await queue.enqueue(file(1, name: "photo." + ext), storageMode: .byType)
+            await queue.enqueue(file(100), storageMode: .byType)
+            await camera.finish(100)
+            await queue.start(session: camera, directory: directory)
+            let state = try await wait(queue) { !$0.isTransferring && $0.items.allSatisfy { $0.status == .failed } }
+            let expectedError = "Invalid transfer folder name: ZT-\(ext)"
+            XCTAssertEqual(state.items.compactMap(\.error), [expectedError, expectedError])
+            XCTAssertTrue(state.items.allSatisfy { $0.outputURL == nil })
+            let initialRequests = await camera.requests
+            XCTAssertTrue(initialRequests.isEmpty)
+            XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+
+            let retry = await queue.retry(id: state.items[1].id)
+            XCTAssertNotNil(retry)
+            let retried = try await wait(queue) { !$0.isTransferring && $0.items[1].status == .completed }
+            XCTAssertEqual(retried.items[0].error, expectedError)
+            let requests = await camera.requests
+            XCTAssertEqual(requests, [100])
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), ["ZT-JPG"])
+            XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent("ZT-JPG/DSC_100.JPG")), Data(repeating: 1, count: 10))
         }
-        await queue.enqueue(file(100), storageMode: .byType)
-        await camera.finish(100)
-        await queue.start(session: camera, directory: directory)
-        let state = try await wait(queue) { !$0.isTransferring && $0.items.allSatisfy { $0.status == .failed || $0.status == .completed } }
-        for item in state.items.dropLast() {
-            XCTAssertEqual(item.status, .failed)
-            XCTAssertEqual(item.error, "Invalid transfer folder name: \(item.destinationFolderName!)")
-            XCTAssertNil(item.outputURL)
-        }
-        XCTAssertEqual(state.items.last?.status, .completed)
-        let requests = await camera.requests
-        XCTAssertEqual(requests, [100])
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), ["ZT-JPG"])
-        XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent("ZT-JPG/DSC_100.JPG")), Data(repeating: 1, count: 10))
-        let retry = await queue.retry(id: state.items[0].id)
-        XCTAssertNotNil(retry)
-        let retried = try await wait(queue) { !$0.isTransferring && $0.items.first?.status == .failed }
-        XCTAssertEqual(retried.items.first?.destinationFolderName, "ZT-J PG")
-        let afterRetry = await camera.requests
-        XCTAssertEqual(afterRetry, [100])
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), ["ZT-JPG"])
     }
 
     func testSafeFolderLengthBoundaryIsAcceptedByActualWorker() async throws {
@@ -7460,6 +7475,7 @@ extension TransferQueueScenarioTests {
 
 private actor PipelineMetadataCamera: TransferDownloading {
     let header: Data
+    private let identity = PhotoMetadataCameraIdentity(cacheIdentity: "pipeline-camera", session: "pipeline-session")
     private let release = CropPermitLatch()
     private let identityRelease: CropPermitLatch?
     private(set) var identityRequested = false
@@ -7472,7 +7488,7 @@ private actor PipelineMetadataCamera: TransferDownloading {
     func photoMetadataIdentity() async -> PhotoMetadataCameraIdentity? {
         identityRequested = true
         await identityRelease?.wait()
-        return nil
+        return identity
     }
     func finishIdentity() async { await identityRelease?.open() }
     func download(file: CameraFile, to directory: URL, progress: (@Sendable (Double) -> Void)?) throws -> URL {
@@ -7486,6 +7502,10 @@ private actor PipelineMetadataCamera: TransferDownloading {
         let output = try download(file: file, to: directory, progress: nil)
         return CameraDownloadResult(url: output, bytes: file.size, transferredBytes: file.size,
                                     startedAt: .now, headerPrefix: captureHeader ? header : nil)
+    }
+    func frameMetadataHeader(file: CameraFile, expectedSource: PhotoMetadataCameraIdentity?) async throws -> Data? {
+        guard expectedSource == identity else { return nil }
+        return try await frameMetadataHeader(file: file)
     }
     func frameMetadataHeader(file: CameraFile) async throws -> Data? {
         metadataRequests.append(file.id)
@@ -7579,7 +7599,10 @@ extension TransferQueueScenarioTests {
         _ = try await wait(queue) { $0.items[0].frameURL != nil }
         let retry = await queue.retry(id: full.items[1].id)
         XCTAssertNotNil(retry)
-        _ = try await wait(queue) { !$0.isTransferring && $0.items.allSatisfy { !$0.isGeneratingFrame && $0.frameURL != nil } }
+        let retried = try await wait(queue) { !$0.isTransferring && $0.items.allSatisfy { !$0.isGeneratingFrame && $0.frameURL != nil } }
+        XCTAssertEqual(retried.items[1].metadataCameraIdentity?.camera, "pipeline-camera")
+        let reads = await camera.metadataRequests
+        XCTAssertEqual(reads, [1, 2])
     }
 
     func testClosingGenerationClearsPreparingAndPendingWorkAndIgnoresLateMetadata() async throws {
@@ -11453,8 +11476,7 @@ extension TransferQueueScenarioTests {
         store.replaceFolder(directory.appendingPathComponent("replacement"), bookmark: Data([2]))
         XCTAssertNil(store.restore(.transfer))
         let queued = await queue.snapshot()
-        // Queue capture separately disables watermark when decoration is off.
-        // The filter recipe and its finishing controls must remain unchanged.
+        // The filter recipe and its finishing controls survive both enqueue and retry.
         XCTAssertEqual(queued.items.first?.effects?.selectedFilter, captured.selectedFilter)
         XCTAssertEqual(queued.items.first?.effects?.selectedFilter?.np3Recipe, original)
         await queue.start(session: nil, directory: directory)
@@ -11503,7 +11525,24 @@ extension TransferQueueScenarioTests {
         _ = await queue.enqueue(file(8), effects: store.settings, photoEffectsEnabled: true)
         let enabled = await queue.snapshot()
         XCTAssertTrue(enabled.items.dropLast().allSatisfy { $0.effects == nil })
-        XCTAssertEqual(enabled.items.last?.effects, effectivePhotoEffectsSettings(saved, isPro: true))
+        XCTAssertEqual(enabled.items.last?.effects, saved)
+    }
+
+    func testNonJPEGFilesCannotEnqueueLosslessCrop() async throws {
+        let (queue, _) = try fixture()
+        let selection = JpegCropSelection(bounds: .init(left: 0, top: 0, right: 1, bottom: 1), orientation: 1)
+        let source = JpegCropSource(width: 16, height: 16, mcuWidth: 16, mcuHeight: 16, orientation: 1)
+        let task = LosslessCropTask(fileID: 1, recipe: .init(source: source, rect: .init(left: 0, top: 0, right: 16, bottom: 16)))
+        for name in ["DSC_1.NEF", "DSC_1.MOV", "DSC_1.png"] {
+            let original = CameraFile(id: 1, storageID: 1, format: 0x3801, size: 10,
+                                      fileName: name, captureDate: nil, isProtected: false)
+            let deferred = await queue.enqueueCrop(original, selection: selection, storageMode: .unified)
+            let resolved = await queue.enqueueCrop(original, task: task)
+            XCTAssertNil(deferred)
+            XCTAssertNil(resolved)
+        }
+        let snapshot = await queue.snapshot()
+        XCTAssertTrue(snapshot.items.isEmpty)
     }
 
     func testDisabledRecipeRemainsOriginalOnlyThroughFailureRetryAndCropRemainsRequired() async throws {

@@ -72,6 +72,8 @@ final class PhotoListViewModel: ObservableObject {
     private var catalog = PhotoFileCatalog()
     private var allFiles: [CameraFile] { catalog.files }
     private var transferredIDs: Set<UInt32> = []
+    private var albumOriginals: [String: Set<UInt64>] = [:]
+    private var albumIndexTask: Task<Void, Never>?
     private var storageIDsBySlot: [UInt32: Set<UInt32>] = [:]
     var availableFiles: [CameraFile] { allFiles }
     var transferredFileIDs: Set<UInt32> { transferredIDs }
@@ -309,6 +311,7 @@ final class PhotoListViewModel: ObservableObject {
 
     deinit {
         originalObservation?.cancel()
+        albumIndexTask?.cancel()
         loadTask?.cancel()
         fillTask?.cancel()
         fillResumeTask?.cancel()
@@ -985,7 +988,10 @@ final class PhotoListViewModel: ObservableObject {
     func useOriginalStore(_ store: TransferOriginalStore) {
         if originalStore !== store {
             originalObservation?.cancel(); originalObservation = nil
-            originalStore = store; observedOriginalRevision = 0
+            originalStore = store
+            // The new observer gets current folder membership and scans Photos.
+            // Historical notifications cannot prove that an album asset remains.
+            observedOriginalRevision = store.currentRevision
         }
         guard originalObservation == nil else { return }
         originalObservation = Task { [weak self, store] in
@@ -1001,14 +1007,22 @@ final class PhotoListViewModel: ObservableObject {
     }
 
     @discardableResult private func synchronizeOriginals() -> Bool {
+        let album = transferIndexDirectory.map(PhotoLibraryTransferStaging.isStaging) ?? false
         let snapshot = originalStore.membership(allFiles, root: transferIndexDirectory,
-            mode: transferIndexStorageMode, since: observedOriginalRevision)
-        let changed = snapshot.revision != observedOriginalRevision || snapshot.ids != transferredIDs
+            mode: transferIndexStorageMode, since: observedOriginalRevision, album: album)
+        var ids = snapshot.ids
+        if album {
+            for (name, sizes) in snapshot.publishedAlbumSizes {
+                albumOriginals[name, default: []].formUnion(sizes)
+            }
+            ids = Set(allFiles.lazy.filter { self.matchesIndexedAlbumOriginal($0) }.map(\.id))
+        }
+        let changed = snapshot.revision != observedOriginalRevision || ids != transferredIDs
         if filter.untransferredOnly {
-            exitingTransferredFileIDs.formUnion(snapshot.ids.subtracting(transferredIDs).intersection(snapshot.publishedIDs))
+            exitingTransferredFileIDs.formUnion(ids.subtracting(transferredIDs).intersection(snapshot.publishedIDs))
         }
         observedOriginalRevision = snapshot.revision
-        if snapshot.ids != transferredIDs { transferredIDs = snapshot.ids }
+        if ids != transferredIDs { transferredIDs = ids }
         if changed { transferOriginalIndexRevision &+= 1 }
         return changed
     }
@@ -1017,7 +1031,13 @@ final class PhotoListViewModel: ObservableObject {
     /// storage preference. Reuse the current index without synchronous I/O.
     func hasTransferredOriginal(_ file: CameraFile, folderName: String?, directory: URL?) -> Bool {
         guard let directory, transferIndexDirectory == directory else { return false }
+        if PhotoLibraryTransferStaging.isStaging(directory) { return matchesIndexedAlbumOriginal(file) }
         return originalStore.original(for: file, folder: folderName, root: directory) != nil
+    }
+
+    private func matchesIndexedAlbumOriginal(_ file: CameraFile) -> Bool {
+        guard let sizes = albumOriginals[transferDirectoryLookupKey(file.fileName)] else { return false }
+        return file.size == UInt64(UInt32.max) ? !sizes.isEmpty : sizes.contains(file.size)
     }
 
     /// FileListScreen admits a disconnected batch only when every source is
@@ -1036,11 +1056,51 @@ final class PhotoListViewModel: ObservableObject {
     /// Android refreshes the exported-original index independently of the
     /// queue. This keeps the list's "untransferred" filter correct even when
     /// the app is reopened with an empty in-memory queue.
-    func refreshTransferredIDs(directory: URL?, storageMode: TransferStorageMode, resetDirectoryIndex: Bool = false) {
+    func refreshTransferredIDs(directory: URL?, storageMode: TransferStorageMode,
+                               resetDirectoryIndex: Bool = false, pendingAlbumFiles: [CameraFile] = [],
+                               scanAlbum: @escaping @Sendable ([CameraFile], URL) async throws -> [String: Set<UInt64>] = {
+                                   try await PhotoLibraryTransferImporter.indexedOriginals($0, in: $1)
+                               }) {
+        if transferIndexDirectory != directory { albumOriginals.removeAll() }
         transferIndexDirectory = directory
         transferIndexStorageMode = storageMode
         useOriginalStore(originalStore)
-        originalStore.refresh(directory: directory, mode: storageMode, reset: resetDirectoryIndex)
+        let previousAlbumScan = albumIndexTask
+        previousAlbumScan?.cancel()
+        if let directory, PhotoLibraryTransferStaging.isStaging(directory) {
+            originalStore.select(directory)
+            let files = allFiles + pendingAlbumFiles
+            albumIndexTask = Task { [weak self] in
+                await previousAlbumScan?.value
+                while !Task.isCancelled {
+                    self?.originalStoreDidChange()
+                    guard let revision = self?.observedOriginalRevision,
+                          let store = self?.originalStore else { return }
+                    let scan = Task.detached(priority: .utility) {
+                        try await scanAlbum(files, directory)
+                    }
+                    let result = await withTaskCancellationHandler {
+                        await scan.result
+                    } onCancel: { scan.cancel() }
+                    guard let indexed = try? result.get(),
+                          !Task.isCancelled, let self, self.transferIndexDirectory == directory,
+                          self.originalStore === store else { return }
+                    // Consume publications before comparing the scan snapshot.
+                    // A scan started before a commit cannot replace its marker.
+                    self.originalStoreDidChange()
+                    guard revision == self.observedOriginalRevision else { continue }
+                    if self.albumOriginals != indexed {
+                        self.albumOriginals = indexed
+                        let updated = self.synchronizeOriginals()
+                        if !updated { self.transferOriginalIndexRevision &+= 1 }
+                        if updated, self.loadState == .loaded { self.publishSections(originalsSynchronized: true) }
+                    }
+                    return
+                }
+            }
+        } else {
+            originalStore.refresh(directory: directory, mode: storageMode, reset: resetDirectoryIndex)
+        }
         originalStoreDidChange()
     }
 

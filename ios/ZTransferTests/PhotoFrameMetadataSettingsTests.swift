@@ -41,6 +41,35 @@ final class PhotoFrameMetadataSettingsTests: XCTestCase {
         XCTAssertEqual(value.brandStyle, .text)
     }
 
+    func testRenderedDateAndTimeShareTheEffectIdentityNormalization() {
+        var settings = PhotoEffectsSettings()
+        settings.photoFrameEnabled = true
+        settings.metadata.showDate = true
+        settings.metadata.showTime = true
+        settings.metadata.datePattern = "dd-MM-yyyy"
+        settings.metadata.timePattern = "\tHH.mm\u{1F}"
+        let normalized = effectivePhotoEffectsSettings(settings, isPro: true)
+        XCTAssertEqual(normalized.metadata.datePattern, "yyyy-MM-dd")
+        XCTAssertEqual(normalized.metadata.timePattern, "HH.mm")
+        XCTAssertEqual(photoEffectOutputIdentity(sourceName: "DSC.JPG", settings: settings),
+                       photoEffectOutputIdentity(sourceName: "DSC.JPG", settings: normalized))
+
+        func rendered(_ raw: String) -> String? {
+            let metadata = PhotoFrameMetadata(make: nil, model: nil, lensModel: nil, focalLength: nil,
+                aperture: nil, shutter: nil, iso: nil, exposureCompensation: nil, dateTime: raw)
+            return presentedPhotoFrameMetadata(metadata, settings: settings.metadata).dateTime
+        }
+        XCTAssertEqual(rendered("2026:08:17\t14:32"), "2026-08-17 14.32")
+        XCTAssertEqual(rendered("2026-08-17 24:00:00"), "2026-08-17")
+        XCTAssertNil(rendered("2026-02-29 14:32:08"))
+        XCTAssertEqual(rendered("1582-10-10 00:00"), "1582-10-10 00.00")
+        XCTAssertEqual(rendered("0000-02-29 00:00"), "0001-02-29 00.00")
+        settings.metadata.showDate = false
+        settings.metadata.timePattern = "HH:mm:ss"
+        XCTAssertEqual(rendered("2026-08-17 14:32"), "14:32:00")
+        XCTAssertNil(rendered("2026-02-29 14:32"))
+    }
+
     func testExportUsesWidthSettingsWithoutChangingPhotoSourceSize() throws {
         let source = UIGraphicsImageRenderer(size: CGSize(width: 120, height: 80)).image { context in
             UIColor.red.setFill(); context.fill(CGRect(x: 0, y: 0, width: 120, height: 80))

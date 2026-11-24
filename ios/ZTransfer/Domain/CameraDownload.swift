@@ -3,6 +3,24 @@ import Darwin
 
 let cameraExifHeaderCaptureBytes = 256 * 1024
 
+/// Android indexes only file documents as resumable parts. Measure the
+/// current filesystem entry because a previous part may have changed.
+func readTransferPartialSize(_ url: URL) throws -> UInt64? {
+    do {
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        guard attributes[.type] as? FileAttributeType == .typeRegular else {
+            throw CocoaError(.fileWriteFileExists)
+        }
+        return attributes[.size] as? UInt64
+    } catch {
+        let native = error as NSError
+        if native.domain == NSCocoaErrorDomain &&
+            [NSFileNoSuchFileError, NSFileReadNoSuchFileError].contains(native.code) ||
+            native.domain == NSPOSIXErrorDomain && native.code == Int(ENOENT) { return nil }
+        throw error
+    }
+}
+
 /// Mirrors Android DownloadIntegrity: prefer a positive, non-sentinel size
 /// that disagrees with the received full object, first from the transfer
 /// phase and then from the catalog/GetObjectSize result.
@@ -25,7 +43,12 @@ struct TransferFileOperations: Sendable {
         move: { try FileManager.default.moveItem(at: $0, to: $1) },
         copy: { try FileManager.default.copyItem(at: $0, to: $1) },
         remove: { try FileManager.default.removeItem(at: $0) },
-        size: { UInt64(max(0, try $0.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)) }
+        size: { url in
+            // Reused URLs may still cache the size of a previous file at this path.
+            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            guard let size = attributes[.size] as? NSNumber else { throw CocoaError(.fileReadUnknown) }
+            return size.uint64Value
+        }
     )
 }
 
@@ -35,6 +58,17 @@ struct CameraDownloadResult: Sendable {
     let transferredBytes: UInt64
     let startedAt: ContinuousClock.Instant
     let headerPrefix: Data?
+    let metadataSource: PhotoMetadataCameraIdentity?
+
+    init(url: URL, bytes: UInt64, transferredBytes: UInt64, startedAt: ContinuousClock.Instant,
+         headerPrefix: Data?, metadataSource: PhotoMetadataCameraIdentity? = nil) {
+        self.url = url
+        self.bytes = bytes
+        self.transferredBytes = transferredBytes
+        self.startedAt = startedAt
+        self.headerPrefix = headerPrefix
+        self.metadataSource = metadataSource
+    }
 }
 
 extension PhotoFrameMetadata {
@@ -245,10 +279,11 @@ final class CameraDownloadWriter: @unchecked Sendable {
 
     var bytes: UInt64 { lock.withLock { written } }
 
-    func result(url: URL) -> CameraDownloadResult {
+    func result(url: URL, metadataSource: PhotoMetadataCameraIdentity? = nil) -> CameraDownloadResult {
         lock.withLock {
             CameraDownloadResult(url: url, bytes: written, transferredBytes: written - resumeOffset,
-                                 startedAt: startedAt, headerPrefix: header.isEmpty ? nil : header)
+                                 startedAt: startedAt, headerPrefix: header.isEmpty ? nil : header,
+                                 metadataSource: metadataSource)
         }
     }
 

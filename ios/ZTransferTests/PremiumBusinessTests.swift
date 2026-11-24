@@ -536,7 +536,7 @@ final class PremiumBusinessTests: XCTestCase {
         XCTAssertEqual(requests, [3, 4])
     }
 
-    func testQueuedAndRetriedWatermarksStayFrozenButNewTasksUseCurrentAccess() async throws {
+    func testQueuedAndRetriedTasksKeepTheirRequestedWatermark() async throws {
         let (defaults, usage, directory) = try fixture()
         let access = PremiumAccess(.lifetime)
         let queue = TransferQueue(defaults: UserDefaults(suiteName: "QueueLegacy.\(UUID())")!, premiumAccess: access, freeUsage: usage)
@@ -554,8 +554,7 @@ final class PremiumBusinessTests: XCTestCase {
         await queue.enqueueAutomatic([file(2)], effects: preference)
         let state = await queue.snapshot()
         XCTAssertEqual(state.items[0].effects?.watermark.text, "Paid logo")
-        XCTAssertEqual(state.items[1].effects?.watermark.text, PhotoFrameWatermark.defaultText)
-        XCTAssertEqual(state.items[1].effects?.watermark.opacityPercent, 80)
+        XCTAssertEqual(state.items[1].effects?.watermark, preference.watermark)
         XCTAssertEqual(usage.snapshot().transfers, 0)
     }
 
@@ -653,10 +652,9 @@ final class PremiumBusinessTests: XCTestCase {
     }
 
     /// Uses the production queue, renderer and JPEG writer (no renderer stub).
-    /// A free/premium reference must differ, so an omitted watermark cannot
-    /// accidentally satisfy the snapshot assertion.
-    func testRenderedWatermarksStayFrozenAcrossRefundAndUpgrade() async throws {
-        let (defaults, usage, directory) = try fixture()
+    /// The lookup and renderer must use the same entitlement and queued recipe.
+    func testCameraEffectDedupUsesWorkerEntitlementAndQueuedWatermark() async throws {
+        let (_, usage, directory) = try fixture()
         let access = PremiumAccess(.lifetime)
         let queue = TransferQueue(defaults: UserDefaults(suiteName: directory.lastPathComponent)!, premiumAccess: access, freeUsage: usage)
         let data = try samplePNG()
@@ -665,43 +663,77 @@ final class PremiumBusinessTests: XCTestCase {
         try data.write(to: source)
         var preference = watermarkSettings()
         preference.watermark.text = "Original signature"
-        let paid = effectivePhotoEffectsSettings(preference, isPro: true)
+        let paidBytes = try renderedJPEG(source: source, settings: effectivePhotoEffectsSettings(preference, isPro: true))
+        let freeBytes = try renderedJPEG(source: source, settings: effectivePhotoEffectsSettings(preference, isPro: false))
+        XCTAssertNotEqual(paidBytes, freeBytes)
         await queue.enqueue(cameraFile, effects: preference)
         access.replace(with: .free)
         preference.watermark.text = "Edited after refund"
         await queue.start(session: nil, directory: directory)
         let first = try await rendered(queue)
         let firstURL = try XCTUnwrap(first.items[0].frameURL)
-        let paidBytes = try renderedJPEG(source: source, settings: paid)
-        let free = effectivePhotoEffectsSettings(preference, isPro: false)
-        let freeBytes = try renderedJPEG(source: source, settings: free)
-        XCTAssertNotEqual(paidBytes, freeBytes)
-        XCTAssertEqual(try Data(contentsOf: firstURL), paidBytes)
+        XCTAssertEqual(try Data(contentsOf: firstURL), freeBytes)
 
-        // The task created while free must retain its default watermark even
-        // when an upgrade arrives before the real renderer starts.
+        let upgradedPreference = preference
+        let upgradedBytes = try renderedJPEG(source: source,
+            settings: effectivePhotoEffectsSettings(upgradedPreference, isPro: true))
+        XCTAssertNotEqual(upgradedBytes, freeBytes)
         await queue.enqueue(cameraFile, effects: preference)
         access.replace(with: .lifetime)
+        preference.watermark.text = "Edited again after enqueue"
         await queue.start(session: nil, directory: directory)
         let second = try await rendered(queue)
         let secondURL = try XCTUnwrap(second.items[1].frameURL)
         XCTAssertNotEqual(firstURL, secondURL)
-        XCTAssertEqual(try Data(contentsOf: secondURL), freeBytes)
+        XCTAssertEqual(try Data(contentsOf: secondURL), upgradedBytes)
 
-        // A new task uses current paid preferences and gets a separate output.
+        await queue.enqueue(cameraFile, effects: upgradedPreference)
+        await queue.start(session: nil, directory: directory)
+        let same = try await rendered(queue)
+        XCTAssertEqual(same.items[2].frameURL, secondURL)
+        XCTAssertTrue(same.items[2].frameGenerationSkipped)
+        XCTAssertNil(same.items[2].frameGenerationElapsedMs)
+
         await queue.enqueue(cameraFile, effects: preference)
         await queue.start(session: nil, directory: directory)
-        let third = try await rendered(queue)
-        let thirdURL = try XCTUnwrap(third.items[2].frameURL)
+        let changed = try await rendered(queue)
+        let changedURL = try XCTUnwrap(changed.items[3].frameURL)
         let latestBytes = try renderedJPEG(source: source, settings: effectivePhotoEffectsSettings(preference, isPro: true))
-        XCTAssertNotEqual(latestBytes, paidBytes)
-        XCTAssertNotEqual(latestBytes, freeBytes)
-        XCTAssertEqual(try Data(contentsOf: thirdURL), latestBytes)
-        XCTAssertEqual(try Data(contentsOf: firstURL), paidBytes, "New jobs must not overwrite old output")
-        XCTAssertEqual(third.items.map(\.status), [.completed, .completed, .completed])
+        XCTAssertNotEqual(latestBytes, upgradedBytes)
+        XCTAssertNotEqual(changedURL, secondURL)
+        XCTAssertEqual(try Data(contentsOf: changedURL), latestBytes)
+        XCTAssertFalse(changed.items[3].frameGenerationSkipped)
+        XCTAssertNotNil(changed.items[3].frameGenerationElapsedMs)
+        XCTAssertEqual(try Data(contentsOf: firstURL), freeBytes)
+        XCTAssertEqual(try Data(contentsOf: secondURL), upgradedBytes)
+        XCTAssertEqual(changed.items.map(\.status), [.completed, .completed, .completed, .completed])
         XCTAssertEqual(usage.snapshot().transfers, 0, "Offline derivatives do not consume transfer quota")
-        attachJPEG(paidBytes, name: "queued-paid-watermark-after-refund")
-        attachJPEG(freeBytes, name: "queued-free-watermark-after-upgrade")
+    }
+
+    func testActiveDecorationSurvivesEnqueueWithNoPaidWatermark() async throws {
+        let (defaults, usage, directory) = try fixture()
+        let access = PremiumAccess(.lifetime)
+        let queue = TransferQueue(defaults: UserDefaults(suiteName: directory.lastPathComponent)!,
+                                  premiumAccess: access, freeUsage: usage)
+        let data = try samplePNG()
+        let cameraFile = file(1, size: UInt64(data.count))
+        let source = directory.appendingPathComponent(cameraFile.fileName)
+        try data.write(to: source)
+        var preference = watermarkSettings()
+        preference.watermark.enabled = false
+        PhotoEffectsStore(defaults: defaults, premiumAccess: access).updateFromEditor(preference)
+        let restored = PhotoEffectsStore(defaults: defaults, premiumAccess: access).settings
+        XCTAssertTrue(restored.photoFrameEnabled)
+        XCTAssertFalse(restored.photoFrameBorderEnabled)
+        XCTAssertFalse(restored.watermark.enabled)
+        await queue.enqueue(cameraFile, effects: restored)
+        access.replace(with: .free)
+        await queue.start(session: nil, directory: directory)
+        let item = try await rendered(queue).items[0]
+        let expected = try renderedJPEG(source: source, settings: effectivePhotoEffectsSettings(preference, isPro: false))
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(item.frameURL)), expected)
+        XCTAssertEqual(item.effects?.watermark.enabled, false)
+        XCTAssertNotNil(item.frameGenerationElapsedMs)
     }
 
     func testMissingOrCorruptWatermarkKeepsOriginalAndRetriesFrozenAsset() async throws {
@@ -755,7 +787,7 @@ final class PremiumBusinessTests: XCTestCase {
         }
     }
 
-    func testImageWatermarkRetryKeepsOriginalAssetAfterReplacementAndRefund() async throws {
+    func testWatermarkRetryKeepsRequestedAssetAndUsesCurrentEntitlement() async throws {
         let (defaults, usage, directory) = try fixture()
         let access = PremiumAccess(.lifetime)
         let queue = TransferQueue(defaults: UserDefaults(suiteName: directory.lastPathComponent)!, premiumAccess: access, freeUsage: usage)
@@ -797,17 +829,17 @@ final class PremiumBusinessTests: XCTestCase {
         XCTAssertNotNil(retried)
         let completed = try await rendered(queue)
         let output = try XCTUnwrap(completed.items[0].frameURL)
-        let expected = try renderedJPEG(source: source, settings: locked)
+        let expected = try renderedJPEG(source: source, settings: effectivePhotoEffectsSettings(preference, isPro: false))
         XCTAssertEqual(try Data(contentsOf: output), expected)
-        XCTAssertNotEqual(expected, try renderedJPEG(source: source, settings: effectivePhotoEffectsSettings(preference, isPro: false)))
-        XCTAssertNotEqual(expected, try renderedJPEG(source: source, settings: effectivePhotoEffectsSettings(preference, isPro: true)))
+        XCTAssertNotEqual(expected, try renderedJPEG(source: source, settings: locked))
+        XCTAssertEqual(completed.items[0].effects?.watermark.imageHash, originalHash)
         XCTAssertEqual(completed.items[0].status, .completed)
         XCTAssertNil(completed.items[0].frameError)
         XCTAssertEqual(usage.snapshot().transfers, 0)
-        attachJPEG(expected, name: "retried-original-image-watermark-after-refund")
+        attachJPEG(expected, name: "retried-default-watermark-after-refund")
     }
 
-    func testNewCameraDownloadRendersEnqueuedWatermarkAfterMidDownloadRefund() async throws {
+    func testNewCameraDownloadUsesFreeWatermarkAfterMidDownloadRefund() async throws {
         let (_, usage, directory) = try fixture()
         let access = PremiumAccess(.lifetime)
         let queue = TransferQueue(defaults: UserDefaults(suiteName: directory.lastPathComponent)!,
@@ -827,9 +859,9 @@ final class PremiumBusinessTests: XCTestCase {
         let source = try XCTUnwrap(item.outputURL)
         let derived = try XCTUnwrap(item.frameURL)
         XCTAssertEqual(try Data(contentsOf: source), bytes)
-        let expected = try renderedJPEG(source: source, settings: effectivePhotoEffectsSettings(preference, isPro: true))
+        let expected = try renderedJPEG(source: source, settings: effectivePhotoEffectsSettings(preference, isPro: false))
         XCTAssertEqual(try Data(contentsOf: derived), expected)
-        XCTAssertNotEqual(expected, try renderedJPEG(source: source, settings: effectivePhotoEffectsSettings(preference, isPro: false)))
+        XCTAssertNotEqual(expected, try renderedJPEG(source: source, settings: effectivePhotoEffectsSettings(preference, isPro: true)))
         XCTAssertEqual(usage.snapshot().transfers, 1, "One original completed while free; the derivative is not a second transfer")
         attachJPEG(expected, name: "camera-watermark-after-mid-download-refund")
     }

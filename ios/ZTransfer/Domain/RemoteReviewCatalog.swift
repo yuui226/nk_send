@@ -139,6 +139,7 @@ actor RemoteReviewCatalog {
     /// Every frozen handle, including ones not yet read. Polling uses this set.
     nonisolated let handles: Set<UInt32>
     private let readFile: @Sendable (UInt32) async throws -> CameraFile?
+    private var readCache: [UInt32: CameraFile] = [:]
     private var cursors: [Int]
     private var heads: [CameraFile?]
     private var published = ReviewPhotos()
@@ -158,6 +159,11 @@ actor RemoteReviewCatalog {
         heads = Array(repeating: nil, count: handlesByStorage.count)
         self.readFile = readFile
     }
+    func inheritReadCache(from previous: RemoteReviewCatalog) async {
+        let cached = await previous.readCache
+        readCache = cached.filter { handles.contains($0.key) }
+    }
+
     private func companion(_ file: CameraFile) -> Bool {
         reviewDatesCompatible(pendingDate, reviewDate(file)) &&
             (pendingByStem[reviewStem(file)]?.contains { reviewCompanions($0, file) } ?? false)
@@ -166,7 +172,13 @@ actor RemoteReviewCatalog {
         for slot in handlesByStorage.indices {
             while heads[slot] == nil && cursors[slot] < handlesByStorage[slot].count {
                 try Task.checkCancellation()
-                let file = try await readFile(handlesByStorage[slot][cursors[slot]])
+                let handle = handlesByStorage[slot][cursors[slot]]
+                let file: CameraFile?
+                if let cached = readCache[handle] { file = cached }
+                else {
+                    file = try await readFile(handle)
+                    if let file { readCache[handle] = file }
+                }
                 // Failed/cancelled reads leave the cursor retryable.
                 cursors[slot] += 1
                 heads[slot] = file

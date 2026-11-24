@@ -110,7 +110,9 @@ struct RemoteConfiguredToolbar<Leading: View>: View {
                 drag.previousTranslation = value.translation
                 updateMotion()
             }
-            .onEnded { _ in endDrag() }, including: editing && isActive ? .all : .none)
+            // Disable the reorder drag outside edit mode while preserving
+            // the individual tool buttons' gestures.
+            .onEnded { _ in endDrag() }, including: editing && isActive ? .all : .subviews)
         .onChange(of: gestureActive) { if !$0 { endDrag() } }
         .onChange(of: editing) { _ in endDrag() }
         .onChange(of: isActive) { if !$0 { endDrag() } }

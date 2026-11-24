@@ -2390,7 +2390,7 @@ final class GPSProtocolTests: XCTestCase {
 
     func testGeoAltitudeRoundsToWholeMetersBeforeWritingToCamera() throws {
         let cases: [(Double, Int)] = [
-            (10.49, 10), (10.5, 11), (10.7, 11), (-10.5, -11), (-0.4, 0),
+            (10.49, 10), (10.5, 11), (10.7, 11), (-10.5, -10), (-10.6, -11), (-0.4, 0),
             (65_535.6, 65_535), (-65_535.6, -65_535), (.nan, 0), (.infinity, 0),
         ]
         for (meters, expected) in cases {

@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import os
 @testable import ZTransfer
 
 private func originalFile(_ id: UInt32 = 1, size: UInt64 = 100, name: String? = nil) -> CameraFile {
@@ -27,6 +28,21 @@ final class TransferOriginalVerificationTests: XCTestCase {
         XCTAssertEqual(found?.url, url); XCTAssertEqual(calls, 1)
     }
 
+    func testLateMissingResultCannotRemoveNewPublicationAtTheSamePath() throws {
+        let root = try originalDirectory(self), file = originalFile()
+        let output = root.appendingPathComponent(file.fileName)
+        var index = TransferDirectoryIndex(directory: root)
+        index.addOriginal(output, size: file.size)
+        let old = try XCTUnwrap(index.candidate(for: file))
+        index.addOriginal(output, size: file.size)
+        let current = try XCTUnwrap(index.candidate(for: file))
+        XCTAssertNotEqual(old, current)
+        guard case .superseded = index.applyVerification(of: old, actual: nil) else {
+            return XCTFail("Late deletion must not invalidate the publication")
+        }
+        XCTAssertEqual(index.candidate(for: file), current)
+    }
+
     func testUncachedFilesDoNotPerformIOAndDeletedCopiesFallThroughWithoutMatchingEffects() throws {
         let root = try originalDirectory(self), file = originalFile()
         let exact = root.appendingPathComponent(file.fileName)
@@ -50,12 +66,49 @@ final class TransferOriginalVerificationTests: XCTestCase {
         try Data(count: 100).write(to: url)
         var index = try TransferDirectoryIndex.read(directory: root)
         try Data(count: 200).write(to: url)
-        var invalidated: [UInt64] = []
+        var invalidated: [UInt64?] = []
         XCTAssertNil(try index.findVerified(for: originalFile(), onInvalidated: { invalidated.append($0.size) }))
         XCTAssertEqual(invalidated, [100])
         XCTAssertEqual(try index.findVerified(for: originalFile(size: 200))?.size, 200)
         XCTAssertEqual(try index.findVerified(for: originalFile(size: UInt64(UInt32.max)))?.size, 200)
         XCTAssertEqual(index.existingOriginal(for: originalFile(size: 200)), url)
+    }
+
+    func testMissingLocalSizeCanBeOpenedAndRecheckedWhileZeroIsAnExactSize() throws {
+        let root = try originalDirectory(self)
+        let file = originalFile()
+        let exact = root.appendingPathComponent(file.fileName)
+        let alternate = root.appendingPathComponent("Z30_0001.JPG")
+        var index = TransferDirectoryIndex(directory: root)
+        index.addOriginal(exact, size: 0)
+        XCTAssertNil(index.candidate(for: file))
+        XCTAssertEqual(index.candidate(for: originalFile(size: 0))?.size, 0)
+        index.addOriginal(alternate, size: file.size)
+        index.addOriginal(exact, size: nil)
+        XCTAssertEqual(index.candidate(for: file)?.url, exact)
+        XCTAssertNil(try index.findVerified(for: file, verify: { $0 })?.size)
+
+        try Data(count: 200).write(to: exact)
+        try Data(count: Int(file.size)).write(to: alternate)
+        let found = try index.findVerified(for: file)
+        XCTAssertEqual(found?.url, alternate)
+        XCTAssertEqual(index.candidate(for: originalFile(size: 200))?.url, exact)
+    }
+
+    func testListMembershipRetainsUnknownLocalSizeWithoutMatchingEmptyFilesToKnownSizes() throws {
+        let root = try originalDirectory(self)
+        let file = originalFile()
+        let url = root.appendingPathComponent(file.fileName)
+        var index = ExportedOriginalIndex()
+        let unknown = IndexedTransferOriginal(url: url, size: nil)
+        index.add(url, size: 0, folderName: nil)
+        XCTAssertNil(index.original(for: file, folderName: nil))
+        index.add(url, size: unknown.size, folderName: nil)
+        XCTAssertEqual(index.original(for: file, folderName: nil), url)
+        XCTAssertNil(index.original(for: file, folderName: "ZT-JPG"))
+        XCTAssertTrue(index.remove(unknown, folderName: nil))
+        XCTAssertNil(index.original(for: file, folderName: nil))
+        XCTAssertEqual(index.original(for: originalFile(size: 0), folderName: nil), url)
     }
 
     func testRenameAndObservedVersionRemovalPreserveNewPublication() throws {
@@ -201,6 +254,71 @@ private final class OriginalScopeCount: @unchecked Sendable {
     }
 
     @MainActor
+    func testExportedOriginalStoreExcludesLegacyAndTaggedEffectFilesOnly() async throws {
+        let root = try originalDirectory(self), store = TransferOriginalStore()
+        let legacy = root.appendingPathComponent("DSC_0001_watermark.jpg")
+        let tagged = root.appendingPathComponent("DSC_0002_f.jpg")
+        let normal = root.appendingPathComponent("DSC_0003_f.jpg")
+        let bytes = Data([0xff, 0xd8, 0xff, 0xda])
+        let encoded = try XCTUnwrap(PhotoEffectIdentityJPEG.inserting(String(repeating: "a", count: 64), into: bytes))
+        try bytes.write(to: legacy)
+        try encoded.write(to: tagged)
+        try bytes.write(to: normal)
+        store.refresh(directory: root, mode: .unified)
+        try await wait { !store.isScanning }
+        func original(_ url: URL, bytes: Data) -> URL? {
+            let file = CameraFile(id: 1, storageID: 1, format: 0x3801, size: UInt64(bytes.count),
+                                  fileName: url.lastPathComponent, captureDate: nil, isProtected: false)
+            return store.original(for: file, folder: nil, root: root)
+        }
+        XCTAssertNil(original(legacy, bytes: bytes))
+        XCTAssertNil(original(tagged, bytes: encoded))
+        XCTAssertEqual(original(normal, bytes: bytes), normal)
+    }
+
+    @MainActor
+    func testAlbumScanRechecksAfterPublicationAndStagingCleanupDuringScan() async throws {
+        let root = PhotoLibraryTransferStaging.url, gate = OriginalScanGate()
+        let file = originalFile(size: UInt64(UInt32.max), name: "DSC_0001.MP4")
+        let sameOriginal = originalFile(2, size: 5_000_000_000, name: "Z30_0001.MP4")
+        let differentSize = originalFile(3, size: 5_000_000_001, name: "Z30_0001.MP4")
+        let store = TransferOriginalStore()
+        let model = PhotoListViewModel(scanCatalog: nil, setRemoteGate: { _ in })
+        model.useOriginalStore(store)
+        model.refreshTransferredIDs(directory: root, storageMode: .byType, pendingAlbumFiles: [file]) { _, _ in
+            await gate.pause()
+            if await gate.calls == 1 { return [:] }
+            return [transferDirectoryLookupKey(file.fileName): [sameOriginal.size]]
+        }
+        try await wait { await gate.calls == 1 }
+        let isolated = root.appendingPathComponent(".album-output-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: isolated, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: isolated) }
+        let stagedURL = isolated.appendingPathComponent("DSC_0001 (1).MP4")
+        try Data([1]).write(to: stagedURL)
+        let output = IndexedTransferOriginal(url: stagedURL, size: sameOriginal.size)
+        store.recordAlbumOriginal(output, root: root, fileID: file.id)
+        try PhotoLibraryTransferStaging.removeOutput(stagedURL)
+        try await wait { await MainActor.run {
+            model.canEnqueueManually([sameOriginal], connected: false, directory: root, storageMode: .byDay)
+        } }
+        XCTAssertTrue(model.hasTransferredOriginal(file, folderName: nil, directory: root))
+        XCTAssertFalse(model.hasTransferredOriginal(differentSize, folderName: nil, directory: root))
+        XCTAssertNil(store.original(for: sameOriginal, folder: nil, root: root), "Private staging never enters the folder index")
+        let reopened = PhotoListViewModel(scanCatalog: nil, setRemoteGate: { _ in })
+        reopened.useOriginalStore(store)
+        reopened.refreshTransferredIDs(directory: root, storageMode: .byType, pendingAlbumFiles: [file]) { _, _ in [:] }
+        XCTAssertFalse(reopened.hasTransferredOriginal(file, folderName: nil, directory: root),
+                       "Opening a new list must not replay a historical album publication")
+        await gate.release(1)
+        try await wait { await gate.calls == 2 }
+        await gate.release(2)
+        try await wait { await MainActor.run {
+            model.hasTransferredOriginal(file, folderName: nil, directory: root)
+        } }
+    }
+
+    @MainActor
     func testPhotoListObservesInvalidationWithoutQueueHistoryReplayOrCatalog() async throws {
         let root = try originalDirectory(self), output = root.appendingPathComponent("DSC_0001.JPG")
         try Data(count: 100).write(to: output)
@@ -298,6 +416,46 @@ private actor OriginalCheckCamera: TransferDownloading {
         }
     }
 
+    func testFolderIndexRevalidatesAcrossBatchesAndRescansAfterExplicitReselection() async throws {
+        for mode in [TransferStorageMode.unified, .byType] {
+            let root = try originalDirectory(self), file = originalFile()
+            let parent = try transferDestinationDirectory(root: root,
+                folderName: transferStorageFolderName(file: file, mode: mode), createIfMissing: true)
+            let exact = parent.appendingPathComponent(file.fileName)
+            let copy = parent.appendingPathComponent("DSC_0001 (1).JPG")
+            let bytes = Data(count: Int(file.size))
+            for url in [exact, copy] { try bytes.write(to: url) }
+            let checks = OSAllocatedUnfairLock(initialState: [String]())
+            let queue = queue(root) { candidate in
+                checks.withLock { $0.append(candidate.name) }
+                return try readExistingTransferOriginal(candidate)
+            }
+
+            await queue.enqueue(file, storageMode: mode)
+            await queue.start(session: nil, directory: root)
+            try await wait { !(await queue.snapshot()).isTransferring }
+            let first = await queue.snapshot()
+            XCTAssertEqual(first.items[0].outputURL, exact)
+
+            try Data(count: bytes.count + 1).write(to: exact, options: .atomic)
+            await queue.enqueue(file, storageMode: mode)
+            await queue.start(session: nil, directory: root)
+            try await wait { !(await queue.snapshot()).isTransferring }
+            let second = await queue.snapshot()
+            XCTAssertEqual(second.items[1].outputURL, copy)
+            XCTAssertEqual(checks.withLock { $0 }, [exact.lastPathComponent, exact.lastPathComponent, copy.lastPathComponent])
+
+            try bytes.write(to: exact, options: .atomic)
+            await queue.attach(session: nil, directory: root, resetDirectoryIndex: true)
+            await queue.enqueue(file, storageMode: mode)
+            await queue.start(session: nil, directory: root)
+            try await wait { !(await queue.snapshot()).isTransferring }
+            let third = await queue.snapshot()
+            XCTAssertEqual(third.items[2].outputURL, exact)
+            XCTAssertTrue(third.items.allSatisfy { $0.status == .completed && $0.elapsedMs == nil })
+        }
+    }
+
     func testDeletionAfterBatchScanDownloadsAgainAndNeverUsesDerivedFile() async throws {
         let root = try originalDirectory(self), queue = queue(root), camera = OriginalCheckCamera()
         let second = root.appendingPathComponent("DSC_0002.JPG")
@@ -311,6 +469,90 @@ private actor OriginalCheckCamera: TransferDownloading {
         let snapshot = await queue.snapshot(), requests = await camera.requests
         XCTAssertEqual(requests, [1, 2]); XCTAssertTrue(snapshot.items.allSatisfy { $0.status == .completed && !$0.skipped })
         XCTAssertEqual(queue.originalStore.original(for: originalFile(2), folder: nil, root: root), second)
+    }
+
+    func testDeletedOriginalDownloadsAgainWhileSameRecipeEffectStillSkips() async throws {
+        let root = try originalDirectory(self), queue = queue(root)
+        let camera = OriginalCheckCamera(holdFirst: false)
+        let file = originalFile()
+        let source = root.appendingPathComponent(file.fileName)
+        try Data(count: Int(file.size)).write(to: source)
+        var effects = PhotoEffectsSettings()
+        effects.photoGrain = PhotoGrainSettings(enabled: true)
+        let frames = root.appendingPathComponent(transferFrameOutputDirectoryName)
+        try FileManager.default.createDirectory(at: frames, withIntermediateDirectories: false)
+        let derivative = frames.appendingPathComponent(photoEffectOutputName(sourceName: file.fileName, settings: effects))
+        let identity = photoEffectOutputIdentity(sourceName: file.fileName, settings: effects)
+        let tagged = try XCTUnwrap(PhotoEffectIdentityJPEG.inserting(identity, into: Data([0xff, 0xd8, 0xff, 0xda])))
+        try tagged.write(to: derivative)
+
+        await queue.enqueue(file, effects: effects)
+        await queue.start(session: nil, directory: root)
+        try await wait {
+            let snapshot = await queue.snapshot()
+            return !snapshot.isTransferring && snapshot.items.allSatisfy { !$0.isGeneratingFrame }
+        }
+        let first = await queue.snapshot().items[0]
+        XCTAssertTrue(first.frameGenerationSkipped)
+        XCTAssertNil(first.elapsedMs)
+
+        try FileManager.default.removeItem(at: source)
+        await queue.enqueue(file, effects: effects)
+        await queue.start(session: camera, directory: root)
+        try await wait {
+            let snapshot = await queue.snapshot()
+            return !snapshot.isTransferring && snapshot.items.allSatisfy { !$0.isGeneratingFrame }
+        }
+        let requests = await camera.requests
+        let second = await queue.snapshot().items[1]
+        XCTAssertEqual(requests, [file.id])
+        XCTAssertEqual(second.outputURL, source)
+        XCTAssertNotNil(second.elapsedMs)
+        XCTAssertEqual(second.frameURL, derivative)
+        XCTAssertTrue(second.frameGenerationSkipped)
+        XCTAssertNil(second.frameGenerationElapsedMs)
+        XCTAssertEqual(try Data(contentsOf: derivative), tagged)
+    }
+
+    func testPublishedCropUpdatesTheRunningDownloadIndex() async throws {
+        let root = try originalDirectory(self)
+        let camera = OriginalCheckCamera()
+        let first = originalFile()
+        let source = root.appendingPathComponent(first.fileName)
+        let crop = LosslessCropProcessor.outputURL(for: source, in: root)
+        let cropped = Data(repeating: 8, count: 105)
+        try Data(count: Int(first.size)).write(to: source)
+        let frame = JpegCropSource(width: 16, height: 16, mcuWidth: 16, mcuHeight: 16, orientation: 1)
+        let recipe = LosslessCropTask(fileID: first.id,
+            recipe: .init(source: frame, rect: .init(left: 0, top: 0, right: 16, bottom: 16)))
+        let suite = "crop-publication-index-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let queue = TransferQueue(defaults: UserDefaults(suiteName: suite)!, premiumAccess: PremiumAccess(.lifetime),
+            renderCrop: { _, _, _, _ in
+                try cropped.write(to: crop, options: .withoutOverwriting)
+                return crop
+            })
+        let match = originalFile(3, size: UInt64(cropped.count), name: crop.lastPathComponent)
+        await queue.enqueueCrop(first, task: recipe)
+        await queue.enqueue([originalFile(2), match])
+        await queue.start(session: camera, directory: root)
+        do {
+            try await wait { await camera.requests == [2] }
+            try await wait { await queue.snapshot().items.first?.cropURL != nil }
+        } catch {
+            await camera.release()
+            throw error
+        }
+        await camera.release()
+        try await wait { !(await queue.snapshot()).isTransferring }
+        let requests = await camera.requests
+        let final = await queue.snapshot()
+        XCTAssertEqual(requests, [2])
+        XCTAssertEqual(final.items.last?.outputURL?.resolvingSymlinksInPath().path,
+                       crop.resolvingSymlinksInPath().path)
+        XCTAssertEqual(final.items.last?.skipped, true)
+        XCTAssertEqual(try Data(contentsOf: crop), cropped)
     }
 
     func testEditedOriginalIsPreservedAndNewDownloadUsesNumberedName() async throws {
@@ -347,12 +589,66 @@ private actor OriginalCheckCamera: TransferDownloading {
         let queue = queue(root, verify: { _ in throw CocoaError(.fileReadNoPermission) })
         await queue.attach(session: camera, directory: root)
         queue.originalStore.record(.init(url: output, size: 100), root: root, folder: nil)
-        _ = await queue.enqueue(originalFile()); await queue.start(session: camera, directory: root)
+        _ = await queue.enqueue([originalFile(), originalFile(2)])
+        await queue.start(session: camera, directory: root)
         try await wait { !(await queue.snapshot()).isTransferring }
         let snapshot = await queue.snapshot(), requests = await camera.requests
         let item = try XCTUnwrap(snapshot.items.first)
-        XCTAssertEqual(item.status, .failed); XCTAssertFalse(item.skipped); XCTAssertTrue(requests.isEmpty)
+        XCTAssertEqual(item.status, .failed); XCTAssertFalse(item.skipped)
+        XCTAssertEqual(snapshot.items.last?.status, .completed)
+        XCTAssertEqual(requests, [2])
+        XCTAssertEqual(item.error, AppLocalized.resource("error_open_file"))
         XCTAssertEqual(queue.originalStore.original(for: originalFile(), folder: nil, root: root), output)
+    }
+
+    func testDirectoryListFailureAbortsBatchButKeepsTheSelectedDirectoryForRetry() async throws {
+        let root = try originalDirectory(self), queue = queue(root)
+        let camera = OriginalCheckCamera(holdFirst: false)
+        let fileManager = FileManager.default
+        let path = root.path
+        try fileManager.setAttributes([.posixPermissions: 0o300], ofItemAtPath: path)
+        defer { try? fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path) }
+        guard (try? fileManager.contentsOfDirectory(atPath: path)) == nil else {
+            throw XCTSkip("Test runner can read a directory without read permission")
+        }
+
+        await queue.enqueue([originalFile(), originalFile(2)])
+        await queue.start(session: camera, directory: root)
+        try await wait { !(await queue.snapshot()).isTransferring }
+        let failed = await queue.snapshot()
+        let requestsBeforeRetry = await camera.requests
+        XCTAssertEqual(failed.items.map(\.status), [.failed, .failed])
+        XCTAssertNotNil(failed.items.first?.error)
+        XCTAssertEqual(failed.items.first?.error, failed.items.last?.error)
+        XCTAssertNil(failed.invalidatedDirectory)
+        XCTAssertTrue(requestsBeforeRetry.isEmpty)
+
+        try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path)
+        await queue.retryFailed()
+        try await wait { !(await queue.snapshot()).isTransferring }
+        let retried = await queue.snapshot()
+        let requests = await camera.requests
+        XCTAssertEqual(retried.items.map(\.status), [.completed, .completed])
+        XCTAssertEqual(requests, [1, 2])
+    }
+
+    func testInvalidClassifiedDirectoryStopsRemainingCardsButPreservesCompletedOriginal() async throws {
+        let root = try originalDirectory(self), queue = queue(root)
+        let camera = OriginalCheckCamera(holdFirst: false)
+        let bad = originalFile(2, name: "DSC_0002.JP?G")
+        await queue.enqueue(originalFile())
+        await queue.enqueue(bad, storageMode: .byType)
+        await queue.enqueue(originalFile(3))
+        await queue.start(session: camera, directory: root)
+        try await wait { !(await queue.snapshot()).isTransferring }
+        let snapshot = await queue.snapshot()
+        let requests = await camera.requests
+        XCTAssertEqual(snapshot.items.map(\.status), [.completed, .failed, .failed])
+        XCTAssertEqual(snapshot.items[1].error, "Invalid transfer folder name: ZT-JP?G")
+        XCTAssertEqual(snapshot.items[2].error, snapshot.items[1].error)
+        XCTAssertNil(snapshot.invalidatedDirectory)
+        XCTAssertEqual(requests, [1])
+        XCTAssertNotNil(snapshot.items[0].outputURL)
     }
 
     func testWithdrawalDuringProviderReadKeepsActorResponsiveAndCannotPublishLateSuccess() async throws {

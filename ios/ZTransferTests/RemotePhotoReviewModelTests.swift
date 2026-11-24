@@ -77,27 +77,29 @@ final class RemoteReviewPresentationTests: XCTestCase {
         XCTAssertFalse(state.allowed)
     }
 
-    func testFollowMergeKeepsNewestFirstAndReusesAnExistingKey() {
-        func photo(_ id: UInt32, _ name: String) -> RemoteReviewPhoto {
-            RemoteReviewPhoto(files: [CameraFile(id: id, storageID: 1, format: 0x3801, size: 10,
-                fileName: name, captureDate: nil, isProtected: false)])
+    func testReviewRefreshUsesListOrderAndOnlyFollowsAnEntirelyNewCapture() {
+        func file(_ id: UInt32, _ name: String, _ date: String?) -> CameraFile {
+            CameraFile(id: id, storageID: 1, format: 0x3801, size: 10,
+                       fileName: name, captureDate: date, isProtected: false)
         }
-        let older = RemoteReviewListItem(key: 1, photo: photo(1, "A.JPG"))
-        let current = RemoteReviewListItem(key: 2, photo: photo(2, "B.JPG"))
-        let newest = photo(3, "C.JPG")
-        let merged = remoteReviewFollowMerge(existing: [current, older], recent: [],
-            incoming: [newest], preferredKeys: [2: 2, 1: 1])
-        XCTAssertTrue(merged.newestChanged)
-        XCTAssertEqual(merged.items.map(\.key), [3, 2, 1])
-        let companion = RemoteReviewPhoto(files: [
-            CameraFile(id: 9, storageID: 1, format: 0x3801, size: 10, fileName: "C.NEF", captureDate: nil, isProtected: false),
-            CameraFile(id: 3, storageID: 1, format: 0x3801, size: 10, fileName: "C.JPG", captureDate: nil, isProtected: false),
-        ])
-        let reused = remoteReviewFollowMerge(existing: merged.items, recent: merged.recent,
-            incoming: [companion], preferredKeys: [2: 2, 1: 1, 3: 3])
-        XCTAssertFalse(reused.newestChanged)
-        XCTAssertEqual(reused.items.map(\.key), [3, 2, 1])
-        XCTAssertEqual(reused.items.first?.photo.files.count, 2)
+        let first = file(1, "A.JPG", "20261101T120000")
+        let second = file(2, "B.JPG", "20261102T120000")
+        let third = file(3, "C.JPG", "20261103T120000")
+        let build: ([CameraFile]) -> [RemoteReviewPhoto] = { $0.map { RemoteReviewPhoto(files: [$0]) } }
+        let previous = remoteReviewRows(build([first, second]), preserving: [])
+        XCTAssertEqual(previous.map(\.key), [2, 1])
+        let next = remoteReviewRows(build([first, third, second]), preserving: previous)
+        XCTAssertEqual(next.map(\.key), [3, 2, 1])
+        XCTAssertTrue(remoteReviewShouldFollow(previous: previous, next: next, added: [3]))
+
+        let removed = remoteReviewRows(build([first]), preserving: previous)
+        XCTAssertEqual(removed.map(\.key), [1])
+        XCTAssertFalse(remoteReviewShouldFollow(previous: previous, next: removed, added: []))
+
+        let companion = file(9, "B.NEF", "20261102T120000")
+        let paired = remoteReviewRows([RemoteReviewPhoto(files: [companion, second])], preserving: previous)
+        XCTAssertEqual(paired.map(\.key), [2])
+        XCTAssertFalse(remoteReviewShouldFollow(previous: previous, next: paired, added: [9]))
     }
 
     func testDismissalRetainsGateUntilFadeEndsAndCancellationDoesNotClose() async throws {
@@ -404,6 +406,53 @@ final class RemotePhotoReviewModelTests: XCTestCase {
         XCTAssertTrue(model.displaySnapshot.files.isEmpty)
         try await settled(model)
         XCTAssertEqual(model.displaySnapshot.files.first?.id, 1)
+        await model.close()
+    }
+
+    func testPollingRebuildsTheCatalogAndReusesMetadataForSurvivingHandles() async throws {
+        actor ReadLog {
+            var counts: [UInt32: Int] = [:]
+            func add(_ handle: UInt32) { counts[handle, default: 0] += 1 }
+        }
+        let name = "review-poll-\(UUID())"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        let reads = ReadLog()
+        let files = Dictionary(uniqueKeysWithValues: (1...3).map { index in
+            let id = UInt32(index)
+            return (id, CameraFile(id: id, storageID: 1, format: 0x3801, size: 100,
+                fileName: "PHOTO\(id).JPG", captureDate: "2026110\(id)T120000", isProtected: false))
+        })
+        var handles: [UInt32] = [1, 2]
+        let model = RemotePhotoReviewModel(frames: RemoteReviewFrameGate(), openCatalog: {
+            RemoteReviewCatalog(handlesByStorage: [handles]) { handle in
+                await reads.add(handle)
+                return files[handle]
+            }
+        }, endLiveView: {}, restartLiveView: {}, isConnected: { true }, defaults: defaults)
+        model.setFollowLatest(true)
+        func waitForFiles(_ expected: [UInt32]) async throws {
+            let deadline = ContinuousClock.now + .seconds(4)
+            while model.displaySnapshot.files.map(\.id) != expected, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertEqual(model.displaySnapshot.files.map(\.id), expected)
+        }
+        model.open()
+        do {
+            try await waitForFiles([2, 1])
+            handles = [1, 3]
+            try await waitForFiles([3, 1])
+            XCTAssertEqual(model.followRevision, 1)
+            handles = [1]
+            try await waitForFiles([1])
+            XCTAssertEqual(model.followRevision, 1, "Removing the newest photo must not trigger NEW")
+            let counts = await reads.counts
+            XCTAssertEqual(counts, [1: 1, 2: 1, 3: 1])
+        } catch {
+            await model.close()
+            throw error
+        }
         await model.close()
     }
 

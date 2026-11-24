@@ -414,6 +414,30 @@ final class PhotoPreviewInteractionUITests: XCTestCase {
         }
     }
 
+    func testCollapsedBurstTapClosesAndExpandStaysIndependent() {
+        continueAfterFailure = false
+        let app = launchHoldFixture(["--burst-admission"])
+        defer { app.terminate() }
+        let cell = app.descendants(matching: .any).matching(identifier: "burst-image-701").firstMatch
+        let preview = app.staticTexts["preview-state"]
+        let collapse = app.buttons["Collapse"]
+        let expand = app.buttons["Expand"]
+
+        for location in [CGVector(dx: 0.5, dy: 0.5), CGVector(dx: 0.5, dy: 0.2)] {
+            XCTAssertTrue(cell.waitForExistence(timeout: 5))
+            cell.press(forDuration: 0.8)
+            XCTAssertTrue(collapse.waitForExistence(timeout: 5))
+            collapse.tap()
+            XCTAssertTrue(expand.waitForExistence(timeout: 5))
+            expand.tap()
+            XCTAssertTrue(collapse.waitForExistence(timeout: 5))
+            collapse.tap()
+            XCTAssertTrue(expand.waitForExistence(timeout: 5))
+            app.coordinate(withNormalizedOffset: location).tap()
+            XCTAssertTrue(preview.waitForNonExistence(timeout: 5), "Tap at \(location) should exit the collection preview")
+        }
+    }
+
     func testRealListRejectsMissingAndMixedSourcesThenAcceptsLocalOriginal() {
         let app = XCUIApplication()
         app.launchArguments = ["--list-admission-ui-test", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
@@ -580,6 +604,31 @@ final class PhotoPreviewInteractionUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["preview-state"].exists)
     }
 
+    func testSingleTapClosesFromPhotoAndEmptyViewport() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--photo-preview-ui-test", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        defer { app.terminate() }
+        let open = app.buttons["open-preview-0"]
+        let state = app.staticTexts["preview-state"]
+        XCTAssertTrue(open.waitForExistence(timeout: 10))
+
+        for (location, rotate) in [(CGVector(dx: 0.5, dy: 0.45), false), (CGVector(dx: 0.5, dy: 0.22), false),
+                                   (CGVector(dx: 0.5, dy: 0.45), true), (CGVector(dx: 0.17, dy: 0.08), false)] {
+            open.tap()
+            XCTAssertTrue(state.waitForExistence(timeout: 5))
+            if rotate {
+                let rotateButton = app.buttons["Rotate photo"]
+                XCTAssertTrue(rotateButton.waitForExistence(timeout: 5))
+                rotateButton.tap()
+            }
+            app.coordinate(withNormalizedOffset: location).tap()
+            let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: state)
+            XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 4), .completed, "Tap at \(location) should exit preview")
+        }
+    }
+
     func testPagingPinchRestoreCloseAndNewOpeningIndex() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -602,16 +651,21 @@ final class PhotoPreviewInteractionUITests: XCTestCase {
         app.pinch(withScale: 2, velocity: 1)
         expect("zoom=1")
         expect("pinch=0")
+        center.tap()
+        let stillOpen = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: state)
+        stillOpen.isInverted = true
+        XCTAssertEqual(XCTWaiter.wait(for: [stillOpen], timeout: 0.75), .completed)
         right.press(forDuration: 0.05, thenDragTo: left)
         expect("page=1")
         center.doubleTap()
         expect("zoom=0")
         center.tap()
+        XCTAssertTrue(state.waitForNonExistence(timeout: 5), "A tap on the restored photo must dismiss the preview")
         XCTAssertTrue(app.buttons["open-preview-2"].waitForExistence(timeout: 10))
         app.buttons["open-preview-2"].tap()
         expect("page=2")
         expect("zoom=0")
         center.tap()
-        XCTAssertTrue(app.buttons["open-preview-0"].waitForExistence(timeout: 10))
+        XCTAssertTrue(state.waitForNonExistence(timeout: 5))
     }
 }

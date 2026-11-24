@@ -51,6 +51,20 @@ struct GenerationRowSnapshot: Equatable, Identifiable {
     var id: UUID { task.id }
 }
 
+struct GenerationRowClockSample: Equatable {
+    let startedAt: Int64
+    let elapsedMs: Int64
+}
+
+/// Android GenerationTaskRow keeps the last clock sample only while its
+/// start time is still part of the row snapshot, including during departure.
+func generationRowElapsed(_ task: TransferQueueItem, phase: GenerationRowPhase,
+                          sample: GenerationRowClockSample?) -> Int64? {
+    if phase.frozen, let elapsed = task.frameGenerationElapsedMs { return elapsed }
+    guard let startedAt = task.frameGenerationStartedAtElapsedMs, sample?.startedAt == startedAt else { return nil }
+    return sample?.elapsedMs
+}
+
 func generationReallyCompleted(_ task: TransferQueueItem?) -> Bool {
     guard let task else { return false }
     return task.status == .completed && !task.isGeneratingFrame && task.frameGenerationElapsedMs != nil &&

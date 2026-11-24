@@ -2369,10 +2369,11 @@ extension PhotoFrameMetadata {
     /// Android resolves metadata visibility and date/time formatting before any
     /// frame branch draws. Keep the same single filtered snapshot on iOS so
     /// every border receives identical values and never invents rows.
-    func resolved(for settings: PhotoFrameMetadataSettings, preview: Bool,
+    func resolved(for rawSettings: PhotoFrameMetadataSettings, preview: Bool,
                   now: Date, locale: Locale = photoFramePlaceLocale()) -> PhotoFrameMetadata {
+        let settings = rawSettings.normalized
         func cleaned(_ value: String?) -> String? {
-            value?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            value.flatMap { trimmedAndroidPhotoEffectText($0).nilIfEmpty }
         }
         let example = preview ? photoFramePreviewPlace(locale: locale) : nil
         let sourceMake = cleaned(make)
@@ -2418,8 +2419,8 @@ extension PhotoFrameMetadata {
 
     private var placeRow: String? {
         var places: [String] = []
-        for value in [city, region].compactMap({ $0?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty }) {
-            if !places.contains(value) { places.append(value) }
+        for value in [city, region].compactMap({ place in place.flatMap { trimmedAndroidPhotoEffectText($0).nilIfEmpty } }) {
+            if !places.contains(where: { $0.utf16.elementsEqual(value.utf16) }) { places.append(value) }
         }
         return places.joined(separator: " · ").nilIfEmpty
     }
@@ -2538,20 +2539,18 @@ extension PhotoFrameMetadata {
     private func formatDateTime(_ value: String?, settings: PhotoFrameMetadataSettings,
                                 preview: Bool, now: Date) -> String? {
         guard settings.showDate || settings.showTime else { return nil }
-        let raw = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let normalized: String = {
-            guard raw.count >= 10 else { return raw }
-            let characters = Array(raw)
-            guard characters[4] == ":", characters[7] == ":",
-                  characters[0..<4].allSatisfy(\.isNumber),
-                  characters[5..<7].allSatisfy(\.isNumber),
-                  characters[8..<10].allSatisfy(\.isNumber) else { return raw }
-            return String(characters[0..<4]) + "-" + String(characters[5..<7]) + "-" +
-                String(characters[8...])
-        }()
-        let parts = normalized.split(separator: " ", maxSplits: 1).map(String.init)
-        let date = validDate(parts.first)
-        let time = parts.count > 1 ? validTime(parts[1]) : nil
+        let raw = trimmedAndroidPhotoEffectText(value ?? "").utf16
+        var dateUnits = Array(raw.prefix(10))
+        // EXIF uses yyyy:MM:dd while the ISO fields use hyphens.
+        if dateUnits.count == 10, dateUnits[4] == 58, dateUnits[7] == 58 {
+            dateUnits[4] = 45
+            dateUnits[7] = 45
+        }
+        let date = validDate(String(decoding: dateUnits, as: UTF16.self))
+        // Android LocalDate must succeed before reading the optional clock.
+        let time = date.flatMap { _ in
+            validTime(trimmedAndroidPhotoEffectText(String(decoding: raw.dropFirst(10), as: UTF16.self)))
+        }
         var output: [String] = []
         if settings.showDate, let date = date ?? (preview ? tomorrow(now) : nil) {
             output.append(applyDatePattern(date, pattern: settings.datePattern))
@@ -2562,36 +2561,32 @@ extension PhotoFrameMetadata {
         }
         return output.filter { !$0.isEmpty }.joined(separator: " ").nilIfEmpty
     }
-    private func validDate(_ value: String?) -> String? {
-        guard let value,
-              value.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil else { return nil }
+    private func validDate(_ value: String) -> String? {
+        guard value.range(of: #"\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z"#, options: .regularExpression) != nil else { return nil }
         let values = value.split(separator: "-").compactMap { Int($0) }
-        guard values.count == 3 else { return nil }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let components = DateComponents(year: values[0], month: values[1], day: values[2])
-        guard let date = calendar.date(from: components) else { return nil }
-        let result = calendar.dateComponents([.year, .month, .day], from: date)
-        return result.year == values[0] && result.month == values[1] && result.day == values[2]
-            ? value : nil
+        guard values.count == 3, (1...12).contains(values[1]) else { return nil }
+        let year = values[0], month = values[1], day = values[2]
+        let leapYear = year.isMultiple(of: 4) && (!year.isMultiple(of: 100) || year.isMultiple(of: 400))
+        let daysPerMonth = [31, leapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+        return (1...daysPerMonth[month - 1]).contains(day) ? value : nil
     }
-    private func validTime(_ value: String?) -> String? {
-        guard let value else { return nil }
-        let candidate = String(value.prefix(8))
-        guard candidate.range(of: #"^\d{2}:\d{2}:\d{2}$"#, options: .regularExpression) != nil else { return nil }
+    private func validTime(_ value: String) -> String? {
+        let candidate = String(decoding: value.utf16.prefix(8), as: UTF16.self)
+        guard candidate.range(of: #"\A[0-9]{2}:[0-9]{2}(?::[0-9]{2})?\z"#, options: .regularExpression) != nil else { return nil }
         let parts = candidate.split(separator: ":").compactMap { Int($0) }
-        return parts.count == 3 && (0..<24).contains(parts[0]) &&
-            (0..<60).contains(parts[1]) && (0..<60).contains(parts[2]) ? candidate : nil
+        guard parts.count >= 2, (0..<24).contains(parts[0]), (0..<60).contains(parts[1]) else { return nil }
+        if parts.count == 2 { return candidate + ":00" }
+        return (0..<60).contains(parts[2]) ? candidate : nil
     }
     private func tomorrow(_ now: Date) -> String {
-        let calendar = Calendar.current
+        let calendar = Calendar(identifier: .gregorian)
         let date = calendar.date(byAdding: .day, value: 1, to: now) ?? now
         let components = calendar.dateComponents([.year, .month, .day], from: date)
         return String(format: "%04d-%02d-%02d", components.year ?? 0,
                       components.month ?? 0, components.day ?? 0)
     }
     private func fakeTime(pattern: String) -> String {
-        switch pattern.trimmingCharacters(in: .whitespacesAndNewlines) {
+        switch pattern {
         case "HH:mm": return "25:61"
         case "HH.mm": return "25.61"
         case "HH.mm.ss": return "25.61.61"
@@ -2601,7 +2596,8 @@ extension PhotoFrameMetadata {
     private func applyDatePattern(_ value: String, pattern: String) -> String {
         let digits = value.split(separator: "-")
         guard digits.count >= 3 else { return value }
-        let map: [String: String] = ["yyyy": String(digits[0]), "MM": String(digits[1]), "dd": String(digits[2])]
+        let year = digits[0] == "0000" ? "0001" : String(digits[0])
+        let map: [String: String] = ["yyyy": year, "MM": String(digits[1]), "dd": String(digits[2])]
         var result = pattern
         for (token, replacement) in map { result = result.replacingOccurrences(of: token, with: replacement) }
         return result

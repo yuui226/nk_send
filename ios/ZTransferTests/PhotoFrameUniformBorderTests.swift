@@ -254,8 +254,12 @@ final class PhotoFrameUniformBorderTests: XCTestCase {
             }
             let previous = hash("dsc_frame_\(oldSuffix)_w\(fingerprint).jpg")
             let automatic = photoEffectOutputIdentity(sourceName: "DSC.JPG", settings: settings)
+            let androidAuto = preset == .colorArchive ? "fee994414da8" : "0266d1dfe699"
+            XCTAssertEqual(automatic, hash("dsc_frame_\(oldSuffix)_w\(androidAuto).jpg"))
             settings.watermark.position = .center
             let centered = photoEffectOutputIdentity(sourceName: "DSC.JPG", settings: settings)
+            let androidCenter = preset == .colorArchive ? "0affac828ad1" : "d2e1c8108bd0"
+            XCTAssertEqual(centered, hash("dsc_frame_\(oldSuffix)_w\(androidCenter).jpg"))
             XCTAssertNotEqual(automatic, centered); XCTAssertNotEqual(automatic, previous); XCTAssertNotEqual(centered, previous)
             settings.photoFrameBorderEnabled = false
             let flat = photoEffectOutputIdentity(sourceName: "DSC.JPG", settings: settings)
@@ -310,6 +314,10 @@ final class PhotoFrameUniformBorderTests: XCTestCase {
                 var changed = settings
                 changed.selectedFilter?.intensityPercent = 74
                 XCTAssertNil(TransferQueue.existingFrameURL(source: source, settings: changed, in: dir, renderedPlace: place))
+                changed = settings; changed.photoGrain.intensityPercent = 60
+                XCTAssertNil(TransferQueue.existingFrameURL(source: source, settings: changed, in: dir, renderedPlace: place))
+                changed = settings; changed.metadata.showRegion = false
+                XCTAssertNil(TransferQueue.existingFrameURL(source: source, settings: changed, in: dir, renderedPlace: place))
                 changed = settings; changed.photoGrain.style = .coarse
                 XCTAssertNil(TransferQueue.existingFrameURL(source: source, settings: changed, in: dir, renderedPlace: place))
                 changed = settings; changed.photoGrain = .off
@@ -332,7 +340,7 @@ final class PhotoFrameUniformBorderTests: XCTestCase {
         for allowed in [false, true] {
             let output = try await TransferQueue.renderFrameFile(source: source, settings: settings, directory: dir, metadata: metadata, placeAllowed: { allowed }, placeAlreadyPrepared: true)
             let place = allowed ? metadata.renderedPlace : nil
-            XCTAssertEqual(PhotoEffectIdentityJPEG.read(from: output), photoEffectOutputIdentity(sourceName: "DSC.JPG", settings: settings, renderedPlace: place))
+            XCTAssertEqual(try PhotoEffectIdentityJPEG.read(from: output), photoEffectOutputIdentity(sourceName: "DSC.JPG", settings: settings, renderedPlace: place))
             XCTAssertEqual(TransferQueue.existingFrameURL(source: source, settings: settings, in: dir, renderedPlace: place), output)
         }
     }
@@ -342,7 +350,7 @@ final class PhotoFrameUniformBorderTests: XCTestCase {
         let bytes = try XCTUnwrap(image().jpegData(compressionQuality: 0.9)); try bytes.write(to: source)
         let suite = "UniformQueue-\(UUID())"
         defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
-        // Both preflight (no place fields) and generation-worker lookup (place fields) must skip.
+        // A local-original hit still checks the exact output in the generation worker.
         for places in [false, true] {
             var settings = recipe(.brandGallery), fields = noInformation
             fields.showCity = places; settings.metadata = fields
@@ -358,6 +366,8 @@ final class PhotoFrameUniformBorderTests: XCTestCase {
                 try await Task.sleep(for: .milliseconds(10)); state = await queue.snapshot()
             }
             let item = try XCTUnwrap(state.items.first)
+            XCTAssertEqual(item.outputURL, source)
+            XCTAssertTrue(item.skipped)
             XCTAssertEqual(item.frameURL, saved); XCTAssertTrue(item.frameGenerationSkipped)
             XCTAssertNil(item.frameGenerationElapsedMs); XCTAssertNil(item.frameError)
             XCTAssertEqual(TransferQueueCardText(item: item).effectText, AppLocalized.resource("photo_frame_brand_gallery"))

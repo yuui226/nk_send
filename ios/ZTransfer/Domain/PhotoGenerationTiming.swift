@@ -1,5 +1,16 @@
 import Foundation
 
+/// Android Format.kt uses Locale.US and rounds positive half-tenths up.
+func formatTransferQueueDuration(_ milliseconds: Int64) -> String {
+    let value = max(0, milliseconds)
+    if value < 60_000 {
+        let tenths = (value + 50) / 100
+        return "\(tenths / 10).\(tenths % 10)s"
+    }
+    let seconds = value % 60_000 / 1_000
+    return "\(value / 60_000)m\(seconds < 10 ? "0" : "")\(seconds)s"
+}
+
 /// ContinuousClock includes system sleep and is unaffected by wall-clock edits.
 /// A process-local origin keeps the same monotonic millisecond domain in the
 /// queue and the 200 ms UI refresh, without retaining calendar dates in recipes.
@@ -67,8 +78,11 @@ func canConfirmPhotoGeneration(sourceName: String, knownOutputNames: Set<String>
                                sameSourceInProgress: Bool, cropRequested: Bool, hasSavedCrop: Bool) -> Bool {
     if cropRequested { return !hasSavedCrop }
     guard !sameSourceInProgress, let knownOutputNames else { return false }
-    let prefix = (sourceName as NSString).deletingPathExtension.lowercased() + "_"
-    return !knownOutputNames.contains { $0.lowercased().hasPrefix(prefix) }
+    let prefix = photoEffectSourceStem(sourceName) + "_"
+    return !knownOutputNames.contains {
+        let candidate = String(decoding: $0.utf16.prefix(prefix.utf16.count), as: UTF16.self)
+        return photoEffectNamesEqualIgnoringCase(candidate, prefix)
+    }
 }
 
 /// Android clearQueueTargetIds. Busy includes preflight, queued and running

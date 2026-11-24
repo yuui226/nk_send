@@ -76,25 +76,31 @@ struct PreviewReviewTouchObserver: UIViewRepresentable {
     }
 }
 
-/// A non-hit-testing viewport marker. The recognizer observes its window but
-/// accepts only touches beginning in this page, leaving single-finger paging alone.
-struct PreviewPinchObserver: UIViewRepresentable {
+/// A window observer whose SwiftUI wrapper never participates in hit testing.
+struct PreviewPinchObserver: View {
     let enabled: Bool
-    // Single-photo effects have no paging gesture to yield to. Preserve the
-    // first contact when its zero-distance SwiftUI drag wins before finger 2.
-    var retainsTouchesForPinch = false
     let onActive: (Bool) -> Void
     let onChange: (CGFloat, CGPoint, CGSize) -> Void
 
-    func makeUIView(context: Context) -> Marker { Marker() }
-    func updateUIView(_ view: Marker, context: Context) {
-        view.onActive = onActive
-        view.onChange = onChange
-        view.recognizer.retainsTouchesForPinch = retainsTouchesForPinch
-        if !enabled { view.recognizer.clearTracking() }
-        view.recognizer.isEnabled = enabled
+    var body: some View {
+        Region(enabled: enabled, onActive: onActive, onChange: onChange)
+            .allowsHitTesting(false)
     }
-    static func dismantleUIView(_ view: Marker, coordinator: ()) { view.detach() }
+
+    private struct Region: UIViewRepresentable {
+        let enabled: Bool
+        let onActive: (Bool) -> Void
+        let onChange: (CGFloat, CGPoint, CGSize) -> Void
+
+        func makeUIView(context: Context) -> Marker { Marker() }
+        func updateUIView(_ view: Marker, context: Context) {
+            view.onActive = onActive
+            view.onChange = onChange
+            if !enabled { view.recognizer.clearTracking() }
+            view.recognizer.isEnabled = enabled
+        }
+        static func dismantleUIView(_ view: Marker, coordinator: ()) { view.detach() }
+    }
 
     final class Marker: UIView, UIGestureRecognizerDelegate {
         var onActive: ((Bool) -> Void)?
@@ -128,14 +134,11 @@ struct PreviewPinchObserver: UIViewRepresentable {
 
     final class TouchTransform: UIGestureRecognizer {
         weak var marker: Marker?
-        var retainsTouchesForPinch = false
 
         override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool {
-            // Android keeps observing the same pointer sequence when the
-            // second finger joins a drag. Do not let the competing SwiftUI
-            // drag/hold fail this recognizer before that finger arrives.
-            if retainsTouchesForPinch { return false }
-            return super.canBePrevented(by: preventingGestureRecognizer)
+            // Android keeps observing after a drag wins. The observer stays
+            // possible on one finger, then sees a second finger join that drag.
+            false
         }
         private var points: [UITouch: CGPoint] = [:]
         private var active = false

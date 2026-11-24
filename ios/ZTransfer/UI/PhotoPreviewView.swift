@@ -514,6 +514,7 @@ struct PhotoPreviewView: View {
         self.effectsStore = effectsStore; self.effectsDirectory = effectsDirectory
         self.review = review
         self.landscapeReview = landscapeReview
+        _appliedFollowRevision = State(initialValue: review?.followRevision ?? 0)
         self.isSessionConnected = isSessionConnected
         self.session = session; self.files = files; self.directory = directory
         self.burstIDByFile = burstIDByFile
@@ -609,7 +610,11 @@ struct PhotoPreviewView: View {
                                                      startClose()
                                                  }
                                              },
-                                             onZoomedChange: { zoomed in if index == itemIndex, currentZoomed != zoomed { currentZoomed = zoomed } },
+                                             onZoomedChange: { zoomed in
+                                                 guard index == itemIndex, currentZoomed != zoomed else { return }
+                                                 currentZoomed = zoomed
+                                                 updatePagerLock()
+                                             },
                                              onViewportChange: { viewport in
                                                  if index == itemIndex { currentCropViewport = viewport }
                                                  #if DEBUG
@@ -629,6 +634,7 @@ struct PhotoPreviewView: View {
                                                      queueDragDirection = .rejected
                                                      settleQueueDrag()
                                                  }
+                                                 updatePagerLock()
                                              },
                                              isCurrent: index == itemIndex, tapWhenZoomed: review != nil)
                                     .padding(.bottom, previewBottomPadding)
@@ -667,6 +673,7 @@ struct PhotoPreviewView: View {
                                 }
                                 #endif
                             }
+                            .allowsHitTesting(false)
                         }
                         .tag(itemIndex)
                     }
@@ -799,6 +806,7 @@ struct PhotoPreviewView: View {
                 .animation(.timingCurve(0.4, 0, 0.2, 1, duration: 0.18), value: cropPresented)
                 .padding(.top, 6).padding(.horizontal, 12)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .allowsHitTesting(false)
             }
             if let file = currentPhoto, highResolutionLoading.contains(file.id) {
                 RemoteReviewFHDLoading()
@@ -850,7 +858,7 @@ struct PhotoPreviewView: View {
         #if DEBUG
         .overlay(alignment: .bottomLeading) {
             if ProcessInfo.processInfo.arguments.contains("--photo-preview-ui-test") {
-                Text("page=\(index);zoom=\(currentZoomed ? 1 : 0);pinch=\(magnificationActive ? 1 : 0)")
+                Text("page=\(index);zoom=\(currentZoomed ? 1 : 0);pinch=\(magnificationActive ? 1 : 0);closing=\(closing ? 1 : 0)")
                     .font(.system(size: 8)).allowsHitTesting(false)
                     .accessibilityIdentifier("preview-state")
             }
@@ -899,7 +907,7 @@ struct PhotoPreviewView: View {
             if !active { finishQueueDrag() }
         }
         .background {
-            if review != nil { PreviewReviewTouchObserver(state: reviewTap) }
+            if review != nil { PreviewReviewTouchObserver(state: reviewTap).allowsHitTesting(false) }
         }
         .onAppear {
             #if DEBUG
@@ -952,6 +960,7 @@ struct PhotoPreviewView: View {
                 exifLoading = false
                 currentZoomed = false
                 magnificationActive = false
+                updatePagerLock()
                 refreshHistogramForCurrentPhoto()
             }
         }
@@ -990,9 +999,19 @@ struct PhotoPreviewView: View {
         }
     }
 
-    private var reviewFollowTaskID: String {
-        guard let review else { return "" }
-        return "\(review.followRevision)|\(review.followLatest)|\(files.map { String($0.id) }.joined(separator: ","))"
+    private struct ReviewFollowTaskID: Equatable {
+        let snapshot: UUID
+        let revision: Int
+        let followsLatest: Bool
+        let matchesOrientation: Bool
+        let connected: Bool
+    }
+
+    private var reviewFollowTaskID: ReviewFollowTaskID? {
+        guard let review else { return nil }
+        return ReviewFollowTaskID(snapshot: review.displaySnapshot.id,
+            revision: review.followRevision, followsLatest: review.followLatest,
+            matchesOrientation: review.followPhotoOrientation, connected: isSessionConnected)
     }
 
     private func applyReviewFiles(_ updated: [CameraFile], jumpToNewest: Bool) {
@@ -1000,8 +1019,11 @@ struct PhotoPreviewView: View {
         let nextIndex: Int
         if jumpToNewest {
             nextIndex = 0
-        } else if let currentID, let found = updated.firstIndex(where: { $0.id == currentID }) {
-            nextIndex = found
+        } else if let currentID {
+            let captureKeys = review?.displaySnapshot.captureByHandle ?? [:]
+            let currentKey = captureKeys[currentID] ?? currentID
+            nextIndex = updated.firstIndex { (captureKeys[$0.id] ?? $0.id) == currentKey }
+                ?? min(index, max(0, updated.count - 1))
         } else {
             nextIndex = min(index, max(0, updated.count - 1))
         }
@@ -1042,8 +1064,7 @@ struct PhotoPreviewView: View {
         guard !Task.isCancelled, !exifFinished.contains(file.id), exifByFile[file.id] == nil else { return }
         exifLoadingIDs.insert(file.id)
         defer { exifLoadingIDs.remove(file.id) }
-        let metadata: PhotoExif?
-        do { metadata = try await session.exif(file: file) } catch { return }
+        let metadata = try? await session.exif(file: file)
         guard !Task.isCancelled, previewKeepIDs().contains(file.id) else { return }
         finishRemoteExifLoad(file: file, metadata: metadata, loadedExif: true)
     }
@@ -1077,18 +1098,31 @@ struct PhotoPreviewView: View {
                 withTransaction(transaction) { followVisibility = 1 }
             }
         }
-        // Android reads the incoming preview and, when needed, its EXIF inside one
-        // interactive reservation, then reveals the photo only after that angle is final.
-        _ = try? await session.withInteractivePreviewPriority { @MainActor in
-            _ = await loadHighResolution(file: target, awaitExisting: true,
-                                         allowCameraRequest: isSessionConnected, interactivePriority: false)
-            if review.followPhotoOrientation && !isVideo(target) &&
-                !reviewOrientationSettled(embeddedOrientation: fhdOrientations[target.id], exifFinished: exifFinished.contains(target.id)) {
+        // Retain the current photo until the next capture has an FHD image
+        // or a usable thumbnail. Retry even when the catalog stays unchanged.
+        while highResolutionImages[target.id] == nil && session.memoryThumbnailImage(file: target) == nil {
+            _ = try? await session.withInteractivePreviewPriority { @MainActor in
+                _ = await loadHighResolution(file: target, awaitExisting: true,
+                    allowCameraRequest: isSessionConnected, interactivePriority: false)
+            }
+            guard followEpoch == epoch, !Task.isCancelled else { return }
+            // The shared thumbnail request runs in a lower-priority lane.
+            // Release the preview reservation before waiting on that lane.
+            if highResolutionImages[target.id] == nil {
+                _ = try? await session.thumbnailImage(file: target, allowRemote: isSessionConnected)
+            }
+            guard followEpoch == epoch, !Task.isCancelled else { return }
+            if highResolutionImages[target.id] == nil && session.memoryThumbnailImage(file: target) == nil {
+                do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
+            }
+        }
+        if review.followPhotoOrientation &&
+            !reviewOrientationSettled(embeddedOrientation: fhdOrientations[target.id], exifFinished: exifFinished.contains(target.id)) {
+            _ = try? await session.withInteractivePreviewPriority { @MainActor in
                 await loadReviewOrientation(target)
             }
         }
         guard followEpoch == epoch, !Task.isCancelled else { return }
-        guard highResolutionImages[target.id] != nil else { return }
         guard review.followRevision == revision else { return }
         followingLatest = true
         reviewTap.blocked = true
@@ -1098,9 +1132,8 @@ struct PhotoPreviewView: View {
         guard followEpoch == epoch, !Task.isCancelled else { return }
         followIncoming = true
         applyReviewFiles(updated, jumpToNewest: true)
-        await animateFollowVisibility(to: 1, milliseconds: 220)
-        guard followEpoch == epoch, !Task.isCancelled else { return }
         appliedFollowRevision = revision
+        await animateFollowVisibility(to: 1, milliseconds: 220)
     }
 
     private func animateFollowVisibility(to value: CGFloat, milliseconds: Int) async {
@@ -1265,9 +1298,17 @@ struct PhotoPreviewView: View {
     }
 
     private func finishQueueDrag() {
-        pagerObservation.unlockPaging()
         if queueDragDirection != .undecided { queueDragDirection = .undecided }
+        updatePagerLock()
         if !queueFlightActive { settleQueueDrag() }
+    }
+
+    private func updatePagerLock() {
+        if currentZoomed || magnificationActive || queueDragDirection == .upward {
+            pagerObservation.lockPaging(to: index)
+        } else {
+            pagerObservation.unlockPaging()
+        }
     }
 
     private func settleQueueDrag() {
@@ -2061,8 +2102,8 @@ struct PhotoPreviewToolSelection: Equatable {
 struct PhotoPreviewToolLayout {
     let size: CGFloat
     let gap: CGFloat
-    init(width: CGFloat, effects: Bool, collapse: Bool) {
-        let count = CGFloat(3 + (effects ? 1 : 0) + (collapse ? 1 : 0))
+    init(width: CGFloat, effects: Bool, collapse: Bool, isReview: Bool = false) {
+        let count = CGFloat(isReview ? 4 : 3 + (effects ? 1 : 0) + (collapse ? 1 : 0))
         gap = min(12, max(4, (width - 44 * count) / (count - 1)))
         size = min(44, max(0, (width - gap * (count - 1)) / count))
     }
@@ -2120,8 +2161,9 @@ struct PhotoPreviewTools: View {
             PreviewActionVisibility(visible: selection != nil, immediateExit: burstTransitionInProgress) {
                 if let item = selection ?? (burstTransitionInProgress ? nil : retained) {
                     let file = item.file
-                    let metrics = PhotoPreviewToolLayout(width: geometry.size.width,
-                        effects: effectsAvailable && effectsEnabled, collapse: item.canCollapse)
+                    let availableSpace = isReview && landscapeReview ? geometry.size.height : geometry.size.width
+                    let metrics = PhotoPreviewToolLayout(width: availableSpace,
+                        effects: effectsAvailable && effectsEnabled, collapse: item.canCollapse, isReview: isReview)
                     let effects = effectsAvailable && showPreviewPhotoEffects(enabled: effectsEnabled,
                                                                                isReview: isReview, file: file)
                     let crop = !isReview && [".jpg", ".jpeg"].contains(file.fileExtension.lowercased())
@@ -2398,9 +2440,12 @@ private struct BurstCollectionPreview: View {
         GeometryReader { proxy in
             let side = min(proxy.size.width * 0.72, proxy.size.height * 0.46)
             ZStack {
-                // The whole collection stage closes, while the controls above
-                // this background retain their own actions.
-                Color.clear.contentShape(Rectangle()).onTapGesture(perform: onTap)
+                // As on Android, one tap recognizer owns the artwork and its
+                // surrounding stage. The buttons above it own their own taps.
+                Color.clear.contentShape(Rectangle()).overlay {
+                    PhotoEffectsImageInput(comparing: .constant(false), comparisonEnabled: false,
+                        onTap: { _ in onTap() })
+                }
                 ZStack {
                     ForEach(Array(group.files.prefix(3).reversed().enumerated()), id: \.element.id) { index, file in
                         let last = min(2, group.files.count - 1)
@@ -2426,7 +2471,7 @@ private struct BurstCollectionPreview: View {
                         .padding(8)
                 }
                 .frame(width: side, height: side)
-                .onTapGesture(perform: onTap)
+                .allowsHitTesting(false)
 
                 HStack(spacing: 22) {
                     PreviewCircleButton(
@@ -2558,10 +2603,12 @@ private struct PreviewImage: View {
     var body: some View {
         let cachedThumbnail = thumbnail ?? initialThumbnail ?? session.memoryThumbnailImage(file: file)
         GeometryReader { proxy in
+            let imageSize = (highResolutionImage ?? cachedThumbnail)?.size
+            let interactiveImageSize = holdForOrientation ? nil : imageSize
             let cropViewport = PhotoPreviewCropViewport(size: proxy.size, scale: scale, offset: offset,
                 rotation: renderedRotation, infoBottom: infoBottom ?? 0)
             let placement = zoomEnabled ? photoPreviewImagePlacement(
-                imageSize: (highResolutionImage ?? cachedThumbnail)?.size, viewportSize: proxy.size,
+                imageSize: imageSize, viewportSize: proxy.size,
                 rotation: renderedRotation, infoBottom: infoBottom, scale: scale, offset: offset,
                 cropTop: cropTop, cropProgress: cropProgress) : nil
             ZStack {
@@ -2617,7 +2664,7 @@ private struct PreviewImage: View {
             .modifier(PreviewRotationTransform(
                 rotationDegrees: zoomEnabled ? renderedRotation : 0,
                 targetRotationDegrees: zoomEnabled ? renderedRotation : 0,
-                imageSize: zoomEnabled ? (highResolutionImage ?? cachedThumbnail)?.size : nil,
+                imageSize: zoomEnabled ? imageSize : nil,
                 viewportSize: proxy.size,
                 infoBottom: infoBottom,
                 zoomScale: scale, cropTop: cropTop, cropProgress: cropProgress
@@ -2625,17 +2672,25 @@ private struct PreviewImage: View {
             .opacity(holdForOrientation ? 0 : 1)
             .offset(offset)
             .modifier(PhotoCropImageTransform(editor: cropEditor, active: cropActive))
+            // Android attaches input to the full viewport. Fit, rotation, zoom,
+            // and hiding pixels while waiting for orientation affect only artwork.
+            .frame(width: proxy.size.width, height: proxy.size.height)
+            .contentShape(Rectangle())
+            .overlay {
+                PhotoEffectsImageInput(comparing: .constant(false), enabled: interactive && isCurrent,
+                    comparisonEnabled: false, onTap: { _ in
+                        if interactive, isCurrent, (tapWhenZoomed || scale <= 1.01), !magnifying, !zoomAnimationActive { onTap() }
+                    }, onDoubleTap: { location in
+                        guard isCurrent, !magnifying else { return }
+                        handleDoubleTap(at: location, viewportSize: proxy.size, imageSize: interactiveImageSize)
+                    })
+            }
             .simultaneousGesture(panGesture(
                 viewportSize: proxy.size,
-                imageSize: (highResolutionImage ?? cachedThumbnail)?.size
-            ), including: zoomEnabled && scale > 1.01 ? .all : .none)
-            .simultaneousGesture(tapGesture(
-                viewportSize: proxy.size,
-                imageSize: (highResolutionImage ?? cachedThumbnail)?.size
-            ))
-            .allowsHitTesting(!holdForOrientation)
+                imageSize: interactiveImageSize
+            ), including: zoomEnabled && interactiveImageSize != nil && scale > 1.01 ? .all : .subviews)
             .overlay {
-                PreviewPinchObserver(enabled: pinchEnabled && zoomEnabled && isCurrent && !holdForOrientation && (highResolutionImage ?? cachedThumbnail) != nil,
+                PreviewPinchObserver(enabled: pinchEnabled && zoomEnabled && isCurrent && interactiveImageSize != nil,
                     onActive: { active in
                         magnifying = active
                         if !active { gestureStartOffset = offset; gestureStartScale = scale }
@@ -2643,7 +2698,7 @@ private struct PreviewImage: View {
                     onChange: { factor, centroid, pan in
                         applyPinch(factor: factor, centroid: centroid, pan: pan,
                                    viewportSize: proxy.size,
-                                   imageSize: (highResolutionImage ?? cachedThumbnail)?.size)
+                                   imageSize: interactiveImageSize)
                     })
             }
             .onAppear { if isCurrent { onViewportChange(cropViewport); onPlacementChange(placement) } }
@@ -2651,10 +2706,6 @@ private struct PreviewImage: View {
             .onChange(of: cropViewport) { if isCurrent { onViewportChange($0) } }
             .onChange(of: isCurrent) { if $0 { onViewportChange(cropViewport); onPlacementChange(placement) } }
         }
-        // Tap positions belong to the untransformed viewport, just like
-        // Android detectTapGestures. Subtracting a global bounding-box origin
-        // fails when RemoteReviewSurface rotates the whole canvas by 90/270°.
-        .coordinateSpace(name: "photo-preview-viewport-\(file.id)")
         .onChange(of: panActive) { active in
             if !active { gestureStartOffset = scale > 1.01 ? offset : .zero }
         }
@@ -2811,29 +2862,8 @@ private struct PreviewImage: View {
             }
     }
 
-    private func tapGesture(
-        viewportSize: CGSize,
-        imageSize: CGSize?
-    ) -> some Gesture {
-        SpatialTapGesture(count: 2, coordinateSpace: .named("photo-preview-viewport-\(file.id)"))
-            .exclusively(before: SpatialTapGesture(count: 1, coordinateSpace: .named("photo-preview-viewport-\(file.id)")))
-            .onEnded { value in
-                guard isCurrent else { return }
-                switch value {
-                case .first(let doubleTap):
-                    handleDoubleTap(
-                        at: doubleTap.location,
-                        viewportSize: viewportSize,
-                        imageSize: imageSize
-                    )
-                case .second:
-                    if interactive, (tapWhenZoomed || scale <= 1.01), !magnifying, !zoomAnimationActive { onTap() }
-                }
-            }
-    }
-
     private func handleDoubleTap(at location: CGPoint, viewportSize: CGSize, imageSize: CGSize?) {
-        guard interactive, zoomEnabled else { return }
+        guard interactive, zoomEnabled, let imageSize else { return }
         zoomAnimationTask?.cancel()
         let restoring = scale > 1.01
         let targetScale: CGFloat = restoring ? 1 : photoPreviewDoubleTapZoom

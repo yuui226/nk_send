@@ -71,7 +71,7 @@ enum LosslessCropProcessor {
     typealias Transform = @Sendable (URL, URL, JpegCropSource, CropRect) -> Bool
 
     static func outputURL(for source: URL, in directory: URL) -> URL {
-        directory.appendingPathComponent(source.deletingPathExtension().lastPathComponent + "_crop.jpg")
+        directory.appendingPathComponent(photoEffectSourceStem(source.lastPathComponent) + "_c.jpg")
     }
 
     static func processAsync(task: LosslessCropTask, sourceURL: URL, directory: URL,
@@ -133,11 +133,12 @@ enum LosslessCropProcessor {
         if locationFallback != nil || PhotoCaptureLocation.read(header: sourceHeader) != nil {
             guard PhotoCaptureLocation.read(header: header) != nil else { throw LosslessCropProcessorError.cropFailed }
         }
-        return try OutputFileNameReservations.shared.withReservedName(outputURL(for: sourceURL, in: directory)) { output in
+        return try OutputFileNameReservations.shared.withReservedName(outputURL(for: sourceURL, in: directory),
+                                                                      policy: .original) { output in
             try Task.checkCancellation()
-            // No cancellation check after this move: the owner must first
+            // No cancellation check after publication: the owner must first
             // retain a successful publication for retry, as Android does.
-            try FileManager.default.moveItem(at: staging, to: output)
+            try publishCompletedTransferFile(staging, to: output)
             return output
         }
     }

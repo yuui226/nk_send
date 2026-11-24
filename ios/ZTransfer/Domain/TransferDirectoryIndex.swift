@@ -14,20 +14,35 @@ func transferDirectoryLookupKey(_ name: String) -> String {
 /// Like Android photoFrameSessionName, identify this process's in-flight
 /// derivatives while preserving cleanup of older .nkframe_ names.
 enum PhotoFrameTemporaryFiles {
+    static let prefix = ".nkframe_"
     private static let sessionID = UUID()
-    static var currentPrefix: String { ".nkframe_frame-\(sessionID.uuidString)_" }
+    static var currentPrefix: String { "\(prefix)frame-\(sessionID.uuidString)_" }
     static func makeName() -> String { currentPrefix + UUID().uuidString + ".jpg" }
     static func isCurrent(_ name: String) -> Bool { name.hasPrefix(currentPrefix) }
+
+    static func removeStaleFile(_ url: URL) -> Bool {
+        guard url.lastPathComponent.hasPrefix(prefix), !isCurrent(url.lastPathComponent),
+              (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return false }
+        return (try? FileManager.default.removeItem(at: url)) != nil
+    }
 }
 
 struct IndexedTransferOriginal: Equatable, Sendable {
     var name: String
-    var size: UInt64
+    /// SAF reports unknown local length as -1. Keep it distinct from zero bytes.
+    var size: UInt64?
     var url: URL
     fileprivate var revision: UInt64 = 0
 
-    init(url: URL, size: UInt64, name: String? = nil) {
+    init(url: URL, size: UInt64?, name: String? = nil) {
         self.url = url; self.size = size; self.name = name ?? url.lastPathComponent
+    }
+
+    var isExportedOriginal: Bool {
+        get throws {
+            guard name.caseInsensitiveCompare(transferFrameOutputDirectoryName) != .orderedSame else { return false }
+            return try !PhotoEffectOutputMatch.isEffectOutput(name: name) { try PhotoEffectIdentityJPEG.read(from: url) }
+        }
     }
 }
 
@@ -42,7 +57,7 @@ func readExistingTransferOriginal(_ cached: IndexedTransferOriginal) throws -> I
         let handle = try FileHandle(forReadingFrom: url)
         try handle.close()
         var actual = cached
-        if let name = values.name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { actual.name = name }
+        if let name = values.name, !trimmedAndroidPhotoEffectText(name).isEmpty { actual.name = name }
         if let size = values.fileSize, size >= 0 { actual.size = UInt64(size) }
         return actual
     } catch {
@@ -59,6 +74,7 @@ private enum TransferOriginalReadError: LocalizedError {
 }
 
 struct TransferDirectoryIndex: Sendable {
+    enum Verification { case matched, invalidated, superseded }
     let directory: URL
     private(set) var files: [String: [IndexedTransferOriginal]] = [:]
     private var exactNames: [String: IndexedTransferOriginal] = [:]
@@ -86,21 +102,21 @@ struct TransferDirectoryIndex: Sendable {
                 throw error
             }
             guard values.isDirectory != true,
-                  values.isRegularFile == true else { continue }
+                  values.isRegularFile != false else { continue }
             let name = url.lastPathComponent
-            if LosslessCropTemporaryFiles.recognizes(name) { continue }
+            if name.hasPrefix(".nkcrop_") || name.hasPrefix(PhotoFrameTemporaryFiles.prefix) { continue }
             if name.hasPrefix(".nkpart_") {
                 index.partials[name] = url
                 continue
             }
-            let size = UInt64(max(0, values.fileSize ?? 0))
+            let size = values.fileSize.flatMap { UInt64(exactly: $0) }
             index.addOriginal(url, size: size)
         }
         return index
     }
 
     /// Mirrors Android's `sweepAndIndexExisting(deleteParts = true)` at app
-    /// startup. Current-process retries use `scan` directly and keep their
+    /// startup. Current-process retries keep their
     /// partials; only stale transfer/frame files are removed here.
     @discardableResult
     static func removeStaleTemporaryFiles(in directory: URL) -> Int {
@@ -115,7 +131,9 @@ struct TransferDirectoryIndex: Sendable {
             (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
         }
         let originals = [directory] + storageDirectories
-        let targets = originals + originals.map { $0.appendingPathComponent(transferFrameOutputDirectoryName, isDirectory: true) }
+        let targets = originals + originals.compactMap {
+            try? transferDestinationDirectory(root: $0, folderName: transferFrameOutputDirectoryName)
+        }
         var removed = 0
         for target in targets {
             guard let entries = try? fileManager.contentsOfDirectory(
@@ -130,8 +148,11 @@ struct TransferDirectoryIndex: Sendable {
                     if (try? fileManager.removeItem(at: url)) != nil { removed += 1 }
                     continue
                 }
-                guard name.hasPrefix(".nkpart_") || name.hasPrefix(".nkframe_") else { continue }
-                guard !PhotoFrameTemporaryFiles.isCurrent(name) else { continue }
+                if name.hasPrefix(PhotoFrameTemporaryFiles.prefix) {
+                    if PhotoFrameTemporaryFiles.removeStaleFile(url) { removed += 1 }
+                    continue
+                }
+                guard name.hasPrefix(".nkpart_") else { continue }
                 guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey]),
                       values.isDirectory != true, values.isRegularFile == true else { continue }
                 if (try? fileManager.removeItem(at: url)) != nil { removed += 1 }
@@ -145,11 +166,13 @@ struct TransferDirectoryIndex: Sendable {
     }
 
     func candidate(for file: CameraFile) -> IndexedTransferOriginal? {
-        if let exact = exactNames[file.fileName], file.size == UInt64(UInt32.max) || exact.size == file.size {
+        func sizeMatches(_ entry: IndexedTransferOriginal) -> Bool {
+            entry.size == nil || file.size == UInt64(UInt32.max) || entry.size == file.size
+        }
+        if let exact = exactNames[file.fileName], sizeMatches(exact) {
             return exact
         }
-        return files[transferDirectoryLookupKey(file.fileName)]?
-            .first(where: { file.size == UInt64(UInt32.max) || $0.size == file.size })
+        return files[transferDirectoryLookupKey(file.fileName)]?.first(where: sizeMatches)
     }
 
     /// Recheck only candidates. Invalid originals fall through to surviving
@@ -161,16 +184,24 @@ struct TransferDirectoryIndex: Sendable {
             try Task.checkCancellation()
             let actual = try verify(cached)
             try Task.checkCancellation()
-            // A reader may construct a fresh value. The index's replacement
-            // revision is not filesystem metadata and must not cause a loop.
-            if let actual, actual.name == cached.name, actual.size == cached.size,
-               actual.url == cached.url { return cached }
-            if remove(cached) {
-                if let actual { addOriginal(actual) }
-                onInvalidated(cached)
+            switch applyVerification(of: cached, actual: actual) {
+            case .matched: return cached
+            case .invalidated: onInvalidated(cached)
+            case .superseded: break
             }
         }
         return nil
+    }
+
+    /// Apply the provider result only to the version that was opened.
+    mutating func applyVerification(of cached: IndexedTransferOriginal, actual: IndexedTransferOriginal?) -> Verification {
+        guard exactNames[cached.name] == cached else { return .superseded }
+        // A fresh reader value does not carry the index's revision.
+        if let actual, actual.name == cached.name, actual.size == cached.size,
+           actual.url == cached.url { return .matched }
+        remove(cached)
+        if let actual { addOriginal(actual) }
+        return .invalidated
     }
 
     @discardableResult mutating func remove(_ entry: IndexedTransferOriginal) -> Bool {
@@ -188,21 +219,27 @@ struct TransferDirectoryIndex: Sendable {
         // successfully, including parts left by an earlier app version.
         guard supportsVideoResume(fileName: file.fileName),
               file.size > 0, file.size != UInt64(UInt32.max) else { return nil }
-        let name = transferPartialFileName(size: file.size, captureDate: file.captureDate, fileName: file.fileName)
-        guard let url = partials[name],
-              let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
-              let size = values.fileSize,
-              UInt64(max(0, size)) == file.size else { return nil }
+        let name = partialURL(for: file).lastPathComponent
+        guard let url = partials[name], (try? readTransferPartialSize(url)) == file.size else { return nil }
         return url
     }
 
     mutating func removePartial(_ url: URL) {
-        if let key = partials.first(where: { $0.value == url })?.key {
-            partials.removeValue(forKey: key)
-        }
+        partials[url.lastPathComponent] = nil
     }
 
-    mutating func addOriginal(_ url: URL, size: UInt64) {
+    func partialURL(for file: CameraFile) -> URL {
+        directory.appendingPathComponent(
+            transferPartialFileName(size: file.size, captureDate: file.captureDate, fileName: file.fileName),
+            isDirectory: false
+        )
+    }
+
+    mutating func recordPartial(_ url: URL) {
+        partials[url.lastPathComponent] = url
+    }
+
+    mutating func addOriginal(_ url: URL, size: UInt64?) {
         addOriginal(IndexedTransferOriginal(url: url, size: size))
     }
 
@@ -224,10 +261,10 @@ struct TransferDirectoryIndex: Sendable {
 /// Android ExportedOriginalIndex: local-file identity is independent of queue
 /// cards and camera handles. Removing a card must not make its original "new".
 struct ExportedOriginalIndex: Sendable {
-    private var destinations: [String: [String: [UInt64: URL]]] = [:]
+    private var destinations: [String: [String: [UInt64?: URL]]] = [:]
 
     @discardableResult
-    mutating func add(_ url: URL, size: UInt64, folderName: String?, name: String? = nil) -> Bool {
+    mutating func add(_ url: URL, size: UInt64?, folderName: String?, name: String? = nil) -> Bool {
         let folder = folderName?.lowercased() ?? ""
         let name = transferDirectoryLookupKey(name ?? url.lastPathComponent)
         return add(url, size: size, folderKey: folder, lookupKey: name)
@@ -236,7 +273,7 @@ struct ExportedOriginalIndex: Sendable {
     /// Directory scans already normalized their keys. Do not run a regular
     /// expression for every entry while holding the shared-store lock.
     @discardableResult
-    mutating func add(_ url: URL, size: UInt64, folderKey: String, lookupKey: String) -> Bool {
+    mutating func add(_ url: URL, size: UInt64?, folderKey: String, lookupKey: String) -> Bool {
         guard destinations[folderKey]?[lookupKey]?[size] != url else { return false }
         destinations[folderKey, default: [:]][lookupKey, default: [:]][size] = url
         return true
@@ -254,21 +291,25 @@ struct ExportedOriginalIndex: Sendable {
         return true
     }
 
-    mutating func merge(_ index: TransferDirectoryIndex, folderName: String?) {
+    mutating func merge(_ index: TransferDirectoryIndex, folderName: String?) throws {
         for entries in index.files.values {
-            for entry in entries { add(entry.url, size: entry.size, folderName: folderName, name: entry.name) }
+            for entry in entries {
+                if try entry.isExportedOriginal {
+                    add(entry.url, size: entry.size, folderName: folderName, name: entry.name)
+                }
+            }
         }
     }
 
     func original(for file: CameraFile, folderName: String?) -> URL? {
         let name = transferDirectoryLookupKey(file.fileName)
         guard let sizes = destinations[folderName?.lowercased() ?? ""]?[name] else { return nil }
-        return file.size == UInt64(UInt32.max) ? sizes.values.first : sizes[file.size]
+        return file.size == UInt64(UInt32.max) ? sizes.values.first : (sizes[file.size] ?? sizes[nil])
     }
 }
 
 func transferDatedFolderName(_ name: String) -> Bool {
-    name.range(of: #"^ZT\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil
+    name.range(of: #"\AZT[0-9]{4}-[0-9]{2}-[0-9]{2}\z"#, options: .regularExpression) != nil
 }
 
 /// Android scans only the destination buckets selected by the current mode;

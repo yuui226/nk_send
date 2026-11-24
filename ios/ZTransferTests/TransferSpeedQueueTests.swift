@@ -16,6 +16,13 @@ final class TransferSpeedQueueTests: XCTestCase {
         func download(file: CameraFile, to directory: URL, progress: (@Sendable (Double) -> Void)?) async throws -> URL {
             throw CameraTransportError.unavailable
         }
+        func downloadResult(file: CameraFile, to directory: URL, captureHeader: Bool,
+                            progress: (@Sendable (TransferDownloadProgress) -> Void)?) async throws -> CameraDownloadResult {
+            let startedAt = ContinuousClock.now.advanced(by: .milliseconds(-100))
+            let url = try await downloadWithMetrics(file: file, to: directory, progress: progress)
+            return CameraDownloadResult(url: url, bytes: file.size, transferredBytes: file.size,
+                                        startedAt: startedAt, headerPrefix: nil)
+        }
         func downloadWithMetrics(file: CameraFile, to directory: URL,
                                  progress: (@Sendable (TransferDownloadProgress) -> Void)?) async throws -> URL {
             samples[file.id] = progress
@@ -66,11 +73,17 @@ final class TransferSpeedQueueTests: XCTestCase {
         XCTAssertEqual(structuralPublications, before, "Raw progress cannot invalidate list snapshots")
         await camera.finish(1)
         try await wait { await camera.ready(2) && model.activeProgress?.taskID == ids[1] }
+        let completed = await queue.snapshot().items.first { $0.id == ids[0] }
+        let elapsed = try XCTUnwrap(completed?.elapsedMs)
+        let completedSpeed = endToEndBytesPerSecond(transferredBytes: files[0].size, elapsedMs: elapsed)
+        XCTAssertGreaterThan(completedSpeed, 0)
+        XCTAssertEqual(completed?.downloadMBps, Double(Float(completedSpeed) / (1024 * 1024)))
         XCTAssertEqual(model.activeProgress?.bytesPerSecond, 0)
-        XCTAssertEqual(model.activeProgress?.retainedBytesPerSecond, 12000, "Next preparation uses latest raw positive speed")
+        XCTAssertEqual(model.activeProgress?.retainedBytesPerSecond, completedSpeed,
+                       "Next preparation uses the completed download's measured speed")
         clock.set(1360); await camera.emit(2, bytes: 1, speed: 0)
         try await wait { model.activeProgress?.downloadedBytes == 1 }
-        XCTAssertEqual(model.activeProgress?.retainedBytesPerSecond, 12000)
+        XCTAssertEqual(model.activeProgress?.retainedBytesPerSecond, completedSpeed)
         clock.set(1370); await camera.emit(2, bytes: 2, speed: 15000)
         try await wait { model.activeProgress?.downloadedBytes == 2 }
         XCTAssertEqual(model.activeProgress?.bytesPerSecond, 15000, "Next file has no 600ms delay on its first real sample")
