@@ -1541,6 +1541,12 @@ actor CameraRepository {
 
     /// Android openRemoteReviewCatalog: fresh frozen handles, independent of list filters.
     func openRemoteReviewCatalog() async throws -> RemoteReviewCatalog {
+        #if DEBUG
+        if let debugData {
+            let filesByHandle = Dictionary(uniqueKeysWithValues: debugData.files.map { ($0.id, $0) })
+            return RemoteReviewCatalog(handlesByStorage: [debugData.files.map(\.id)]) { filesByHandle[$0] }
+        }
+        #endif
         let response = try await reviewCommand(PTPConstants.getStorageIDs)
         guard let raw = PTPDatasetParser.readStorageIDs(response.data) else {
             throw CameraRepositoryError.invalidDataset

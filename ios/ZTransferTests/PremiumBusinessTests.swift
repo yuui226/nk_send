@@ -1052,17 +1052,17 @@ final class PremiumBusinessTests: XCTestCase {
 
     func testMonitoringWaitsForReadyAndExhaustsExactlyOnce() throws {
         let (_, usage, _) = try fixture()
-        usage.consumeMonitoring(179, isPro: false)
+        usage.consumeMonitoring(299, isPro: false)
         let entitlements = PremiumEntitlementStore(access: PremiumAccess(.free))
         let meter = RemoteUsageMeter(entitlements: entitlements, usage: usage)
         var ended = 0
         meter.onExhausted = { ended += 1 }
         meter.tick(uptime: 1_000)
-        XCTAssertEqual(usage.snapshot().monitoringSeconds, 179)
+        XCTAssertEqual(usage.snapshot().monitoringSeconds, 299)
         meter.markReady()
         let base = ProcessInfo.processInfo.systemUptime
         meter.tick(uptime: base + 1.1)
-        XCTAssertEqual(usage.snapshot().monitoringSeconds, 180)
+        XCTAssertEqual(usage.snapshot().monitoringSeconds, 300)
         XCTAssertEqual(ended, 1)
         meter.tick(uptime: base + 10)
         meter.stop()
@@ -1071,7 +1071,7 @@ final class PremiumBusinessTests: XCTestCase {
 
     func testMonitoringExpiresAtVerifiedDeadlineWithoutAnotherStoreKitPublication() async throws {
         let (_, usage, _) = try fixture()
-        usage.consumeMonitoring(179, isPro: false)
+        usage.consumeMonitoring(299, isPro: false)
         let until = Date().addingTimeInterval(0.25)
         let entitlements = PremiumEntitlementStore(access: PremiumAccess(.annual(until: until, gracePeriod: false)))
         let meter = RemoteUsageMeter(entitlements: entitlements, usage: usage)
@@ -1091,7 +1091,7 @@ final class PremiumBusinessTests: XCTestCase {
         XCTAssertEqual(losses, 1, "Expiry must notify the recording safety callback")
         XCTAssertFalse(meter.isPro)
         XCTAssertEqual(exhausted, 1, "The remaining free second must start counting after expiry")
-        XCTAssertEqual(usage.snapshot().monitoringSeconds, 180)
+        XCTAssertEqual(usage.snapshot().monitoringSeconds, 300)
         XCTAssertEqual(entitlements.entitlement, .annual(until: until, gracePeriod: false),
                        "This scenario intentionally receives no new StoreKit publication")
     }

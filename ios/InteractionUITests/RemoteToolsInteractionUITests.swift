@@ -401,10 +401,9 @@ final class RemoteToolsInteractionUITests: XCTestCase {
         XCTAssertTrue(disp.waitForExistence(timeout: 8))
         XCTAssertFalse(app.buttons["remote-tools-manage"].exists)
         let trial = app.staticTexts["remote-trial-countdown"]
-        if trial.exists {
-            XCTAssertFalse(trial.frame.intersects(app.buttons["remote-monitor-back"].frame))
-            XCTAssertNotNil(trial.label.range(of: "^[0-9]+:[0-9]{2}$", options: .regularExpression))
-        }
+        XCTAssertTrue(trial.waitForExistence(timeout: 5))
+        XCTAssertFalse(trial.frame.intersects(app.buttons["remote-monitor-back"].frame))
+        XCTAssertEqual(trial.label, "5:00")
         let shell = XCTAttachment(screenshot: app.screenshot())
         shell.name = "Landscape shell before first frame"
         shell.lifetime = .keepAlways
@@ -461,6 +460,42 @@ final class RemoteToolsInteractionUITests: XCTestCase {
         level.tap()
         let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: state)
         XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 8), .completed)
+    }
+
+    func testTrialCountdownStaysClearOfReviewControls() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--remote-tools-ui-test", "--remote-camera-tools-ui-test", "--remote-review-trial-ui-test",
+                               "-AppleLanguages", "(en)", "-AppleLocale", "en_US", "-app_language", "en"]
+        app.launch()
+        defer { app.terminate() }
+        app.buttons["open-monitor"].tap()
+        let entry = app.buttons["Review"]
+        let close = app.buttons["remote-review-close"]
+        let rotateMonitor = app.buttons["remote-tool-rotate"]
+        let rotatePhoto = app.buttons["Rotate photo"]
+        let badges = app.staticTexts.matching(identifier: "remote-trial-countdown")
+        let badge = badges.firstMatch
+
+        for orientation in 0..<3 {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"), object: entry)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
+            entry.tap()
+            XCTAssertTrue(rotatePhoto.waitForExistence(timeout: 10))
+            XCTAssertTrue(badge.waitForExistence(timeout: 5))
+            XCTAssertEqual(badges.count, 1)
+            let controls = [close, rotatePhoto, app.buttons["Photo histogram"],
+                            app.buttons["Follow latest"], app.buttons["Match photo orientation"]]
+            for control in controls {
+                XCTAssertTrue(control.exists, control.debugDescription)
+                XCTAssertFalse(badge.frame.intersects(control.frame), "Countdown overlaps \(control.label)")
+            }
+            XCTAssertTrue(close.isHittable)
+            close.tap()
+            XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(badge.waitForExistence(timeout: 5))
+            if orientation < 2 { rotateMonitor.tap() }
+        }
     }
 
     func testViewfinderPinchPanDoubleTapAndDesqueezeReset() {

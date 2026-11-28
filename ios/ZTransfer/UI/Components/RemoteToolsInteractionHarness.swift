@@ -16,7 +16,7 @@ struct RemoteToolsInteractionHarness: View {
         Button("Open monitor") { open = true }
             .accessibilityIdentifier("open-monitor")
             .fullScreenCover(isPresented: $open) {
-                RemoteView(session: nil,
+                RemoteView(session: store.reviewSession, queueModel: store.reviewQueue,
                     toolDefaults: store.defaults, remoteCamera: store.camera,
                     freeUsage: store.freeUsage, entitlements: store.entitlements)
                     .overlay(alignment: .bottomTrailing) {
@@ -43,6 +43,8 @@ struct RemoteToolsInteractionHarness: View {
         let freeUsage: FreeUsageStore
         let entitlements: PremiumEntitlementStore
         let camera: (any RemoteCameraControlling)?
+        let reviewSession: CameraSession?
+        let reviewQueue: TransferQueueViewModel?
         @Published var shutterEvents = "focus=0 finished=0 capture=0"
         func observeShutterEvents() async {
             while !Task.isCancelled {
@@ -59,6 +61,13 @@ struct RemoteToolsInteractionHarness: View {
             defaults.removePersistentDomain(forName: name)
             freeUsage = FreeUsageStore(defaults: defaults)
             entitlements = PremiumEntitlementStore(access: PremiumAccess(.free))
+            if ProcessInfo.processInfo.arguments.contains("--remote-review-trial-ui-test") {
+                reviewSession = CameraSession(repository: CameraRepository(debugData: .shared))
+                reviewQueue = TransferQueueViewModel(queue: TransferQueue())
+            } else {
+                reviewSession = nil
+                reviewQueue = nil
+            }
             if ProcessInfo.processInfo.arguments.contains("--remote-camera-tools-ui-test") {
                 let format = UIGraphicsImageRendererFormat()
                 format.scale = 1

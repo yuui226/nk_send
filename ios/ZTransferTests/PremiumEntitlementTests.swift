@@ -206,10 +206,10 @@ final class PremiumEntitlementTests: XCTestCase {
             ledger.consumeMonitoring(40, isPro: true, at: now)
             let restored = FreeUsageStore(defaults: defaults, calendar: calendar)
             XCTAssertEqual(restored.snapshot(at: now).transfersLeft, 24)
-            XCTAssertEqual(restored.snapshot(at: now).monitoringLeft, 167.5)
+            XCTAssertEqual(restored.snapshot(at: now).monitoringLeft, 287.5)
             let nextDay = now.addingTimeInterval(86_400)
             XCTAssertEqual(restored.snapshot(at: nextDay).transfersLeft, 25)
-            XCTAssertEqual(restored.snapshot(at: nextDay).monitoringLeft, 180)
+            XCTAssertEqual(restored.snapshot(at: nextDay).monitoringLeft, 300)
         }
     }
 
@@ -218,9 +218,12 @@ final class PremiumEntitlementTests: XCTestCase {
             for value in [Double.nan, Double.infinity, -4, 0] {
                 ledger.consumeMonitoring(value, isPro: false, at: now)
             }
-            XCTAssertEqual(ledger.snapshot(at: now).monitoringLeft, 180)
-            ledger.consumeMonitoring(200, isPro: false, at: now)
+            XCTAssertEqual(ledger.snapshot(at: now).monitoringLeft, 300)
+            ledger.consumeMonitoring(180, isPro: false, at: now)
+            XCTAssertEqual(ledger.snapshot(at: now).monitoringLeft, 120)
+            ledger.consumeMonitoring(121, isPro: false, at: now)
             XCTAssertEqual(ledger.snapshot(at: now).monitoringLeft, 0)
+            XCTAssertEqual(ledger.snapshot(at: now).monitoringSeconds, 300)
         }
     }
 

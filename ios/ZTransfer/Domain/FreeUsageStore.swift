@@ -1,12 +1,12 @@
 import Foundation
 
 /// Android LicenseManager: separate natural-day ledgers, success-only original
-/// transfers, 400 MiB, and 180 seconds of ready live view. No StoreKit calls.
+/// transfers, 400 MiB, and five minutes of ready live view. No StoreKit calls.
 final class FreeUsageStore: @unchecked Sendable {
     static let shared = FreeUsageStore()
     static let transferLimit = 25
     static let maximumFileBytes: UInt64 = 400 * 1024 * 1024
-    static let monitoringLimit: TimeInterval = 180
+    static let monitoringLimit: TimeInterval = 5 * 60
     static let changed = Notification.Name("ZTransfer.freeUsageChanged")
 
     struct Snapshot: Equatable, Sendable {

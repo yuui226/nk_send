@@ -257,7 +257,7 @@ struct RemoteView: View {
                 RemoteReviewSurface(rotation: layoutOrientation.rawValue) { landscape, insets in
                     RemotePhotoReviewView(model: review, session: reviewSession, queue: reviewQueue,
                                           connected: isSessionConnected, landscape: landscape,
-                                          contentInsets: insets)
+                                          contentInsets: insets, usageMeter: model.usageMeter)
                 }
             }
         }
@@ -280,11 +280,10 @@ struct RemoteView: View {
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            if !layoutOrientation.isLandscape {
+            if !layoutOrientation.isLandscape && !reviewLifetime.active {
                 RemoteTrialBadge(meter: model.usageMeter)
                     .padding(.trailing, 16)
                     .padding(.bottom, 12)
-                    .allowsHitTesting(false)
             }
         }
         .onChange(of: model.trialEnded) { ended in
@@ -574,9 +573,10 @@ struct RemoteView: View {
             }
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
             .overlay(alignment: .bottomTrailing) {
-                RemoteTrialBadge(meter: model.usageMeter, compact: true)
-                    .padding(.trailing, 6).padding(.bottom, 4)
-                    .allowsHitTesting(false)
+                if !reviewLifetime.active {
+                    RemoteTrialBadge(meter: model.usageMeter, compact: true)
+                        .padding(.trailing, 6).padding(.bottom, 4)
+                }
             }
         }
     }
@@ -2231,7 +2231,7 @@ private extension RemoteExposureField {
 }
 
 /// The one-second countdown only invalidates this badge, not the video layout.
-private struct RemoteTrialBadge: View {
+struct RemoteTrialBadge: View {
     @ObservedObject var meter: RemoteUsageMeter
     var compact = false
     var body: some View {
@@ -2247,6 +2247,7 @@ private struct RemoteTrialBadge: View {
                 if !compact { ZTransferGlassSurface(cornerRadius: 9, kind: .panel) }
             }
             .accessibilityIdentifier("remote-trial-countdown")
+            .allowsHitTesting(false)
         }
     }
 }

@@ -108,6 +108,7 @@ struct RemotePhotoReviewView: View {
     let connected: Bool
     var landscape = false
     var contentInsets = EdgeInsets()
+    let usageMeter: RemoteUsageMeter?
     @State private var selected: CameraFile?
     @State private var previewProjection = PhotoPreviewProjectionCache()
     @State private var hintVisible = false
@@ -124,9 +125,11 @@ struct RemotePhotoReviewView: View {
 
     init(model: RemotePhotoReviewModel, session: CameraSession, queue: TransferQueueViewModel,
          connected: Bool, landscape: Bool = false, contentInsets: EdgeInsets = EdgeInsets(),
+         usageMeter: RemoteUsageMeter? = nil,
          dismissal: RemoteReviewDismissal? = nil) {
         self.model = model; self.session = session; self.queue = queue; self.connected = connected
         self.landscape = landscape; self.contentInsets = contentInsets
+        self.usageMeter = usageMeter
         _dismissal = StateObject(wrappedValue: dismissal ?? RemoteReviewDismissal { await model.close() })
     }
 
@@ -174,6 +177,15 @@ struct RemotePhotoReviewView: View {
                     .transition(.opacity)
                     .allowsHitTesting(false)
             }
+            }
+            .overlay(alignment: landscape ? .bottom : .bottomLeading) {
+                if let usageMeter {
+                    // Portrait tools occupy the right edge; landscape also
+                    // puts the histogram in the bottom-left corner.
+                    RemoteTrialBadge(meter: usageMeter, compact: landscape)
+                        .padding(.leading, landscape ? 0 : 16)
+                        .padding(.bottom, landscape ? 4 : 12)
+                }
             }
             .padding(contentInsets)
             .allowsHitTesting(!dismissal.closing)

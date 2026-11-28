@@ -263,7 +263,7 @@ final class RemoteLifecycleTests: XCTestCase {
     }
 
     /// Each test owns its natural-day ledger. Sharing .standard makes unrelated
-    /// camera tests exhaust the 180s trial and fail later in the same simulator.
+    /// camera tests exhaust the daily trial and fail later in the same simulator.
     private func makeModel(camera: any RemoteCameraControlling,
                            onTransportLost: (() -> Void)? = nil,
                            haptics: ZTransferHaptics = .shared,
