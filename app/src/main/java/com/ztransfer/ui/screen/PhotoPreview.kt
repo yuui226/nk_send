@@ -141,6 +141,7 @@ import com.ztransfer.viewmodel.ActiveTransferProgress
 import com.ztransfer.viewmodel.TransferTask
 import com.ztransfer.viewmodel.TransferViewModel
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -414,7 +415,6 @@ internal fun PhotoPreviewOverlay(
         initialValue = cameraViewModel.state.value.toPreviewCameraUiState(),
     )
     val currentTransfersBusy by rememberUpdatedState(transfersBusy)
-    var previousTransfersBusy by remember { mutableStateOf(transfersBusy) }
     var overlayBounds by remember { mutableStateOf<Rect?>(null) }
     // Opening owns a fixed source rectangle. Background catalog/filter updates may invalidate
     // the caller's live anchor, but must not switch an in-flight image to full size mid-animation.
@@ -540,7 +540,8 @@ internal fun PhotoPreviewOverlay(
 
     fun photoRotationDegrees(file: NikonCamera.FileInfo): Float {
         if (!followsPhotoOrientation(file)) return rotationDegrees
-        return resolvedPhotoRotation(file) ?: rotationDegrees
+        // Until the photo's orientation is resolved, show the bitmap in its decoded direction.
+        return resolvedPhotoRotation(file) ?: 0f
     }
 
     /** Photo angle is final, or both EXIF and preview loads have finished without one. */
@@ -1079,7 +1080,7 @@ internal fun PhotoPreviewOverlay(
         }
     }
 
-    // 加载单页 EXIF（仅当前页，不预加载邻居——EXIF 只在当前页底栏显示，预加载纯浪费通道）。
+    // 当前页和自动方向的邻页共用 EXIF 缓存与进行中的读取。
     suspend fun loadExifFile(file: NikonCamera.FileInfo) {
         val h = file.handle
         if (exifFinished[h] == true || h in exifData) return
@@ -1197,43 +1198,33 @@ internal fun PhotoPreviewOverlay(
             }
         }
         if (review != null && cp >= previewItems.size - 3) latestReview?.loadMore?.invoke()
-        val allowNeighborCameraRequest = !currentTransfersBusy &&
-            cameraState.isConnectedToCamera
-        if (cp > 0) {
-            loadHighResolutionPage(
-                page = cp - 1,
-                allowCameraRequest = allowNeighborCameraRequest,
-            )
-        }
-        if (cp < previewItems.lastIndex) {
-            loadHighResolutionPage(
-                page = cp + 1,
-                allowCameraRequest = allowNeighborCameraRequest,
-            )
-        }
-    }
+        if (!cameraState.isConnectedToCamera) return@LaunchedEffect
 
-    // 上面的主加载不能把 transfersBusy 放进 key，否则状态变化会取消正在读取的 PTP
-    // 事务。这里仅监听“忙→闲”，在用户仍停留当前页时补上此前跳过的邻页预取。
-    LaunchedEffect(transfersBusy, currentHandle) {
-        val shouldResumePrefetch = previousTransfersBusy && !transfersBusy
-        previousTransfersBusy = transfersBusy
-        if (!shouldResumePrefetch || !deferredLoadsEnabled) {
-            return@LaunchedEffect
-        }
-        val cp = pagerState.currentPage
-        val allowNeighborCameraRequest = cameraState.isConnectedToCamera
-        if (cp > 0) {
-            loadHighResolutionPage(
-                page = cp - 1,
-                allowCameraRequest = allowNeighborCameraRequest,
-            )
-        }
-        if (cp < previewItems.lastIndex) {
-            loadHighResolutionPage(
-                page = cp + 1,
-                allowCameraRequest = allowNeighborCameraRequest,
-            )
+        val neighbors = listOf(cp - 1, cp + 1).filter { it in previewItems.indices }
+        // Listen after loading the current page. Changes in transfer activity or orientation
+        // settings can start another prefetch pass without cancelling an in-flight camera read.
+        androidx.compose.runtime.snapshotFlow {
+            val followOrientation = latestReview?.followPhotoOrientation ?: albumAutoOrientation
+            if (currentTransfersBusy) null else followOrientation
+        }.collect { followOrientation ->
+            if (followOrientation == null) return@collect
+            for (page in neighbors) {
+                if (currentTransfersBusy) break
+                val file = (previewItems.getOrNull(page) as? PhotoPreviewItem.Photo)?.file ?: continue
+                loadHighResolutionPage(page, allowCameraRequest = true, targetFile = file)
+                val stillFollowingOrientation = latestReview?.followPhotoOrientation ?: albumAutoOrientation
+                if (!followOrientation || !stillFollowingOrientation || currentTransfersBusy ||
+                    file.extension in VIDEO_EXTENSIONS
+                ) continue
+
+                val handle = file.handle
+                // The preview JPEG's explicit tag is enough. Only read the source header
+                // when that tag is missing or ambiguous, as on some already-oriented previews.
+                if (!com.ztransfer.crop.reviewOrientationSettled(
+                        fhdOrientations[handle], exifFinished[handle] == true,
+                    )
+                ) loadExifFile(file)
+            }
         }
     }
 
@@ -1448,7 +1439,9 @@ internal fun PhotoPreviewOverlay(
                         ),
                         loadEnabled = deferredLoadsEnabled,
                         rotationDegrees = photoRotationDegrees(file),
-                        animateRotation = !followsPhotoOrientation(file),
+                        // Album pages can already be visible when metadata arrives.
+                        // Their angle changes use the same animation as manual rotation.
+                        animateRotation = review == null || !followsPhotoOrientation(file),
                         // Review waits for the final angle. Album opening needs its cached
                         // thumbnail immediately to measure the transition from the grid.
                         holdForOrientation = review != null && followsPhotoOrientation(file) &&
