@@ -3600,7 +3600,7 @@ private fun createPhotoFramePreviewSource(): Bitmap {
  * 用户能够立即知道设置已经生效；其余布尔波轮严格受全局触感偏好控制。
  */
 @Composable
-private fun BooleanSettingsWheel(
+internal fun BooleanSettingsWheel(
     label: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
@@ -3688,9 +3688,9 @@ private fun AutoTransferSettingsWheel(
 
 private val BOOLEAN_SETTINGS_OPTIONS = listOf(false, true)
 private val BOOLEAN_SETTINGS_WHEEL_HEIGHT = 50.dp
-private val COMPACT_SETTINGS_WHEEL_HEIGHT = 42.dp
-private val COMPACT_SETTINGS_WHEEL_ROW_HEIGHT = 16.dp
-private val COMPACT_SETTINGS_WHEEL_FONT_SIZE = 13.sp
+internal val COMPACT_SETTINGS_WHEEL_HEIGHT = 42.dp
+internal val COMPACT_SETTINGS_WHEEL_ROW_HEIGHT = 16.dp
+internal val COMPACT_SETTINGS_WHEEL_FONT_SIZE = 13.sp
 private const val APPEARANCE_COMPACT_WHEEL_WEIGHT = 3f
 private const val BUTTON_STYLE_WHEEL_WEIGHT = 4f
 private val PHOTO_COLUMN_OPTIONS = listOf(2, 3, 4)
@@ -4252,18 +4252,7 @@ internal fun GpsConnectionControl(
                             else -> it.content
                         }
                     },
-                    transitionSpec = {
-                        (fadeIn(tween(180, delayMillis = 45)) togetherWith
-                            fadeOut(tween(130)))
-                            .using(
-                                SizeTransform(
-                                    clip = false,
-                                    sizeAnimationSpec = { _, _ ->
-                                        tween(240, easing = FastOutSlowInEasing)
-                                    },
-                                )
-                            )
-                    },
+                    transitionSpec = { panelContentSizeTransition() },
                     contentAlignment = Alignment.TopStart,
                     label = "gpsDetailPrimaryContent",
                     modifier = Modifier.fillMaxWidth(),

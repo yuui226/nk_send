@@ -625,7 +625,7 @@ private fun RemoteContent(
     val services = rememberRemoteScreenServices(transferState.hapticsEnabled)
     val connected = camState.isConnectedToCamera
     val selfTimer = remember(services.scope) { RemoteSelfTimer(services.scope, SystemClock::elapsedRealtime) }
-    var selfTimerSeconds by tools.selfTimerSeconds
+    var selfTimerSettings by tools.selfTimer
     var selfTimerPanelOpen by remember { mutableStateOf(false) }
     var selfTimerPanelCloseRequested by remember { mutableStateOf(false) }
     var selfTimerAnchor by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
@@ -1843,6 +1843,7 @@ private fun RemoteContent(
         waitForFocus: Job? = null,
         stillValid: () -> Boolean = { true },
         delayed: Boolean = false,
+        requireConfirmation: Boolean = false,
     ): Boolean = coroutineScope {
             try {
                 // 快速松手时 AF 可能仍在轮询 DeviceReady。先收完对焦事务，
@@ -1873,8 +1874,9 @@ private fun RemoteContent(
                 val handle = pending.await()   // 拍摄成功的确认信号
                 if (handle == null) devLog("!! capture: no ObjectAdded in 12s")
                 else devLog("shot ok: handle=0x%08X".format(handle))
-                // An event timeout does not prove failure: the camera accepted the shutter.
-                true
+                // A single shot can succeed without an event. A series cannot safely time its
+                // next shot until the camera confirms that the current photo was created.
+                handle != null || !requireConfirmation
             } finally {
                 capturing = false
             }
@@ -2633,18 +2635,18 @@ private fun RemoteContent(
     }
 
     fun requestPhoto(waitForFocus: Job? = null) {
-        if (selfTimerSeconds == 0) { shoot(waitForFocus); return }
+        val timerSettings = selfTimerSettings
+        if (!timerSettings.enabled) { shoot(waitForFocus); return }
         if (selfTimer.active || capturing || cameraToolWriting || computerControl.busy ||
             autoIsoBusy || pendingSets.values.any { it.isActive } || tapFocusBusy || afJob?.isActive == true
         ) return
         val expectedCamera = cameraViewModel.getCamera() ?: return
-        val delaySeconds = selfTimerSeconds
         val valid = {
             monitorLifecycle.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
                 cameraViewModel.state.value.isConnectedToCamera && cameraViewModel.getCamera() === expectedCamera &&
                 !movieMode && !recording && !recBusy && initialLoaded && liveViewStable &&
                 !photoReview.active && !editingTools && !cameraToolWriting && !computerControl.busy &&
-                tools.selfTimerSeconds.value == delaySeconds && tools.layout(false).visible(RemoteTool.SELF_TIMER)
+                tools.selfTimer.value == timerSettings && tools.layout(false).visible(RemoteTool.SELF_TIMER)
         }
         if (!valid()) return
         selfTimerPanelOpen = false
@@ -2659,7 +2661,9 @@ private fun RemoteContent(
         confirmedFocusMarker = null
         tapFocusFeedback = TapFocusFeedback.IDLE
         val started = selfTimer.start(
-            seconds = delaySeconds,
+            seconds = timerSettings.countdownSeconds,
+            shotCount = timerSettings.shotCount,
+            intervalSeconds = timerSettings.intervalSeconds,
             isValid = valid,
             focus = {
                 // Read the current mode after the user has stepped into the frame. A physical
@@ -2703,8 +2707,16 @@ private fun RemoteContent(
                 if (canFire() && currentMovie == true) movieMode = true
                 if (canFire()) {
                     capturing = true
-                    val accepted = capturePhoto(expectedCamera, stillValid = canFire, delayed = true)
-                    if (!accepted && canFire()) showHint(services.context.getString(R.string.remote_self_timer_capture_failed))
+                    val accepted = capturePhoto(
+                        expectedCamera,
+                        stillValid = canFire,
+                        delayed = true,
+                        requireConfirmation = timerSettings.shotCount > 1,
+                    )
+                    if (!accepted && canFire()) {
+                        showHint(services.context.getString(R.string.remote_self_timer_capture_failed))
+                        selfTimer.cancel()
+                    }
                 }
             },
             onFailure = { error ->
@@ -3009,7 +3021,7 @@ private fun RemoteContent(
                 RemoteTool.WAVEFORM -> showWaveform
                 RemoteTool.LOCK -> tools.locked.value
                 RemoteTool.COMPUTER_CONTROL -> computerControl.enabled
-                RemoteTool.SELF_TIMER -> selfTimerSeconds > 0
+                RemoteTool.SELF_TIMER -> selfTimerSettings.enabled
                 else -> false
             }
             val disabled = (tool?.fixed == true && editingTools) ||
@@ -3317,8 +3329,10 @@ private fun RemoteContent(
             // 约落在屏高 3/4 的拇指自然落点——比贴屏底好按，也离刚调完的参数更近；
             // 固定 padding 保证小屏上下限间距。快按=直接拍摄/切换录制；长按=半按对焦再拍；
             // 拍摄中转圈=正在等相机确认拍好。（不再显示拍摄缩略图）
+            val showSeriesProgress = !movieMode && selfTimerSettings.enabled && selfTimerSettings.shotCount > 1
             Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 10.dp),
+                modifier = Modifier.fillMaxWidth()
+                    .padding(top = 16.dp, bottom = if (showSeriesProgress) 20.dp else 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 // Equal side slots keep the shutter centered when review is hidden.
@@ -3336,7 +3350,7 @@ private fun RemoteContent(
                     onQuickTap = {
                         if (movieMode) toggleRecord() else requestPhoto()
                     },
-                    delayedPhoto = !movieMode && selfTimerSeconds > 0,
+                    delayedPhoto = !movieMode && selfTimerSettings.enabled,
                     selfTimer = selfTimer,
                     onCancel = { services.haptics.tick(); selfTimer.cancel() },
                 )
@@ -3481,10 +3495,11 @@ private fun RemoteContent(
                             enabled = connected && !cameraToolWriting, movie = movieMode, recording = recording,
                             onFocusStart = { startFocus() }, onRelease = ::finishShutterGesture,
                             onQuickTap = { if (movieMode) toggleRecord() else requestPhoto() },
-                            delayedPhoto = !movieMode && selfTimerSeconds > 0,
+                            delayedPhoto = !movieMode && selfTimerSettings.enabled,
                             selfTimer = selfTimer,
                             onCancel = { services.haptics.tick(); selfTimer.cancel() },
-                            diameter = diameter.dp)
+                            diameter = diameter.dp,
+                            progressOutsideRing = false)
                     },
                     localRecorder = { renderTool(RemoteTool.RECORD, 0) },
                     reviewButton = { scale -> renderReview(Modifier, false, scale) },
@@ -3707,10 +3722,19 @@ private fun RemoteContent(
         val localAnchor = toolOverlayCoordinates?.takeIf { it.isAttached }?.let { root ->
             selfTimerAnchor?.takeIf { it.isAttached }?.let { root.localBoundingBoxOf(it, clipBounds = false) }
         }
-        RemoteSelfTimerPanel(localAnchor, selfTimerSeconds,
-            onSelect = { selfTimer.cancel(); selfTimerSeconds = it; services.haptics.tick() },
+        RemoteSelfTimerPanel(
+            anchorBounds = localAnchor,
+            settings = selfTimerSettings,
+            onSettingsChanged = {
+                selfTimer.cancel()
+                selfTimerSettings = it
+            },
             onDismiss = { selfTimerPanelOpen = false; selfTimerPanelCloseRequested = false },
-            landscape = rotation != 0, closeRequested = selfTimerPanelCloseRequested)
+            hapticsEnabled = transferState.hapticsEnabled,
+            onDetent = { services.haptics.tick() },
+            landscape = rotation != 0,
+            closeRequested = selfTimerPanelCloseRequested,
+        )
     }
     if (lutState.menuOpen) {
         val localAnchor = toolOverlayCoordinates?.takeIf { it.isAttached }?.let { root ->
@@ -4954,13 +4978,17 @@ private fun ShutterButton(
     delayedPhoto: Boolean = false,
     selfTimer: RemoteSelfTimer? = null,
     onCancel: () -> Unit = {},
+    progressOutsideRing: Boolean = true,
 ) {
     val longPressFeedback = com.ztransfer.ui.util.rememberLongPressFeedback(durationMs = 300L)
     val colors = AppTheme.colors
     // Read the ticking value here: the viewfinder and monitor layout do not need to recompose.
-    val countdownSeconds = if (movie) 0 else selfTimer?.remainingSeconds ?: 0
-    val cancelCountdown = !movie && (countdownSeconds > 0 || selfTimer?.focusing == true)
-    val busy = capturing || (selfTimer?.active == true && !cancelCountdown)
+    val countdownTenths = if (movie) 0 else selfTimer?.remainingTenths ?: 0
+    val totalShots = if (movie) 0 else selfTimer?.totalShots ?: 0
+    val completedShots = if (totalShots > 1) selfTimer?.completedShots ?: 0 else 0
+    val cancelCountdown = !movie &&
+        (countdownTenths > 0 || selfTimer?.focusing == true || totalShots > 1)
+    val busy = !cancelCountdown && (capturing || selfTimer?.active == true)
     // Only the timer adds this colour transition. Ordinary focus and movie gestures keep theirs.
     val timerAccent by animateFloatAsState(
         targetValue = if (cancelCountdown) 1f else 0f,
@@ -5084,21 +5112,21 @@ private fun ShutterButton(
                     enter = fadeIn(tween(120)), exit = fadeOut(tween(100)),
                 ) {
                     // Retain the real last face during exit; cancellation must not flash 0 or a spinner.
-                    var lastSeconds by remember { mutableIntStateOf(countdownSeconds.coerceAtLeast(1)) }
-                    var lastCounting by remember { mutableStateOf(countdownSeconds > 0) }
+                    var lastTenths by remember { mutableIntStateOf(countdownTenths.coerceAtLeast(1)) }
+                    var lastCounting by remember { mutableStateOf(countdownTenths > 0) }
                     if (cancelCountdown) SideEffect {
-                        if (countdownSeconds > 0) lastSeconds = countdownSeconds
-                        lastCounting = countdownSeconds > 0
+                        if (countdownTenths > 0) lastTenths = countdownTenths
+                        lastCounting = countdownTenths > 0
                     }
                     Crossfade(
-                        targetState = if (cancelCountdown) countdownSeconds > 0 else lastCounting,
+                        targetState = if (cancelCountdown) countdownTenths > 0 else lastCounting,
                         animationSpec = tween(120),
                         label = "shutterCountdownPhase",
                     ) { counting ->
                         Box(Modifier.size(innerSize), contentAlignment = Alignment.Center) {
                             if (counting) {
                                 RemoteSelfTimerCountdown(
-                                    secondsRemaining = if (countdownSeconds > 0) countdownSeconds else lastSeconds,
+                                    remainingTenths = if (countdownTenths > 0) countdownTenths else lastTenths,
                                     diameter = diameter,
                                     color = colors.accentBlue,
                                 )
@@ -5114,6 +5142,15 @@ private fun ShutterButton(
                     }
                 }
             }
+        }
+        if (totalShots > 1) {
+            RemoteSelfTimerProgress(
+                completedShots = completedShots,
+                totalShots = totalShots,
+                // Keep the landscape badge within the shutter slot on short screens.
+                modifier = Modifier.align(Alignment.BottomCenter)
+                    .offset(y = if (progressOutsideRing) 18.dp else (-1).dp),
+            )
         }
     }
 }
@@ -5468,7 +5505,9 @@ internal fun RemoteToolMark(tool: RemoteTool, preferences: RemoteToolPreferences
         RemoteTool.ROTATE -> RotateMark(Modifier.size(20.dp))
         RemoteTool.LOCK -> Icon(if (preferences.locked.value) Icons.Default.Lock else Icons.Default.LockOpen, null, mark)
         RemoteTool.COMPUTER_CONTROL -> Text("PC", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-        RemoteTool.SELF_TIMER -> RemoteSelfTimerMark(preferences.selfTimerSeconds.value)
+        RemoteTool.SELF_TIMER -> RemoteSelfTimerMark(
+            preferences.selfTimer.value.takeIf { it.enabled }?.countdownSeconds,
+        )
         RemoteTool.WHITE_BALANCE -> Text("WB", fontSize = 11.sp, fontWeight = FontWeight.Bold)
         RemoteTool.FOCUS_MODE -> Text("MODE", fontSize = 9.sp, fontWeight = FontWeight.Bold)
         RemoteTool.FOCUS_FRAME -> FocusFrameMark()

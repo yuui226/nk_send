@@ -97,12 +97,18 @@ class RemoteToolsInstrumentation : Instrumentation() {
         check(movie.visible(RemoteTool.AUDIO) && movie.shownTools[5] == RemoteTool.PICTURE_CONTROL)
         check(movie.order.filterNot { it == RemoteTool.PICTURE_CONTROL } ==
             RemoteTool.regular.filter { it.availableIn(true) && it != RemoteTool.PICTURE_CONTROL })
-        check(p.selfTimerSeconds.value == 0 && photo.visible(RemoteTool.SELF_TIMER))
+        check(!p.selfTimer.value.enabled && photo.visible(RemoteTool.SELF_TIMER))
         check(!movie.visible(RemoteTool.SELF_TIMER) && RemoteTool.SELF_TIMER !in movie.order)
-        p.selfTimerSeconds.value = 10
-        check(RemoteToolPreferences(disk).selfTimerSeconds.value == 10)
+        check(disk.edit().putInt("remote_self_timer_seconds", 10).commit())
+        val legacyTimer = RemoteToolPreferences(disk).selfTimer.value
+        check(legacyTimer == RemoteSelfTimerSettings(true, 10, 1, 1))
+        val series = RemoteSelfTimerSettings(true, 0, 3, 2)
+        p.selfTimer.value = series
+        check(RemoteToolPreferences(disk).selfTimer.value == series)
         photo.setVisible(RemoteTool.SELF_TIMER, false)
-        check(p.selfTimerSeconds.value == 0 && RemoteToolPreferences(disk).selfTimerSeconds.value == 0)
+        val disabledSeries = series.copy(enabled = false)
+        check(p.selfTimer.value == disabledSeries)
+        check(RemoteToolPreferences(disk).selfTimer.value == disabledSeries)
         photo.setVisible(RemoteTool.SELF_TIMER, true)
         val originalPhotoOrder = photo.order
         RemoteTool.pinned.forEach { fixed ->

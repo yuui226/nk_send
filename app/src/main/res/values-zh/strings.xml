@@ -692,9 +692,15 @@
     <string name="remote_tool_focus_frame">对焦框</string>
     <string name="remote_tool_self_timer">延时拍照</string>
     <string name="remote_self_timer_seconds">%1$d秒</string>
+    <string name="remote_self_timer_delay_label">倒计时</string>
+    <string name="remote_self_timer_count_label">拍摄张数</string>
+    <string name="remote_self_timer_interval_label">拍摄间隔</string>
+    <string name="remote_self_timer_shots_format">%1$d 张</string>
+    <string name="remote_self_timer_decimal">%1$.1f</string>
+    <string name="remote_self_timer_progress">%1$d/%2$d</string>
     <string name="remote_self_timer_focus_failed">未合焦，请重试</string>
     <string name="remote_self_timer_capture_failed">拍摄失败，请重试</string>
-    <string name="monitor_help_tool_self_timer">开启后，按快门并松手开始倒计时，再按取消。结束后对焦拍照；手动对焦时保持原样。仅照片模式可用。</string>
+    <string name="monitor_help_tool_self_timer">按下快门并松手开始。倒计时结束后对焦一次，按设定张数拍摄，每张拍完后等待设定间隔。再按快门可取消，手动对焦时保持原样。仅照片模式可用。</string>
     <string name="remote_focus_diagnostic_start">开始采样</string>
     <string name="remote_focus_diagnostic_stop">停止</string>
     <string name="remote_focus_diagnostic_mark">标记步骤</string>

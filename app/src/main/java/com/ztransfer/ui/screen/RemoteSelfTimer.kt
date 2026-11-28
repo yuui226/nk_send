@@ -31,9 +31,14 @@ internal class RemoteSelfTimer(
     /** Includes a cancelled focus operation until its camera response has drained. */
     var active by mutableStateOf(false)
         private set
-    var remainingSeconds by mutableIntStateOf(0)
+    var remainingTenths by mutableIntStateOf(0)
         private set
     var focusing by mutableStateOf(false)
+        private set
+
+    var totalShots by mutableIntStateOf(0)
+        private set
+    var completedShots by mutableIntStateOf(0)
         private set
 
     private var generation = 0L
@@ -45,34 +50,52 @@ internal class RemoteSelfTimer(
         focus: suspend () -> Boolean,
         capture: suspend () -> Unit,
         onFailure: (Throwable) -> Unit = {},
+        shotCount: Int = 1,
+        intervalSeconds: Int = 1,
     ): Boolean {
-        require(seconds >= 0)
+        require(seconds >= 0 && shotCount >= 1 && intervalSeconds >= 1)
         if (active || !scope.isActive || !isValid()) return false
 
         // Reserve synchronously, before launch can dispatch, so two shutter taps cannot queue shots.
         active = true
-        remainingSeconds = seconds
+        remainingTenths = seconds * 10
+        totalShots = shotCount
+        completedShots = 0
         val request = ++generation
         val deadline = nowMillis() + seconds * 1_000L
         val task = scope.launch(start = CoroutineStart.LAZY) {
             fun requestIsValid() = generation == request && isValid()
-            try {
-                while (true) {
+            suspend fun awaitDeadline(targetMillis: Long): Boolean {
+                while (requestIsValid()) {
                     currentCoroutineContext().ensureActive()
-                    if (!requestIsValid()) return@launch
-                    val remainingMillis = deadline - nowMillis()
-                    if (remainingMillis <= 0L) break
-                    remainingSeconds = ((remainingMillis + 999L) / 1_000L).toInt()
-                    // Recompute from the deadline after every wake-up, including delayed frames.
-                    sleep(remainingMillis - (remainingSeconds - 1) * 1_000L)
+                    val remainingMillis = targetMillis - nowMillis()
+                    if (remainingMillis <= 0L) {
+                        remainingTenths = 0
+                        return true
+                    }
+                    remainingTenths = ((remainingMillis + 99L) / 100L).toInt()
+                    sleep(remainingMillis - (remainingTenths - 1) * 100L)
                 }
-                remainingSeconds = 0
+                return false
+            }
+            try {
+                if (!awaitDeadline(deadline)) return@launch
                 focusing = true
                 val focused = withContext(NonCancellable) { focus() }
                 currentCoroutineContext().ensureActive()
                 focusing = false
                 if (!focused || !requestIsValid()) return@launch
-                capture()
+                repeat(shotCount) {
+                    if (!requestIsValid()) return@launch
+                    currentCoroutineContext().ensureActive()
+                    capture()
+                    currentCoroutineContext().ensureActive()
+                    if (!requestIsValid()) return@launch
+                    completedShots++
+                    if (completedShots < shotCount &&
+                        !awaitDeadline(nowMillis() + intervalSeconds * 1_000L)
+                    ) return@launch
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Throwable) {
@@ -85,8 +108,10 @@ internal class RemoteSelfTimer(
         task.invokeOnCompletion {
             if (worker === task) {
                 worker = null
-                remainingSeconds = 0
+                remainingTenths = 0
                 focusing = false
+                totalShots = 0
+                completedShots = 0
                 active = false
             }
         }
@@ -96,8 +121,9 @@ internal class RemoteSelfTimer(
 
     fun cancel() {
         ++generation
-        remainingSeconds = 0
+        remainingTenths = 0
         focusing = false
+        totalShots = 0
         worker?.cancel()
     }
 

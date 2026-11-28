@@ -1,6 +1,13 @@
 package com.ztransfer.ui.screen
 
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.*
@@ -51,3 +58,9 @@ internal fun GenieInlinePanel(state: GenieVisibilityState, anchor: () -> Rect?,
         {geometry.recorded},{geometry.recorded=it},allowAboveAnchor=true,
         mouthWidth=mouthWidth,tiltEnabled=tiltEnabled)) { content() }
 }
+
+/** GPS detail panels and monitor forms grow from their existing content edge. */
+internal fun <T> AnimatedContentTransitionScope<T>.panelContentSizeTransition(): ContentTransform =
+    (fadeIn(tween(180, delayMillis = 45)) togetherWith fadeOut(tween(130))).using(
+        SizeTransform(clip = false) { _, _ -> tween(240, easing = FastOutSlowInEasing) },
+    )

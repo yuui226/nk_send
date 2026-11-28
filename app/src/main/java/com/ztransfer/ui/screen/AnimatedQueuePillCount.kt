@@ -98,6 +98,7 @@ internal fun AnimatedQueuePillValue(
     style: TextStyle = MaterialTheme.typography.labelLarge,
     fontWeight: FontWeight = FontWeight.Bold,
     animate: Boolean = true,
+    maxAnimationMillis: Int = 180,
 ) {
     // Round-off can leave the displayed label unchanged across many speed samples.
     val target = remember(text) { QueuePillValueSnapshot(text, value, queueNumericLabel(text)) }
@@ -108,7 +109,8 @@ internal fun AnimatedQueuePillValue(
         contentAlignment = Alignment.CenterEnd,
         transitionSpec = {
             val direction = if (targetState.value < initialState.value) 1 else -1
-            queueValueEnter(animate, direction).togetherWith(queueValueExit(animate, direction))
+            queueValueEnter(animate, direction, maxAnimationMillis)
+                .togetherWith(queueValueExit(animate, direction, maxAnimationMillis))
                 .using(SizeTransform(clip = false, sizeAnimationSpec = { _, _ -> snap() }))
         },
         label = label,
@@ -116,7 +118,7 @@ internal fun AnimatedQueuePillValue(
         if (displayed.number == null) {
             QueueValueText(displayed.text, color, style, fontWeight)
         } else {
-            QueueValueDigits(displayed, color, style, fontWeight, animate, label)
+            QueueValueDigits(displayed, color, style, fontWeight, animate, label, maxAnimationMillis)
         }
     }
 }
@@ -129,6 +131,7 @@ private fun QueueValueDigits(
     fontWeight: FontWeight,
     animate: Boolean,
     label: String,
+    maxAnimationMillis: Int,
 ) {
     val number = requireNotNull(snapshot.number)
     val transition = updateTransition(snapshot, label = "${label}Digits")
@@ -165,7 +168,8 @@ private fun QueueValueDigits(
                     },
                     transitionSpec = {
                         val direction = if (targetState.value < initialState.value) 1 else -1
-                        queueValueEnter(animate, direction).togetherWith(queueValueExit(animate, direction))
+                        queueValueEnter(animate, direction, maxAnimationMillis)
+                            .togetherWith(queueValueExit(animate, direction, maxAnimationMillis))
                             .using(SizeTransform(clip = false, sizeAnimationSpec = { _, _ -> snap() }))
                     },
                 ) { displayed ->
@@ -177,13 +181,17 @@ private fun QueueValueDigits(
     }
 }
 
-private fun queueValueEnter(animate: Boolean, direction: Int): EnterTransition = if (animate) {
-    slideInVertically(tween(180, easing = FastOutSlowInEasing)) { it / 2 * direction } + fadeIn(tween(160))
-} else EnterTransition.None
+private fun queueValueEnter(animate: Boolean, direction: Int, maxMillis: Int): EnterTransition =
+    if (animate) {
+        slideInVertically(tween(minOf(180, maxMillis), easing = FastOutSlowInEasing)) { it / 2 * direction } +
+            fadeIn(tween(minOf(160, maxMillis)))
+    } else EnterTransition.None
 
-private fun queueValueExit(animate: Boolean, direction: Int): ExitTransition = if (animate) {
-    slideOutVertically(tween(180, easing = FastOutSlowInEasing)) { -it / 2 * direction } + fadeOut(tween(120))
-} else ExitTransition.None
+private fun queueValueExit(animate: Boolean, direction: Int, maxMillis: Int): ExitTransition =
+    if (animate) {
+        slideOutVertically(tween(minOf(180, maxMillis), easing = FastOutSlowInEasing)) { -it / 2 * direction } +
+            fadeOut(tween(minOf(120, maxMillis)))
+    } else ExitTransition.None
 
 @Composable
 private fun QueueValueText(text: String, color: Color, style: TextStyle, fontWeight: FontWeight) {

@@ -27,11 +27,11 @@ class RemoteSelfTimerTest {
             finishCapture.await()
         }))
         assertFalse(timer.start(2, { true }, { error("Duplicate focus") }, {}))
-        assertEquals(2, timer.remainingSeconds)
+        assertEquals(20, timer.remainingTenths)
         clock.wakeAfter(2_000)
         captureStarted.await()
         assertTrue(timer.active)
-        assertEquals(0, timer.remainingSeconds)
+        assertEquals(0, timer.remainingTenths)
         assertFalse(timer.focusing)
         assertFalse(timer.start(2, { true }, { true }, {}))
         finishCapture.complete(Unit)
@@ -46,11 +46,15 @@ class RemoteSelfTimerTest {
         val timer = RemoteSelfTimer(this, clock::now, clock::sleep)
         var capturedAt: Long? = null
         timer.start(5, { true }, { true }, { capturedAt = clock.now() })
-        assertEquals(1_000L, clock.wakeAfter(2_500))
+        assertEquals(100L, clock.wakeAfter(2_500))
         val nextSleep = clock.nextSleep()
-        assertEquals(3, timer.remainingSeconds)
-        assertEquals(500L, nextSleep.millis)
-        clock.wake(nextSleep, 2_500)
+        assertEquals(25, timer.remainingTenths)
+        assertEquals(100L, nextSleep.millis)
+        clock.wake(nextSleep, 2_400)
+        val finalTick = clock.nextSleep()
+        assertEquals(1, timer.remainingTenths)
+        assertEquals(100L, finalTick.millis)
+        clock.wake(finalTick, 100)
         timer.awaitIdle()
         assertEquals(5_000L, capturedAt)
     }
@@ -64,7 +68,7 @@ class RemoteSelfTimerTest {
         timer.start(10, { true }, { cancelledFocusCalls++; true }, { cancelledShots++ })
         clock.nextSleep()
         timer.cancel()
-        assertEquals(0, timer.remainingSeconds)
+        assertEquals(0, timer.remainingTenths)
         assertFalse(timer.focusing)
         timer.awaitIdle()
         assertEquals(0, cancelledFocusCalls)
@@ -113,7 +117,7 @@ class RemoteSelfTimerTest {
         assertEquals(1, focusCalls)
         assertEquals(0, shots)
         assertFalse(timer.focusing)
-        assertEquals(0, timer.remainingSeconds)
+        assertEquals(0, timer.remainingTenths)
     }
 
     @Test(timeout = 5_000)
@@ -139,7 +143,7 @@ class RemoteSelfTimerTest {
         timer.start(0, { true }, { false }, { shots++ })
         timer.awaitIdle()
         assertEquals(0, shots)
-        assertEquals(0, timer.remainingSeconds)
+        assertEquals(0, timer.remainingTenths)
         assertFalse(timer.focusing)
         timer.start(0, { true }, { true }, { shots++ })
         timer.awaitIdle()
@@ -158,7 +162,7 @@ class RemoteSelfTimerTest {
         assertEquals(expected.javaClass, failures.single().javaClass)
         assertEquals(expected.message, failures.single().message)
         assertFalse(timer.focusing)
-        assertEquals(0, timer.remainingSeconds)
+        assertEquals(0, timer.remainingTenths)
     }
 
     @Test(timeout = 5_000)
@@ -173,6 +177,56 @@ class RemoteSelfTimerTest {
         assertEquals(0, focusCalls)
         assertEquals(0, shots)
         assertFalse(timer.start(3, { true }, { true }, {}))
+    }
+
+    @Test(timeout = 5_000)
+    fun seriesFocusesOnceAndStartsEachIntervalAfterThePreviousCaptureCompletes() = runBlocking {
+        val clock = ManualClock()
+        val timer = RemoteSelfTimer(this, clock::now, clock::sleep)
+        val captures = Channel<Long>(Channel.UNLIMITED)
+        val confirmFirst = CompletableDeferred<Unit>()
+        var focusCalls = 0
+        timer.start(
+            seconds = 0,
+            isValid = { true },
+            focus = { focusCalls++; true },
+            capture = {
+                captures.send(clock.now())
+                if (timer.completedShots == 0) confirmFirst.await()
+            },
+            shotCount = 3,
+            intervalSeconds = 2,
+        )
+
+        assertEquals(0L, captures.receive())
+        assertEquals(0, timer.remainingTenths)
+        assertEquals(0, timer.completedShots)
+        confirmFirst.complete(Unit)
+        val interval = clock.nextSleep()
+        assertEquals(1, timer.completedShots)
+        assertEquals(20, timer.remainingTenths)
+        clock.wake(interval, 2_000)
+        assertEquals(2_000L, captures.receive())
+
+        assertEquals(100L, clock.wakeAfter(2_000))
+        assertEquals(4_000L, captures.receive())
+        timer.awaitIdle()
+        assertEquals(1, focusCalls)
+    }
+
+    @Test(timeout = 5_000)
+    fun cancellingDuringAnIntervalPreventsTheRemainingShots() = runBlocking {
+        val clock = ManualClock()
+        val timer = RemoteSelfTimer(this, clock::now, clock::sleep)
+        var shots = 0
+        timer.start(0, { true }, { true }, { shots++ }, shotCount = 3)
+        clock.nextSleep()
+        assertEquals(1, timer.completedShots)
+        timer.cancelAndJoin()
+        assertEquals(1, shots)
+        assertEquals(0, timer.remainingTenths)
+        assertEquals(0, timer.totalShots)
+        assertFalse(timer.active)
     }
 
     private suspend fun RemoteSelfTimer.awaitIdle() {

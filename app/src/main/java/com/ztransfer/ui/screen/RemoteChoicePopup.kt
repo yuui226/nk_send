@@ -37,6 +37,7 @@ internal fun RemoteChoicePopup(
     onBack: (() -> Unit)? = null,
     verticalContentPadding: Dp = 4.dp,
     wrapContentWidth: Boolean = false,
+    minimumSpaceBelow: Dp? = null,
     content: @Composable ColumnScope.(close: () -> Unit, closing: Boolean) -> Unit,
 ) {
     val progress=remember { Animatable(0f) }
@@ -79,7 +80,8 @@ internal fun RemoteChoicePopup(
         // Measurement and placement must use the same direction to avoid a clipped short menu.
         val aboveSpace=(top.coerceIn(0.dp,maxHeight)-gap-margin).coerceAtLeast(0.dp)
         val belowSpace=(maxHeight-bottom.coerceIn(0.dp,maxHeight)-gap-margin).coerceAtLeast(0.dp)
-        val expandAbove=landscape && anchor != null && aboveSpace > belowSpace
+        val expandAbove=anchor != null && aboveSpace > belowSpace &&
+            (minimumSpaceBelow?.let { belowSpace < it } ?: landscape)
         val available=(if(besideAnchor) maxHeight-margin*2
             else if(expandAbove) aboveSpace else belowSpace).coerceAtLeast(1.dp)
         val menuWidth=width.coerceAtMost((maxWidth-margin*2).coerceAtLeast(1.dp))

@@ -51,6 +51,15 @@ internal enum class WaveformMode { OFF, LUMA, RGB;
 }
 
 internal val remoteSelfTimerOptions = listOf(0, 2, 3, 5, 10, 30)
+internal val remoteSelfTimerShotCounts = (1..9).toList()
+internal val remoteSelfTimerIntervals = listOf(1, 2, 3, 5, 10)
+
+internal data class RemoteSelfTimerSettings(
+    val enabled: Boolean,
+    val countdownSeconds: Int,
+    val shotCount: Int,
+    val intervalSeconds: Int,
+)
 
 /** Writes on the user mutation, rather than waiting for page disposal or a composition effect. */
 private class SavedToolState<T>(initial: T, private val save: (T) -> Unit) : MutableState<T> {
@@ -97,9 +106,26 @@ internal class RemoteToolPreferences(private val prefs: SharedPreferences) {
     val focusFrame = bool("remote_focus_frame", true)
     val meter = bool("remote_exposure_meter")
     val audio = bool("remote_audio_levels_visible", true)
-    val selfTimerSeconds: MutableState<Int> = SavedToolState(
-        prefs.getInt("remote_self_timer_seconds", 0).takeIf { it in remoteSelfTimerOptions } ?: 0
-    ) { prefs.edit().putInt("remote_self_timer_seconds", it).apply() }
+    private val savedTimerSeconds = prefs.getInt("remote_self_timer_seconds", 0)
+    val selfTimer: MutableState<RemoteSelfTimerSettings> = SavedToolState(
+        RemoteSelfTimerSettings(
+            enabled = prefs.getBoolean("remote_self_timer_enabled", savedTimerSeconds > 0),
+            countdownSeconds = savedTimerSeconds.takeIf {
+                it in remoteSelfTimerOptions && (it > 0 || prefs.contains("remote_self_timer_enabled"))
+            } ?: 3,
+            shotCount = prefs.getInt("remote_self_timer_shots", 1)
+                .takeIf { it in remoteSelfTimerShotCounts } ?: 1,
+            intervalSeconds = prefs.getInt("remote_self_timer_interval", 1)
+                .takeIf { it in remoteSelfTimerIntervals } ?: 1,
+        ),
+    ) { settings ->
+        prefs.edit()
+            .putBoolean("remote_self_timer_enabled", settings.enabled)
+            .putInt("remote_self_timer_seconds", settings.countdownSeconds)
+            .putInt("remote_self_timer_shots", settings.shotCount)
+            .putInt("remote_self_timer_interval", settings.intervalSeconds)
+            .apply()
+    }
     val desqueeze: MutableState<Float> = SavedToolState(
         prefs.getFloat("remote_desqueeze_multiplier", 1f).takeIf { it.isFinite() && it in 1f..2f } ?: 1f
     ) { prefs.edit().putFloat("remote_desqueeze_multiplier", it).apply() }
@@ -126,7 +152,7 @@ internal class RemoteToolPreferences(private val prefs: SharedPreferences) {
             RemoteTool.MIRROR -> mirror.value = false
             RemoteTool.FOCUS_FRAME -> focusFrame.value = false
             RemoteTool.METER -> meter.value = false
-            RemoteTool.SELF_TIMER -> selfTimerSeconds.value = 0
+            RemoteTool.SELF_TIMER -> selfTimer.value = selfTimer.value.copy(enabled = false)
             RemoteTool.WAVEFORM -> waveform.value = WaveformMode.OFF
             else -> Unit // Actions and camera parameters are not reset by hiding their entry.
         }

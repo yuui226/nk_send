@@ -1,22 +1,24 @@
 package com.ztransfer.ui.screen
 
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -24,75 +26,119 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ztransfer.R
 import com.ztransfer.ui.theme.AppTheme
-import com.ztransfer.ui.theme.Motion
 
 /** Uses the monitor host's coordinates, including when that host is rotated. */
 @Composable
 internal fun RemoteSelfTimerPanel(
     anchorBounds: Rect?,
-    selectedSeconds: Int,
-    onSelect: (Int) -> Unit,
+    settings: RemoteSelfTimerSettings,
+    onSettingsChanged: (RemoteSelfTimerSettings) -> Unit,
     onDismiss: () -> Unit,
+    hapticsEnabled: Boolean,
+    onDetent: () -> Unit,
     landscape: Boolean = false,
     closeRequested: Boolean = false,
 ) {
-    val colors = AppTheme.colors
-    val labels = remoteSelfTimerOptions.associateWith { seconds ->
-        if (seconds == 0) stringResource(R.string.setting_off)
-        else stringResource(R.string.remote_self_timer_seconds, seconds)
-    }
-    val density = LocalDensity.current
-    val measurer = rememberTextMeasurer()
-    val style = MaterialTheme.typography.bodyMedium
-    val width = remember(labels, density, measurer, style) {
-        with(density) { labels.values.maxOf { measurer.measure(it, style).size.width }.toDp() } + 24.dp
-    }
     RemoteChoicePopup(
         anchor = anchorBounds,
         landscape = landscape,
-        width = width.coerceIn(80.dp, 240.dp),
+        width = 200.dp,
         closeRequested = closeRequested,
         onDismiss = onDismiss,
-        verticalContentPadding = 0.dp,
-    ) { close, closing ->
-        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-            remoteSelfTimerOptions.forEach { seconds ->
-                val selected = seconds == selectedSeconds
-                Text(
-                    text = labels.getValue(seconds),
-                    color = if (selected) colors.accentBlue else colors.onBackground,
-                    style = style,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    modifier = Modifier.fillMaxWidth()
-                        .background(if (selected) colors.accentBlue.copy(alpha = .08f) else Color.Transparent)
-                        .selectable(selected, enabled = !closing, role = Role.RadioButton) {
-                            onSelect(seconds)
-                            close()
-                        }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                )
+        minimumSpaceBelow = 152.dp,
+    ) { _, closing ->
+        Column(
+            Modifier.weight(1f, fill = false)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+        ) {
+            BooleanSettingsWheel(
+                label = stringResource(R.string.remote_tool_self_timer),
+                checked = settings.enabled,
+                onCheckedChange = { onSettingsChanged(settings.copy(enabled = it)) },
+                hapticsEnabled = hapticsEnabled,
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !closing,
+                compact = true,
+            )
+            val editable = settings.enabled && !closing
+            TimerParameterWheel(
+                stringResource(R.string.remote_self_timer_delay_label), remoteSelfTimerOptions,
+                settings.countdownSeconds, R.string.remote_self_timer_seconds, editable, onDetent,
+                { onSettingsChanged(settings.copy(countdownSeconds = it)) },
+            )
+            TimerParameterWheel(
+                stringResource(R.string.remote_self_timer_count_label), remoteSelfTimerShotCounts,
+                settings.shotCount, R.string.remote_self_timer_shots_format, editable, onDetent,
+                { onSettingsChanged(settings.copy(shotCount = it)) },
+            )
+            AnimatedContent(
+                targetState = settings.shotCount > 1,
+                transitionSpec = { panelContentSizeTransition() },
+                contentAlignment = Alignment.TopStart,
+                modifier = Modifier.fillMaxWidth().clipToBounds(),
+                label = "selfTimerInterval",
+            ) { showInterval ->
+                if (showInterval) {
+                    TimerParameterWheel(
+                        stringResource(R.string.remote_self_timer_interval_label), remoteSelfTimerIntervals,
+                        settings.intervalSeconds, R.string.remote_self_timer_seconds,
+                        editable && settings.shotCount > 1, onDetent,
+                        { onSettingsChanged(settings.copy(intervalSeconds = it)) },
+                    )
+                } else Box(Modifier.fillMaxWidth())
             }
         }
     }
 }
 
+@Composable
+private fun TimerParameterWheel(
+    label: String,
+    options: List<Int>,
+    selected: Int,
+    @androidx.annotation.StringRes optionFormat: Int,
+    enabled: Boolean,
+    onDetent: () -> Unit,
+    onValueCommitted: (Int) -> Unit,
+) {
+    val optionLabels = options.associateWith { stringResource(optionFormat, it) }
+    Row(
+        Modifier.fillMaxWidth().padding(top = 4.dp, start = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label,
+            Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyMedium,
+            color = AppTheme.colors.onBackground.copy(alpha = if (enabled) 1f else .45f),
+        )
+        ReleaseCommitWheel(
+            options = options,
+            selected = selected,
+            optionLabel = optionLabels::getValue,
+            onValueCommitted = onValueCommitted,
+            modifier = Modifier.width(76.dp),
+            enabled = enabled,
+            onDetent = onDetent,
+            wheelHeight = COMPACT_SETTINGS_WHEEL_HEIGHT,
+            optionRowHeight = COMPACT_SETTINGS_WHEEL_ROW_HEIGHT,
+            optionFontSize = COMPACT_SETTINGS_WHEEL_FONT_SIZE,
+        )
+    }
+}
+
 /** The parent toolbar supplies tint and accessibility text, as for its other marks. */
 @Composable
-internal fun RemoteSelfTimerMark(seconds: Int) {
-    if (seconds > 0) {
+internal fun RemoteSelfTimerMark(seconds: Int?) {
+    if (seconds != null) {
         Text(
             stringResource(R.string.remote_self_timer_seconds, seconds),
             fontSize = 10.sp,
@@ -115,29 +161,44 @@ internal fun RemoteSelfTimerMark(seconds: Int) {
     }
 }
 
-/** Same per-digit motion as the speed pill, sized to the shutter in either orientation. */
+/** Use the shared digit motion with time to settle before the next countdown tick. */
 @Composable
 internal fun RemoteSelfTimerCountdown(
-    secondsRemaining: Int,
+    remainingTenths: Int,
     diameter: Dp,
     color: Color,
-    modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
-    // The two digits must fit the physical circle even at large accessibility font sizes.
     val style = MaterialTheme.typography.headlineMedium.copy(
-        fontSize = with(density) { (diameter * .40f).toSp() },
-        lineHeight = with(density) { (diameter * .48f).toSp() },
+        fontSize = with(density) { (diameter * .30f).toSp() },
+        lineHeight = with(density) { (diameter * .36f).toSp() },
     )
     AnimatedQueuePillValue(
-        text = secondsRemaining.toString(),
-        value = secondsRemaining.toLong(),
+        text = stringResource(R.string.remote_self_timer_decimal, remainingTenths / 10.0),
+        value = remainingTenths.toLong(),
         color = color,
         style = style,
         fontWeight = FontWeight.SemiBold,
-        label = "remote-self-timer-countdown",
-        modifier = modifier
-            .animateContentSize(animationSpec = Motion.bouncy(), alignment = Alignment.Center)
-            .semantics { liveRegion = LiveRegionMode.Polite },
+        label = "remoteSelfTimerCountdown",
+        maxAnimationMillis = 80,
     )
+}
+
+@Composable
+internal fun RemoteSelfTimerProgress(
+    completedShots: Int,
+    totalShots: Int,
+    modifier: Modifier = Modifier,
+) {
+    GlassHintSurface(modifier = modifier) {
+        AnimatedQueuePillValue(
+            text = stringResource(R.string.remote_self_timer_progress, completedShots, totalShots),
+            value = completedShots.toLong(),
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+            color = AppTheme.colors.accentBlue,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 11.sp),
+            fontWeight = FontWeight.Medium,
+            label = "remoteSelfTimerProgress",
+        )
+    }
 }

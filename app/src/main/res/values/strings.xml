@@ -695,9 +695,15 @@
     <string name="remote_tool_focus_frame">Focus frame</string>
     <string name="remote_tool_self_timer">Self-timer</string>
     <string name="remote_self_timer_seconds">%1$ds</string>
+    <string name="remote_self_timer_delay_label">Countdown</string>
+    <string name="remote_self_timer_count_label">Shots</string>
+    <string name="remote_self_timer_interval_label">Shot interval</string>
+    <string name="remote_self_timer_shots_format">%1$d shots</string>
+    <string name="remote_self_timer_decimal">%1$.1f</string>
+    <string name="remote_self_timer_progress">%1$d/%2$d</string>
     <string name="remote_self_timer_focus_failed">Focus failed. Please try again.</string>
     <string name="remote_self_timer_capture_failed">Capture failed. Please try again.</string>
-    <string name="monitor_help_tool_self_timer">When enabled, press and release the shutter to start the countdown; press again to cancel. The camera focuses and takes a photo when the countdown ends. Manual focus is kept as set. Photo mode only.</string>
+    <string name="monitor_help_tool_self_timer">Press and release the shutter to start. After the countdown, the camera focuses once and takes the selected number of photos, waiting the set interval after each photo. Press again to cancel. Manual focus is kept as set. Photo mode only.</string>
     <string name="remote_focus_diagnostic_start">Start</string>
     <string name="remote_focus_diagnostic_stop">Stop</string>
     <string name="remote_focus_diagnostic_mark">Mark step</string>
