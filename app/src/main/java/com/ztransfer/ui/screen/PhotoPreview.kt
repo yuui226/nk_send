@@ -498,7 +498,34 @@ internal fun PhotoPreviewOverlay(
     var rotationDegrees by remember {
         mutableFloatStateOf(-90f * Math.floorMod(initialRotationQuarterTurns, 4))
     }
-    fun resolvedReviewRotation(file: NikonCamera.FileInfo): Float? {
+    val context = LocalContext.current
+    val orientationPreferences = remember(context) {
+        context.getSharedPreferences("ztransfer", android.content.Context.MODE_PRIVATE)
+    }
+    var albumAutoOrientation by remember(orientationPreferences) {
+        mutableStateOf(review == null &&
+            orientationPreferences.getBoolean("album_preview_match_orientation", false))
+    }
+    var albumOrientationHintVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(albumOrientationHintVisible) {
+        if (albumOrientationHintVisible) {
+            delay(1800)
+            albumOrientationHintVisible = false
+        }
+    }
+    fun setAlbumAutoOrientation(enabled: Boolean) {
+        albumAutoOrientation = enabled
+        albumOrientationHintVisible = enabled
+        orientationPreferences.edit().putBoolean("album_preview_match_orientation", enabled).apply()
+    }
+
+    val autoOrientationEnabled = review?.followPhotoOrientation ?: albumAutoOrientation
+    var cropRestoring by remember { mutableStateOf(false) }
+    fun followsPhotoOrientation(file: NikonCamera.FileInfo): Boolean =
+        review?.followPhotoOrientation ?: (albumAutoOrientation && cropFile == null &&
+            !cropRestoring && file.extension !in VIDEO_EXTENSIONS)
+
+    fun resolvedPhotoRotation(file: NikonCamera.FileInfo): Float? {
         val image = highResolutionBitmaps[file.handle]
             ?: displayedBitmaps[file.handle]
             ?: cameraViewModel.cachedThumbnail(file.handle)
@@ -511,18 +538,17 @@ internal fun PhotoPreviewOverlay(
         )
     }
 
-    fun reviewRotationDegrees(file: NikonCamera.FileInfo): Float {
-        if (review?.followPhotoOrientation != true) return rotationDegrees
-        return resolvedReviewRotation(file) ?: rotationDegrees
+    fun photoRotationDegrees(file: NikonCamera.FileInfo): Float {
+        if (!followsPhotoOrientation(file)) return rotationDegrees
+        return resolvedPhotoRotation(file) ?: rotationDegrees
     }
 
     /** Photo angle is final, or both EXIF and preview loads have finished without one. */
     fun reviewOrientationReady(file: NikonCamera.FileInfo): Boolean {
-        if (review?.followPhotoOrientation != true) return true
         val handle = file.handle
         val exifDone = exifFinished[handle] == true
         if (!com.ztransfer.crop.reviewOrientationSettled(fhdOrientations[handle], exifDone)) return false
-        if (resolvedReviewRotation(file) != null) return true
+        if (resolvedPhotoRotation(file) != null) return true
         val previewDone = fhdUnavailable[handle] == true || highResolutionBitmaps[handle] != null
         return exifDone && previewDone
     }
@@ -571,7 +597,6 @@ internal fun PhotoPreviewOverlay(
     val cropGeometry = remember(cropPreview) { cropPreview?.let { CropEditorGeometry(it.source) } }
     var cropConfirming by remember(cropPreview) { mutableStateOf(false) }
     val cropUiAlpha by animateFloatAsState(if(cropFile!=null) 1f else 0f,tween(180),label="cropTools")
-    var cropRestoring by remember { mutableStateOf(false) }
     fun closeCrop() {
         if (cropFile == null || cropRestoring) return
         val viewport = previewViewport
@@ -837,7 +862,7 @@ internal fun PhotoPreviewOverlay(
         val bitmap = highResolutionBitmaps[file.handle]
             ?: displayedBitmaps[file.handle]
             ?: cameraViewModel.cachedThumbnail(file.handle)
-        startPreviewQueueFlight(bitmap, rotationDegrees) {
+        startPreviewQueueFlight(bitmap, photoRotationDegrees(file)) {
             currentOnTransfer(file)
         }
     }
@@ -1422,14 +1447,14 @@ internal fun PhotoPreviewOverlay(
                             exifFinished = exifFinished[file.handle] == true,
                         ),
                         loadEnabled = deferredLoadsEnabled,
-                        rotationDegrees = reviewRotationDegrees(file),
-                        animateRotation = review?.followPhotoOrientation != true,
-                        // Keep the bitmap hidden until its own angle is known, so it never
-                        // appears in the shared rotation and then turns into place.
-                        holdForOrientation = review?.followPhotoOrientation == true &&
+                        rotationDegrees = photoRotationDegrees(file),
+                        animateRotation = !followsPhotoOrientation(file),
+                        // Review waits for the final angle. Album opening needs its cached
+                        // thumbnail immediately to measure the transition from the grid.
+                        holdForOrientation = review != null && followsPhotoOrientation(file) &&
                             file.extension !in VIDEO_EXTENSIONS &&
                             !reviewOrientationReady(file),
-                        matchPhotoOrientation = review?.followPhotoOrientation == true,
+                        matchPhotoOrientation = followsPhotoOrientation(file),
                         isCurrent = page == pagerState.currentPage,
                         interactive = previewGesturesEnabled,
                         viewportState = if(page==pagerState.currentPage) previewViewport else null,
@@ -1759,6 +1784,15 @@ internal fun PhotoPreviewOverlay(
                 PreviewPhotoActions(photo, previewBurstCollectionPage(previewItems, pagerState.currentPage) != null)
             }
         }
+        val rotationEnabled = !burstTransitionBusy && review?.followPhotoOrientation != true
+        val rotatePhoto: () -> Unit = {
+            if (rotationEnabled) {
+                val nextDegrees = (currentFile?.let(::photoRotationDegrees) ?: rotationDegrees) - 90f
+                if (review == null && albumAutoOrientation) setAlbumAutoOrientation(false)
+                rotationDegrees = nextDegrees
+                onRotationChanged(Math.floorMod((-nextDegrees / 90f).roundToInt(), 4))
+            }
+        }
         PreviewPhotoTools(
             photoActions = photoActions,
             currentHandle = currentHandle,
@@ -1766,11 +1800,13 @@ internal fun PhotoPreviewOverlay(
             inputsEnabled = previewGesturesEnabled && !closing && pagingSettled,
             editEnabled = !burstTransitionBusy && !queueAnimating && !queueGestureActive,
             collapseEnabled = !queueAnimating && !queueGestureActive && queueMotionJob?.isActive != true,
-            rotationEnabled = !burstTransitionBusy && review?.followPhotoOrientation != true,
+            rotationEnabled = rotationEnabled,
             effectsAvailable = photoEffectsViewModel != null,
             effectsEnabled = photoEffectsEnabled,
             isReview = review != null,
             reviewOptions = review,
+            autoOrientationEnabled = autoOrientationEnabled,
+            onAutoOrientationChanged = review?.onFollowPhotoOrientationChanged ?: ::setAlbumAutoOrientation,
             histogramMode = histogramMode,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -1785,23 +1821,19 @@ internal fun PhotoPreviewOverlay(
             onOpenEffects = { file, anchor ->
                 haptics.tick()
                 effectsRequest = PreviewEffectsRequest(
-                    file, anchor, Math.floorMod((-rotationDegrees / 90f).roundToInt(), 4),
+                    file, anchor, Math.floorMod((-photoRotationDegrees(file) / 90f).roundToInt(), 4),
                 )
             },
             onOpenCrop = { file ->
                 haptics.tick()
+                rotationDegrees = photoRotationDegrees(file)
                 cropPlacement = previewPlacement
                 cropInitialScale = previewViewport.scale.floatValue
                 cropInitialOffset = previewViewport.offset.value
                 cropPreview = null; cropFailed = false; cropFile = file
             },
             onHistogramModeChanged = onHistogramModeChanged,
-            onRotate = {
-                val nextDegrees = rotationDegrees - 90f
-                rotationDegrees = nextDegrees
-                // 从连续角度换算持久化方向；快速连点也不依赖父层重组时机。
-                onRotationChanged(Math.floorMod((-nextDegrees / 90f).toInt(), 4))
-            },
+            onRotate = rotatePhoto,
         )
         (currentItem as? PhotoPreviewItem.BurstCollection)?.let { item ->
             Row(
@@ -1864,6 +1896,15 @@ internal fun PhotoPreviewOverlay(
             val editing = cropFile != null
             val enabled = if (editing) cropGeometry?.hasCrop == true && !cropConfirming
                 else previewGesturesEnabled && !burstTransitionBusy && !queueAnimating
+            if (currentItem.file.extension !in VIDEO_EXTENSIONS && !editing) {
+                PreviewRotationButton(
+                    onClick = { if (pagingSettled) rotatePhoto() },
+                    enabled = previewGesturesEnabled && rotationEnabled,
+                    modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding()
+                        .padding(end = 20.dp, bottom = 88.dp)
+                        .graphicsLayer { alpha = progress.value * burstPagerAlpha.value * (1f - cropUiAlpha) },
+                )
+            }
             GlassButton(
                 onClick = {
                     if (editing) {
@@ -1881,7 +1922,9 @@ internal fun PhotoPreviewOverlay(
                             }
                             if (accepted) closeCrop() else cropConfirming = false
                         }
-                    } else currentFile?.let { enqueueFromPreview(it) }
+                    } else if (pagingSettled) {
+                        currentFile?.let { enqueueFromPreview(it) }
+                    }
                 },
                 enabled = enabled,
                 modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding()
@@ -1898,6 +1941,15 @@ internal fun PhotoPreviewOverlay(
                         modifier = Modifier.size(22.dp))
                 }
             }
+        }
+
+        if (review == null) {
+            PreviewHint(
+                visible = albumOrientationHintVisible && cropFile == null && !closing,
+                message = R.string.remote_review_match_orientation_on,
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+                    .padding(horizontal = 16.dp).padding(bottom = 88.dp),
+            )
         }
 
         queueFlightCrop?.let { visual ->
@@ -2009,6 +2061,8 @@ private fun PreviewPhotoTools(
     effectsEnabled: Boolean,
     isReview: Boolean,
     reviewOptions: PhotoReviewOptions?,
+    autoOrientationEnabled: Boolean,
+    onAutoOrientationChanged: (Boolean) -> Unit,
     histogramMode: HistogramMode,
     modifier: Modifier,
     onCollapseBurst: (String) -> Unit,
@@ -2115,16 +2169,20 @@ private fun PreviewPhotoTools(
                                     if (actionInputsEnabled) onHistogramModeChanged(histogramMode.next())
                                 },
                             )
-                            if (reviewOptions != null) {
-                                RemoteReviewOrientationButton(reviewOptions, buttonSize = actionSize)
-                            }
-                            PreviewRotationButton(
-                                buttonSize = actionSize,
-                                enabled = actionInputsEnabled && rotationEnabled,
-                                onClick = {
-                                    if (actionInputsEnabled && rotationEnabled) onRotate()
+                            PreviewAutoOrientationButton(
+                                checked = autoOrientationEnabled,
+                                onCheckedChange = {
+                                    if (isReview || actionInputsEnabled) onAutoOrientationChanged(it)
                                 },
+                                buttonSize = actionSize,
                             )
+                            if (isReview) {
+                                PreviewRotationButton(
+                                    buttonSize = actionSize,
+                                    enabled = actionInputsEnabled && rotationEnabled,
+                                    onClick = onRotate,
+                                )
+                            }
                         }
                         if (verticalTools) {
                             Column(verticalArrangement = Arrangement.spacedBy(actionGap),

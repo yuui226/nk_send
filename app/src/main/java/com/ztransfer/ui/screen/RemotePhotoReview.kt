@@ -393,21 +393,32 @@ internal fun RemotePhotoReview(
                     modifier = Modifier.align(Alignment.Center), color = Color.White)
             }
 
-            androidx.compose.animation.AnimatedVisibility(
+            PreviewHint(
                 visible = hintVisible,
-                enter = androidx.compose.animation.fadeIn(),
-                exit = androidx.compose.animation.fadeOut(),
+                message = hintMessage,
                 modifier = Modifier.align(Alignment.BottomCenter)
                     .padding(horizontal = 16.dp).padding(bottom = if (rotation != 0) 64.dp else 88.dp),
-            ) {
-                GlassHintSurface {
-                    Text(stringResource(hintMessage),
-                        Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                        maxLines = 1,
-                        color = AppTheme.colors.onBackground,
-                        style = androidx.compose.material3.MaterialTheme.typography.labelLarge)
-                }
-            }
+            )
+        }
+    }
+}
+
+@Composable
+internal fun PreviewHint(visible: Boolean, message: Int, modifier: Modifier = Modifier) {
+    androidx.compose.animation.AnimatedVisibility(
+        visible = visible,
+        enter = androidx.compose.animation.fadeIn(),
+        exit = androidx.compose.animation.fadeOut(),
+        modifier = modifier,
+    ) {
+        GlassHintSurface {
+            Text(
+                stringResource(message),
+                Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                maxLines = 1,
+                color = AppTheme.colors.onBackground,
+                style = androidx.compose.material3.MaterialTheme.typography.labelLarge,
+            )
         }
     }
 }
@@ -447,26 +458,27 @@ internal fun RemoteReviewFollowButton(options: PhotoReviewOptions, buttonSize: a
 }
 
 @Composable
-internal fun RemoteReviewOrientationButton(
-    options: PhotoReviewOptions,
+internal fun PreviewAutoOrientationButton(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
     buttonSize: androidx.compose.ui.unit.Dp = 44.dp,
 ) {
     val label = stringResource(R.string.remote_review_match_orientation)
     val activeColor = AppTheme.colors.accentYellow
-    val color = if (options.followPhotoOrientation) activeColor else AppTheme.colors.accentBlue
+    val color = if (checked) activeColor else AppTheme.colors.accentBlue
     Box(Modifier.size(buttonSize)) {
         GlassButton(
             onClick = {
-                options.onFollowPhotoOrientationChanged(!options.followPhotoOrientation)
+                onCheckedChange(!checked)
             },
             modifier = Modifier.fillMaxSize().semantics {
                 contentDescription = label
                 role = androidx.compose.ui.semantics.Role.Switch
-                toggleableState = androidx.compose.ui.state.ToggleableState(options.followPhotoOrientation)
+                toggleableState = androidx.compose.ui.state.ToggleableState(checked)
             },
             shape = androidx.compose.foundation.shape.CircleShape,
             contentPadding = PaddingValues(0.dp),
-            active = options.followPhotoOrientation,
+            active = checked,
             activeColor = activeColor,
             activeOutline = true,
         ) {
