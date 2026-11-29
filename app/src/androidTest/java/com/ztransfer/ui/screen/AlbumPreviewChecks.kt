@@ -45,6 +45,12 @@ internal object AlbumPreviewChecks {
         val crop = activity.getString(R.string.crop_title)
         val histogram = activity.getString(R.string.cd_preview_histogram)
         val rotate = activity.getString(R.string.cd_rotate_photo)
+        val autoDirection = activity.getString(R.string.remote_review_match_orientation)
+        val preferences = activity.getSharedPreferences("ztransfer", android.content.Context.MODE_PRIVATE)
+        val autoDirectionKey = "album_preview_match_orientation"
+        val previousAutoDirection = if (preferences.contains(autoDirectionKey)) {
+            preferences.getBoolean(autoDirectionKey, false)
+        } else null
 
         fun node(label: String): AccessibilityNodeInfo? {
             if (Build.VERSION.SDK_INT >= 33) instrumentation.uiAutomation.clearCache()
@@ -75,6 +81,33 @@ internal object AlbumPreviewChecks {
         fun send(action: Int, downTime: Long, x: Float, y: Float) {
             val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
             try { instrumentation.sendPointerSync(event) } finally { event.recycle() }
+        }
+        fun tapTool(label: String) {
+            val button = bounds(label)
+            val down = SystemClock.uptimeMillis()
+            send(MotionEvent.ACTION_DOWN, down, button.exactCenterX(), button.exactCenterY())
+            send(MotionEvent.ACTION_UP, down, button.exactCenterX(), button.exactCenterY())
+        }
+        fun shownPhotoIsPortrait(): Boolean? {
+            val screenshot = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+            try {
+                val photo = Rect(screenshot.width, screenshot.height, 0, 0)
+                for (y in 0 until screenshot.height step 6) for (x in 0 until screenshot.width step 6) {
+                    val pixel = screenshot.getPixel(x, y)
+                    val red = android.graphics.Color.red(pixel)
+                    val green = android.graphics.Color.green(pixel)
+                    val blue = android.graphics.Color.blue(pixel)
+                    if (red in 62..80 && green in 114..130 && blue in 79..97) {
+                        photo.left = minOf(photo.left, x)
+                        photo.right = maxOf(photo.right, x)
+                        photo.top = minOf(photo.top, y)
+                        photo.bottom = maxOf(photo.bottom, y)
+                    }
+                }
+                return if (photo.width() <= 0 || photo.height() <= 0) null else photo.height() > photo.width()
+            } finally {
+                screenshot.recycle()
+            }
         }
         fun doubleTapImage() {
             val display = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
@@ -114,6 +147,7 @@ internal object AlbumPreviewChecks {
 
         try {
             instrumentation.runOnMainSync {
+                preferences.edit().putBoolean(autoDirectionKey, false).apply()
                 files.forEach { cache.put(it.handle, image) }
                 state.value = original.copy(isConnectedToCamera = false)
                 activity.setContent {
@@ -122,6 +156,7 @@ internal object AlbumPreviewChecks {
                             items = files.map { PhotoPreviewItem.Photo(it) },
                             initialIndex = 0, anchorRect = null, cameraViewModel = camera,
                             hapticsEnabled = false, transfersBusy = false,
+                            initialRotationQuarterTurns = 1,
                             photoEffectsViewModel = transfer,
                             photoEffectsEnabled = effectsEnabled.value,
                             activeProgressFlow = transfer.activeTransferProgress,
@@ -168,10 +203,24 @@ internal object AlbumPreviewChecks {
             check(bounds(effect) == effectBounds) { "Effect button changed position after paging back" }
             checkFixedImageTools(histogramBounds, rotateBounds)
             check(queued.get() == 0 && dismissed.get() == 0) { "Paging triggered an unrelated action" }
+
+            await("Saved manual angle did not display a portrait") { shownPhotoIsPortrait() == true }
+            tapTool(autoDirection)
+            await("Auto orientation reused the saved manual angle without EXIF") {
+                preferences.getBoolean(autoDirectionKey, false) && shownPhotoIsPortrait() == false
+            }
+            tapTool(rotate)
+            await("Manual rotate did not exit auto orientation and turn the displayed photo") {
+                !preferences.getBoolean(autoDirectionKey, true) && shownPhotoIsPortrait() == true
+            }
         } finally {
             instrumentation.runOnMainSync {
                 visible.value = false
                 state.value = original
+                preferences.edit().apply {
+                    if (previousAutoDirection == null) remove(autoDirectionKey)
+                    else putBoolean(autoDirectionKey, previousAutoDirection)
+                }.apply()
                 previousImages.forEach { (handle, previous) ->
                     if (previous == null) cache.remove(handle) else cache.put(handle, previous)
                 }

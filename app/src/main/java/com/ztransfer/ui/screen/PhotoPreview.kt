@@ -60,6 +60,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -150,6 +151,7 @@ import kotlinx.coroutines.flow.map
 // 注意与 CameraViewModel.VIDEO_EXTENSIONS（封面黑边兜底）保持同步。
 private val VIDEO_EXTENSIONS = setOf(".mov", ".mp4")
 private const val PREVIEW_DEFERRED_LOAD_DELAY_MS = 340L
+private const val PREVIEW_ROTATION_DURATION_MS = 220
 private const val FHD_REVEAL_DURATION_MS = 300L
 private const val FHD_REVEAL_FRAME_MS = 16L
 private const val FOUR_GIB_BYTES = 4L * 1024L * 1024L * 1024L
@@ -490,6 +492,7 @@ internal fun PhotoPreviewOverlay(
     // PreviewPage owns thumbnail fallback loading. Publish the actual bitmap it renders so the
     // shared monitor histogram can analyse that exact image without another decode or camera read.
     val displayedBitmaps = remember { mutableStateMapOf<Int, ImageBitmap>() }
+    var displayedAngle by remember(currentHandle) { mutableStateOf<State<Float>?>(null) }
     val exifData = remember { mutableStateMapOf<Int, PhotoExif?>() }
     val exifLoading = remember { mutableStateMapOf<Int, Boolean>() }
     val exifFinished = remember { mutableStateMapOf<Int, Boolean>() }
@@ -521,9 +524,9 @@ internal fun PhotoPreviewOverlay(
 
     val autoOrientationEnabled = review?.followPhotoOrientation ?: albumAutoOrientation
     var cropRestoring by remember { mutableStateOf(false) }
+    var autoCropRotation by remember { mutableStateOf<Float?>(null) }
     fun followsPhotoOrientation(file: NikonCamera.FileInfo): Boolean =
-        review?.followPhotoOrientation ?: (albumAutoOrientation && cropFile == null &&
-            !cropRestoring && file.extension !in VIDEO_EXTENSIONS)
+        review?.followPhotoOrientation ?: (albumAutoOrientation && file.extension !in VIDEO_EXTENSIONS)
 
     fun resolvedPhotoRotation(file: NikonCamera.FileInfo): Float? {
         val image = highResolutionBitmaps[file.handle]
@@ -539,6 +542,9 @@ internal fun PhotoPreviewOverlay(
     }
 
     fun photoRotationDegrees(file: NikonCamera.FileInfo): Float {
+        if (cropFile?.handle == file.handle || (cropRestoring && currentHandle == file.handle)) {
+            autoCropRotation?.let { return it }
+        }
         if (!followsPhotoOrientation(file)) return rotationDegrees
         // Until the photo's orientation is resolved, show the bitmap in its decoded direction.
         return resolvedPhotoRotation(file) ?: 0f
@@ -555,6 +561,9 @@ internal fun PhotoPreviewOverlay(
     }
     val previewViewport=remember(currentHandle) { PreviewViewportState() }
     var previewPlacement by remember(currentHandle) { mutableStateOf<PreviewImagePlacement?>(null) }
+    var readDisplayedPlacement by remember(currentHandle) {
+        mutableStateOf<(() -> PreviewImagePlacement?)?>(null)
+    }
     var cropPlacement by remember { mutableStateOf<PreviewImagePlacement?>(null) }
     var cropBaseScale by remember { mutableFloatStateOf(1f) }
     // The monitor review surface already applies rotated safe-area insets. Only the album
@@ -621,6 +630,7 @@ internal fun PhotoPreviewOverlay(
             } finally {
                 viewport.scale.floatValue = restoreScale
                 viewport.offset.value = restoreOffset
+                autoCropRotation = null
                 cropRestoring = false
             }
         }
@@ -629,7 +639,8 @@ internal fun PhotoPreviewOverlay(
         if (effectsRequest == null) {
             if (cropFile != null) closeCrop()
             else if (!burstTransitionBusy && !cropRestoring && !closing) {
-                closingPlacement = previewPlacement.takeIf { currentFile?.extension !in VIDEO_EXTENSIONS }
+                closingPlacement = (readDisplayedPlacement?.invoke() ?: previewPlacement)
+                    .takeIf { currentFile?.extension !in VIDEO_EXTENSIONS }
                 closing = true
             }
         }
@@ -659,21 +670,23 @@ internal fun PhotoPreviewOverlay(
                             com.ztransfer.crop.CropPreparationException.Reason.PREVIEW_READ)
                     }
                 } else {
-                    val prepared=cameraViewModel.prepareCrop(file,bitmap,fhdOrientations[file.handle],rotationDegrees)
+                    val cropRotation = autoCropRotation ?: rotationDegrees
+                    val prepared=cameraViewModel.prepareCrop(file,bitmap,fhdOrientations[file.handle],cropRotation)
                     val canonicalRotation=com.ztransfer.crop.previewDegreesForExifOrientation(
                         prepared.canonicalOrientation,
                     ) ?: throw com.ztransfer.crop.CropPreparationException(
                         // Mirrored EXIF needs a reflection, not a guessed rotation.
                         com.ztransfer.crop.CropPreparationException.Reason.ORIENTATION,
                     )
-                    val delta=((canonicalRotation-rotationDegrees+540f)%360f+360f)%360f-180f
-                    val correctedRotation=rotationDegrees+delta
+                    val delta=((canonicalRotation-cropRotation+540f)%360f+360f)%360f-180f
+                    val correctedRotation=cropRotation+delta
                     if (delta!=0f) {
                         // Keep the corrected direction on exit, including cancellation during rotation.
                         // Rotation resets zoom/pan, so this becomes the return viewport as well.
                         cropInitialScale=1f
                         cropInitialOffset=Offset.Zero
-                        rotationDegrees=correctedRotation
+                        if (autoCropRotation != null) autoCropRotation = correctedRotation
+                        else rotationDegrees = correctedRotation
                         // Reuse the current FHD texture and its existing rotation animation.
                         delay(240)
                     }
@@ -749,6 +762,7 @@ internal fun PhotoPreviewOverlay(
         mutableStateOf<List<NikonCamera.FileInfo>?>(null)
     }
     var queueFlightRotation by remember { mutableFloatStateOf(0f) }
+    var queueFlightSourcePlacement by remember { mutableStateOf<PreviewImagePlacement?>(null) }
     var queueFlightTarget by remember { mutableStateOf<Rect?>(null) }
     var queueMotionJob by remember { mutableStateOf<Job?>(null) }
     // 连拍展开/收起只驱动 Pager 与合集卡片的图层，不复制位图，也不创建额外页面。
@@ -796,6 +810,7 @@ internal fun PhotoPreviewOverlay(
         queueAnimating = true
         queueFlightProgress = 0f
         queueFlightRotation = rotation
+        queueFlightSourcePlacement = readDisplayedPlacement?.invoke() ?: previewPlacement
         queueFlightTarget = currentQueueTargetBounds
         queueFlightBitmap = bitmap
         queueFlightCrop = cropVisual
@@ -845,6 +860,7 @@ internal fun PhotoPreviewOverlay(
                 queueOffsetY = 0f
                 queueFlightProgress = 0f
                 queueFlightBitmap = null
+                queueFlightSourcePlacement = null
                 queueFlightCrop = null
                 queueFlightBurstFiles = null
                 queueFlightTarget = null
@@ -860,10 +876,11 @@ internal fun PhotoPreviewOverlay(
     fun enqueueFromPreview(file: NikonCamera.FileInfo) {
         // FHD 已经在屏幕上时直接复用；否则复用打开预览所用的缓存缩略图。
         // 先挂载 alpha=0 的影子并预留两帧，再开始飞行，避免首次绘制纹理闪现。
-        val bitmap = highResolutionBitmaps[file.handle]
-            ?: displayedBitmaps[file.handle]
+        val displayedBitmap = displayedBitmaps[file.handle]
+        val bitmap = displayedBitmap ?: highResolutionBitmaps[file.handle]
             ?: cameraViewModel.cachedThumbnail(file.handle)
-        startPreviewQueueFlight(bitmap, photoRotationDegrees(file)) {
+        val angle = displayedAngle?.value?.takeIf { displayedBitmap != null } ?: photoRotationDegrees(file)
+        startPreviewQueueFlight(bitmap, angle) {
             currentOnTransfer(file)
         }
     }
@@ -1447,7 +1464,11 @@ internal fun PhotoPreviewOverlay(
                         holdForOrientation = review != null && followsPhotoOrientation(file) &&
                             file.extension !in VIDEO_EXTENSIONS &&
                             !reviewOrientationReady(file),
-                        matchPhotoOrientation = followsPhotoOrientation(file),
+                        snapPreviewUpgrade = review != null && followsPhotoOrientation(file),
+                        separateThumbnailTransform = review == null,
+                        followThumbnailOrientation = review == null && followsPhotoOrientation(file) &&
+                            autoCropRotation == null,
+                        thumbnailOrientationHint = exifData[file.handle]?.orientation ?: fhdOrientations[file.handle],
                         isCurrent = page == pagerState.currentPage,
                         interactive = previewGesturesEnabled,
                         viewportState = if(page==pagerState.currentPage) previewViewport else null,
@@ -1458,9 +1479,13 @@ internal fun PhotoPreviewOverlay(
                                     openingPlacement == null) openingPlacement = it
                             }
                         },
-                        onDisplayBitmapChanged = { bitmap ->
+                        onDisplayedPlacementAvailable = { readPlacement ->
+                            if (page == pagerState.currentPage) readDisplayedPlacement = readPlacement
+                        },
+                        onDisplayedTextureChanged = { bitmap, angle ->
                             if (bitmap == null) displayedBitmaps.remove(file.handle)
                             else displayedBitmaps[file.handle] = bitmap
+                            displayedAngle = angle
                         },
                         onZoomedChange = { reportedZoomed = it },
                         onTap = {
@@ -1532,7 +1557,7 @@ internal fun PhotoPreviewOverlay(
                         val rootBounds = overlayBounds
                         val targetBounds = queueFlightTarget
                         val sx = viewportWidth / 2f
-                        val sy = previewPlacement?.image?.center?.y ?: (viewportHeight / 2f)
+                        val sy = queueFlightSourcePlacement?.image?.center?.y ?: (viewportHeight / 2f)
                         // 与列表残影完全相同的胶囊落点：承载区右缘向内 28dp、垂直居中。
                         val ex = if (rootBounds != null && targetBounds != null) {
                             targetBounds.right - rootBounds.left - 28.dp.toPx()
@@ -1553,7 +1578,7 @@ internal fun PhotoPreviewOverlay(
 
                         val appear = (p / 0.12f).coerceAtMost(1f)
                         // 起飞时仍能认出当前照片，抵达时收拢到胶囊内部的小卡片尺度。
-                        val startScale = (previewPlacement?.image?.width?.div(rotatedWidth.coerceAtLeast(1f))
+                        val startScale = (queueFlightSourcePlacement?.image?.width?.div(rotatedWidth.coerceAtLeast(1f))
                             ?: (rotationFit * breathingRoom)) * 0.82f
                         val endScale = 18.dp.toPx() /
                             max(rotatedWidth, rotatedHeight).coerceAtLeast(1f)
@@ -1819,7 +1844,7 @@ internal fun PhotoPreviewOverlay(
             },
             onOpenCrop = { file ->
                 haptics.tick()
-                rotationDegrees = photoRotationDegrees(file)
+                autoCropRotation = photoRotationDegrees(file).takeIf { albumAutoOrientation }
                 cropPlacement = previewPlacement
                 cropInitialScale = previewViewport.scale.floatValue
                 cropInitialOffset = previewViewport.offset.value
@@ -2324,7 +2349,7 @@ internal fun SinglePhotoPreviewOverlay(
                 onTap = startClose,
                 comparisonEnabled = comparisonBitmap != null && !closing,
                 onComparisonChange = { comparing = it },
-            ) { imageTransform ->
+            ) { imageTransform, _ ->
                 Image(
                     bitmap = if (comparing) comparisonBitmap ?: bitmap else bitmap,
                     contentDescription = title,
@@ -2776,12 +2801,16 @@ private fun PreviewPage(
     rotationDegrees: Float,
     animateRotation: Boolean = true,
     holdForOrientation: Boolean = false,
-    matchPhotoOrientation: Boolean = false,
+    snapPreviewUpgrade: Boolean = false,
+    separateThumbnailTransform: Boolean = false,
+    followThumbnailOrientation: Boolean = false,
+    thumbnailOrientationHint: Int? = null,
     isCurrent: Boolean,
     interactive: Boolean = true,
     viewportState: PreviewViewportState? = null,
     onPlacementChanged: (PreviewImagePlacement) -> Unit = {},
-    onDisplayBitmapChanged: (ImageBitmap?) -> Unit,
+    onDisplayedPlacementAvailable: (() -> PreviewImagePlacement?) -> Unit,
+    onDisplayedTextureChanged: (ImageBitmap?, State<Float>) -> Unit,
     onZoomedChange: (Boolean) -> Unit,
     onTap: () -> Unit
 ) {
@@ -2803,6 +2832,31 @@ private fun PreviewPage(
         }
     }
 
+    val displayBitmap = fhdBitmap ?: thumbnail
+    val visibleBitmap = if (holdForOrientation) null else displayBitmap
+    // Review can reveal the sharp frame as soon as its angle is ready. Album pages
+    // retain the thumbnail under the FHD fade so the texture cannot hard-cut mid-rotation.
+    val snapToPhoto = snapPreviewUpgrade && fhdBitmap != null
+    val isVideo = file.extension in VIDEO_EXTENSIONS
+    val thumbnailSize = thumbnail?.takeIf { separateThumbnailTransform }?.let {
+        IntSize(it.width, it.height)
+    }
+    val thumbnailRotation = thumbnailSize?.takeIf { followThumbnailOrientation }?.let {
+        com.ztransfer.crop.reviewDisplayRotationDegrees(
+            sourceOrientation = thumbnailOrientationHint,
+            embeddedOrientation = null,
+            width = it.width,
+            height = it.height,
+        ) ?: 0f
+    }
+    val rotation = rememberPreviewRotation(file.handle, rotationDegrees, animateRotation)
+    val thumbnailTarget = thumbnailRotation ?: rotationDegrees
+    val thumbnailAngle = if (thumbnailSize != null) {
+        rememberPreviewRotation(file.handle, thumbnailTarget, animateRotation)
+    } else null
+    val latestRotationTarget by rememberUpdatedState(rotationDegrees)
+    val latestThumbnailTarget by rememberUpdatedState(thumbnailTarget)
+    val latestThumbnailAngle by rememberUpdatedState(thumbnailAngle)
     // FHD 到位后覆盖在缩略图上淡入。缩略图在过渡完成前始终保持不透明，避免两张图
     // 的有效画面边界略有差异时交叉淡出露出背景，视觉上只发生一次连续的“变清晰”。
     var fhdAlpha by remember(file.handle) { mutableFloatStateOf(0f) }
@@ -2814,6 +2868,15 @@ private fun PreviewPage(
                 // FHD 是否可见不能依赖 Compose 动画帧时钟：部分设备上该时钟可能不推进，
                 // Animatable 会一直停在 0，造成 FHD 已加载却始终被透明隐藏。
                 fhdAlpha = 0f
+                if (separateThumbnailTransform) {
+                    // Wait for the angles actually being drawn, including interrupted turns.
+                    awaitPreviewRotationForReveal(
+                        imageAngle = { rotation.value },
+                        imageTarget = { latestRotationTarget },
+                        thumbnailAngle = { latestThumbnailAngle?.value },
+                        thumbnailTarget = { latestThumbnailTarget },
+                    )
+                }
                 val startedAt = SystemClock.uptimeMillis()
                 while (isActive) {
                     val elapsed = SystemClock.uptimeMillis() - startedAt
@@ -2829,15 +2892,14 @@ private fun PreviewPage(
         }
     }
 
-    val displayBitmap = fhdBitmap ?: thumbnail
-    LaunchedEffect(displayBitmap, isCurrent) {
-        if (isCurrent) onDisplayBitmapChanged(displayBitmap)
+    val effectiveFhdAlpha = if (thumbnail == null || snapToPhoto) 1f else fhdAlpha
+    val foregroundIsFhd = fhdBitmap != null && effectiveFhdAlpha >= .5f
+    val renderedBitmap = if (foregroundIsFhd) fhdBitmap else thumbnail
+    val renderedAngle = if (foregroundIsFhd) rotation else thumbnailAngle ?: rotation
+    LaunchedEffect(renderedBitmap, renderedAngle, holdForOrientation, isCurrent) {
+        if (isCurrent) onDisplayedTextureChanged(renderedBitmap.takeUnless { holdForOrientation }, renderedAngle)
     }
-    val visibleBitmap = if (holdForOrientation) null else displayBitmap
-    // Thumbnail pixels and the unrotated FHD often need different angles. Showing the
-    // sharp frame immediately avoids turning the thumbnail while it is still visible.
-    val snapToPhoto = matchPhotoOrientation && fhdBitmap != null
-    val isVideo = file.extension in VIDEO_EXTENSIONS
+
     ZoomablePreviewViewport(
         modifier = modifier.padding(bottom=bottomInset),
         imageTop = imageTop,
@@ -2848,17 +2910,18 @@ private fun PreviewPage(
         externalState = viewportState,
         onPlacementChanged = onPlacementChanged,
         rotationDegrees = rotationDegrees,
-        animateRotation = animateRotation,
+        displayAngle = rotation,
+        alternateImageSize = thumbnailSize,
+        alternateDisplayAngle = thumbnailAngle,
+        preferAlternatePlacement = !foregroundIsFhd,
+        onDisplayedPlacementAvailable = onDisplayedPlacementAvailable,
         isCurrent = isCurrent,
         zoomEnabled = interactive && isCurrent && !isVideo && displayBitmap != null,
         tapWhenZoomed = tapWhenZoomed,
         onZoomedChange = onZoomedChange,
         onTap = { if(interactive) onTap() },
-    ) { imageTransform ->
+    ) { imageTransform, thumbnailTransform ->
         val thumb = thumbnail  // 本地变量，delegate 属性无法被编译器 smart cast
-        // 若 FHD 比缩略图先到，直接显示 FHD；不能等待 LaunchedEffect 下一帧再 snap，
-        // 否则仍会产生一帧全透明图片区。
-        val effectiveFhdAlpha = if (thumb == null || snapToPhoto) 1f else fhdAlpha
         val anyLoading = isLoadingFhd || (!noThumb && thumbnail == null)
         when {
             holdForOrientation -> Unit
@@ -2908,26 +2971,24 @@ private fun PreviewPage(
                 }
             }
             visibleBitmap != null -> {
-                // 图像栈（缩略图淡出 + FHD 淡入）统一套用缩放/平移变换。
-                Box(modifier = imageTransform) {
-                    if (!snapToPhoto && thumb != null && (fhdBitmap == null || effectiveFhdAlpha < 1f)) {
-                        Image(
-                            bitmap = thumb,
-                            contentDescription = file.fileName.takeIf { fhdBitmap == null },
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                    if (fhdBitmap != null) {
-                        Image(
-                            bitmap = fhdBitmap,
-                            contentDescription = file.fileName,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize(),
-                            alpha = effectiveFhdAlpha
-                        )
-                    }
-
+                // Keep each texture in its own coordinate space. A camera may already
+                // have rotated its thumbnail while leaving the FHD pixels unrotated.
+                if (!snapToPhoto && thumb != null && (fhdBitmap == null || effectiveFhdAlpha < 1f)) {
+                    Image(
+                        bitmap = thumb,
+                        contentDescription = file.fileName.takeIf { fhdBitmap == null },
+                        contentScale = ContentScale.Fit,
+                        modifier = thumbnailTransform ?: imageTransform,
+                    )
+                }
+                if (fhdBitmap != null) {
+                    Image(
+                        bitmap = fhdBitmap,
+                        contentDescription = file.fileName,
+                        contentScale = ContentScale.Fit,
+                        modifier = imageTransform,
+                        alpha = effectiveFhdAlpha,
+                    )
                 }
             }
             anyLoading -> if (showLoadingSpinner) CircularProgressIndicator(color = AccentBlue, modifier = Modifier.size(32.dp))
@@ -2935,6 +2996,51 @@ private fun PreviewPage(
             else -> if (showLoadingSpinner) CircularProgressIndicator(color = AccentBlue, modifier = Modifier.size(32.dp))
         }
     }
+}
+
+private data class PreviewRenderGeometry(
+    val size: androidx.compose.ui.geometry.Size,
+    val scale: Float,
+    val baseCenter: Offset,
+)
+
+private fun previewAnglesMatch(rendered: Float, target: Float): Boolean =
+    abs(com.ztransfer.crop.nearestRotationDegrees(rendered, target) - rendered) < .1f
+
+internal suspend fun awaitPreviewRotationForReveal(
+    imageAngle: () -> Float,
+    imageTarget: () -> Float,
+    thumbnailAngle: () -> Float?,
+    thumbnailTarget: () -> Float,
+) {
+    androidx.compose.runtime.snapshotFlow {
+        val thumbAngle = thumbnailAngle()
+        previewAnglesMatch(imageAngle(), imageTarget()) &&
+            (thumbAngle == null || previewAnglesMatch(thumbAngle, thumbnailTarget()))
+    }.first { it }
+}
+
+internal suspend fun Animatable<Float, androidx.compose.animation.core.AnimationVector1D>.turnPreviewTo(
+    target: Float,
+) {
+    animateTo(
+        com.ztransfer.crop.nearestRotationDegrees(value, target),
+        tween(PREVIEW_ROTATION_DURATION_MS),
+    )
+}
+
+@Composable
+private fun rememberPreviewRotation(stateKey: Any, target: Float, animated: Boolean): State<Float> {
+    val rotation = remember(stateKey) { Animatable(target) }
+    LaunchedEffect(rotation, target, animated) {
+        if (animated) {
+            rotation.turnPreviewTo(target)
+        } else {
+            rotation.snapTo(target)
+        }
+    }
+    val immediateRotation = rememberUpdatedState(target)
+    return if (animated) rotation.asState() else immediateRotation
 }
 
 /**
@@ -2959,22 +3065,14 @@ private fun ZoomablePreviewViewport(
     tapWhenZoomed: Boolean = false,
     comparisonEnabled: Boolean = false,
     onComparisonChange: (Boolean) -> Unit = {},
-    animateRotation: Boolean = true,
-    content: @Composable BoxScope.(Modifier) -> Unit,
+    displayAngle: State<Float>? = null,
+    alternateImageSize: IntSize? = null,
+    alternateDisplayAngle: State<Float>? = null,
+    preferAlternatePlacement: Boolean = false,
+    onDisplayedPlacementAvailable: ((() -> PreviewImagePlacement?) -> Unit)? = null,
+    content: @Composable BoxScope.(Modifier, Modifier?) -> Unit,
 ) {
-    // Matching a photo lands on its angle immediately. Turning that off animates from the
-    // settled angle back to the shared rotation; the manual rotate button uses the same tween.
-    val rotationAnim = remember { Animatable(rotationDegrees) }
-    LaunchedEffect(rotationDegrees, animateRotation) {
-        if (animateRotation) {
-            rotationAnim.animateTo(
-                com.ztransfer.crop.nearestRotationDegrees(rotationAnim.value, rotationDegrees),
-                tween(220),
-            )
-        }
-        else rotationAnim.snapTo(rotationDegrees)
-    }
-    val displayRotation = if (animateRotation) rotationAnim.value else rotationDegrees
+    val rotation = displayAngle ?: rememberPreviewRotation(stateKey, rotationDegrees, animated = true)
     val comparisonHaptics = if (comparisonEnabled) rememberHaptics(LocalHapticsEnabled.current) else null
     val latestOnComparisonChange by rememberUpdatedState(onComparisonChange)
     val localState=remember(stateKey) { PreviewViewportState() }
@@ -3036,11 +3134,17 @@ private fun ZoomablePreviewViewport(
         val targetAbsSin = abs(sin(targetRotationRadians)).toFloat()
         val targetBoundsWidth = baseImageW * targetAbsCos + baseImageH * targetAbsSin
         val targetBoundsHeight = baseImageW * targetAbsSin + baseImageH * targetAbsCos
-        val fittedViewportWidth = with(LocalDensity.current) {
-            (viewportW - if (imageTop != null) {
-                if ((imageAspect ?: 1f) < 1f) 40.dp.toPx() else 24.dp.toPx()
-            } else 0f).coerceAtLeast(1f)
+        val density = LocalDensity.current
+        val normalTopPx = with(density) { infoBottom.toPx() }
+        // Three crop rows are 128dp; the normal action row already reserves 44dp.
+        val cropExtraPx = with(density) { 84.dp.toPx() }
+        fun fittedWidth(portraitWeight: Float): Float = with(density) {
+            (viewportW - if (imageTop != null) (24.dp + 16.dp * portraitWeight).toPx() else 0f)
+                .coerceAtLeast(1f)
         }
+        val targetPortraitWeight = if ((imageAspect ?: 1f) < 1f) 1f else 0f
+        val targetLandscapeWeight = if ((imageAspect ?: 0f) > 1f) 1f else 0f
+        val fittedViewportWidth = fittedWidth(targetPortraitWeight)
         val targetRotationFit = if (
             targetBoundsWidth > 0f && targetBoundsHeight > 0f && viewportW > 0f && viewportH > 0f
         ) {
@@ -3049,24 +3153,22 @@ private fun ZoomablePreviewViewport(
             1f
         }
         val targetBreathingRoom = 1f
-        val density = LocalDensity.current
-        val cropTopPx = with(density) {
-            imageTop?.let { (it + if ((imageAspect ?: 0f) > 1f) 60.dp else 0.dp).toPx() }
-        }
-        val normalTopPx = with(density) { infoBottom.toPx() }
-        // Three crop rows are 128dp; the normal action row already reserves 44dp.
-        val cropExtraPx = with(density) { 84.dp.toPx() }
-        fun layoutFor(height: Float): PreviewPhotoLayout = if (cropTopPx == null)
-            PreviewPhotoLayout(1f, viewportH / 2f)
-        else {
-            val layout = previewPhotoLayout(viewportH, height, normalTopPx, cropTopPx, cropExtraPx, cropProgress,
-                cropTopAlignment = if ((imageAspect ?: 0f) > 1f) .5f else 1f)
-            // Lift normal portrait previews slightly, without crossing the information area.
-            val lift = if ((imageAspect ?: 1f) < 1f)
-                minOf(with(density) { 12.dp.toPx() } * (1f - cropProgress),
-                    (layout.centerY - height * layout.scale / 2f - normalTopPx).coerceAtLeast(0f))
-            else 0f
-            layout.copy(centerY = layout.centerY - lift)
+        fun layoutFor(
+            height: Float,
+            portraitWeight: Float = targetPortraitWeight,
+            landscapeWeight: Float = targetLandscapeWeight,
+        ): PreviewPhotoLayout {
+            val top = imageTop ?: return PreviewPhotoLayout(1f, viewportH / 2f)
+            val cropTopPx = with(density) { (top + 60.dp * landscapeWeight).toPx() }
+            val layout = previewPhotoLayout(
+                viewportH, height, normalTopPx, cropTopPx, cropExtraPx, cropProgress,
+                cropTopAlignment = 1f - .5f * landscapeWeight,
+            )
+            val lift = minOf(
+                with(density) { 12.dp.toPx() } * (1f - cropProgress) * portraitWeight,
+                (layout.centerY - height * layout.scale / 2f - normalTopPx).coerceAtLeast(0f),
+            )
+            return layout.copy(centerY = layout.centerY - lift)
         }
         val photoLayout = layoutFor(targetBoundsHeight * targetRotationFit * targetBreathingRoom)
         val topFit = photoLayout.scale
@@ -3205,28 +3307,80 @@ private fun ZoomablePreviewViewport(
                 },
             contentAlignment = Alignment.Center,
         ) {
-            val imageTransform = Modifier
+            fun renderGeometry(aspect: Float?, angle: Float): PreviewRenderGeometry? {
+                if (aspect == null || viewportW <= 0f || viewportH <= 0f) return null
+                val imageWidth = min(viewportW, viewportH * aspect)
+                val imageHeight = min(viewportH, viewportW / aspect)
+                val radians = Math.toRadians(angle.toDouble())
+                val absCos = abs(cos(radians)).toFloat()
+                val absSin = abs(sin(radians)).toFloat()
+                val boundsWidth = imageWidth * absCos + imageHeight * absSin
+                val boundsHeight = imageWidth * absSin + imageHeight * absCos
+                val quarterTurnWeight = absSin * absSin
+                val portraitWeight = when {
+                    aspect == 1f -> 0f
+                    aspect < 1f -> 1f - quarterTurnWeight
+                    else -> quarterTurnWeight
+                }
+                val landscapeWeight = if (aspect == 1f) 0f else 1f - portraitWeight
+                val fit = min(fittedWidth(portraitWeight) / boundsWidth, viewportH / boundsHeight)
+                val layout = layoutFor(boundsHeight * fit, portraitWeight, landscapeWeight)
+                val drawScale = scale * fit * layout.scale
+                return PreviewRenderGeometry(
+                    size = androidx.compose.ui.geometry.Size(boundsWidth * drawScale, boundsHeight * drawScale),
+                    scale = drawScale,
+                    baseCenter = Offset(viewportW / 2f, layout.centerY),
+                )
+            }
+            fun readPlacement(aspect: Float?, angle: Float): PreviewImagePlacement? {
+                val geometry = renderGeometry(aspect, angle) ?: return null
+                val center = geometry.baseCenter + offset
+                val halfWidth = geometry.size.width / 2f
+                val halfHeight = geometry.size.height / 2f
+                return PreviewImagePlacement(
+                    Rect(center.x - halfWidth, center.y - halfHeight, center.x + halfWidth, center.y + halfHeight),
+                    androidx.compose.ui.geometry.Size(viewportW, viewportH), angle, geometry.baseCenter, cropProgress,
+                )
+            }
+            fun imageTransform(aspect: Float?, angleState: State<Float>): Modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    val angle = Math.toRadians(displayRotation.toDouble())
-                    val absCos = abs(cos(angle)).toFloat()
-                    val absSin = abs(sin(angle)).toFloat()
-                    val boundsWidth = baseImageW * absCos + baseImageH * absSin
-                    val boundsHeight = baseImageW * absSin + baseImageH * absCos
-                    val rotationFit = if (boundsWidth > 0f && boundsHeight > 0f) {
-                        min(fittedViewportWidth / boundsWidth, viewportH / boundsHeight)
+                    val angle = angleState.value
+                    val geometry = renderGeometry(aspect, angle)
+                    if (geometry != null) {
+                        scaleX = geometry.scale
+                        scaleY = scaleX
+                        translationX = offset.x
+                        translationY = offset.y + geometry.baseCenter.y - viewportH / 2f
+                        rotationZ = angle
                     } else {
-                        1f
+                        scaleX = 1f
+                        scaleY = 1f
+                        translationX = 0f
+                        translationY = 0f
+                        rotationZ = 0f
                     }
-                    val portraitBreathingRoom = 1f
-                    val animatedLayout = layoutFor(boundsHeight * rotationFit * portraitBreathingRoom)
-                    scaleX = scale * rotationFit * portraitBreathingRoom * animatedLayout.scale
-                    scaleY = scaleX
-                    translationX = offset.x
-                    translationY = offset.y + animatedLayout.centerY - viewportH / 2f
-                    rotationZ = displayRotation
                 }
-            content(imageTransform)
+            val alternateAspect = alternateImageSize?.takeIf { it.width > 0 && it.height > 0 }?.let {
+                it.width.toFloat() / it.height.toFloat()
+            }
+            if (isCurrent && onDisplayedPlacementAvailable != null) {
+                SideEffect {
+                    onDisplayedPlacementAvailable {
+                        if (preferAlternatePlacement && alternateAspect != null && alternateDisplayAngle != null) {
+                            readPlacement(alternateAspect, alternateDisplayAngle.value)
+                        } else {
+                            readPlacement(rawAspect, rotation.value)
+                        }
+                    }
+                }
+            }
+            content(
+                imageTransform(rawAspect, rotation),
+                if (alternateAspect != null && alternateDisplayAngle != null) {
+                    imageTransform(alternateAspect, alternateDisplayAngle)
+                } else null,
+            )
         }
     }
 }
