@@ -4,6 +4,8 @@ import android.content.Intent
 import android.os.SystemClock
 import android.provider.Settings
 import android.widget.Toast
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
@@ -175,6 +177,7 @@ fun HomeScreen(
     onConnectionCelebrationFinished: () -> Unit,
     onOpenLocalPhotoEffects: () -> Unit,
     localPhotoEffectsEnabled: Boolean = true,
+    showNotificationHint: Boolean = false,
 ) {
     val state by remember(viewModel) {
         viewModel.state
@@ -480,6 +483,7 @@ fun HomeScreen(
                 296.dp
             }
             val horizontalPadding = if (maxWidth < 360.dp) 14.dp else 20.dp
+            val toolbarHeight = 56.dp
             val cardSpacing = 12.dp
             val gpsSpacing = 10.dp
             // The GPS control is a standalone wheel (no extra card frame/padding).
@@ -489,13 +493,37 @@ fun HomeScreen(
             // Keep one proportional rule for every screen size; the available room itself
             // naturally shrinks on compact displays, so a separate compact branch is unnecessary.
             val spacerWeight = 0.28f
-            val spacerRoom = (maxHeight - 56.dp - cardHeight - 62.dp).coerceAtLeast(0.dp)
+            val spacerRoom = (maxHeight - toolbarHeight - cardHeight - 62.dp).coerceAtLeast(0.dp)
             val topSpacerHeight = spacerRoom * (spacerWeight / (spacerWeight + 1f))
             // Lift the complete connection scene while leaving the bottom workspace entry in
             // place. Derive the lift from the same proportional spacer as the cards, so the
             // expanded GPS detail gets a little more lower breathing room without hard-coded
             // large/small-screen offsets.
             val connectionSceneLift = topSpacerHeight * 0.06f
+
+            // The hint ends above the cards and takes no space in the connection layout.
+            Box(
+                modifier = Modifier.fillMaxWidth().height(toolbarHeight + topSpacerHeight - connectionSceneLift)
+                    .padding(horizontal = horizontalPadding, vertical = 8.dp),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                AnimatedVisibility(
+                    visible = showNotificationHint,
+                    enter = fadeIn(tween(200)) + scaleIn(initialScale = 0.96f, animationSpec = tween(200)),
+                    exit = fadeOut(tween(260)),
+                ) {
+                    GlassHintSurface {
+                        Text(
+                            text = stringResource(R.string.notification_permission_first_launch_hint),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+            }
 
             Column(
                 modifier = Modifier
@@ -504,7 +532,7 @@ fun HomeScreen(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 // 给原有顶栏留空间；确认模式后卡片退场，仅模式图标飞向屏幕上方。
-                Spacer(Modifier.height(56.dp))
+                Spacer(Modifier.height(toolbarHeight))
                 // Keep the cards' top edge fixed when GPS details expand downward.
                 Spacer(Modifier.height(topSpacerHeight))
 

@@ -68,6 +68,7 @@ internal fun RemoteSelfTimerPanel(
                 compact = true,
             )
             val editable = settings.enabled && !closing
+            val isSeries = isRemoteSelfTimerSeries(settings.shotCount)
             TimerParameterWheel(
                 stringResource(R.string.remote_self_timer_delay_label), remoteSelfTimerOptions,
                 settings.countdownSeconds, R.string.remote_self_timer_seconds, editable, onDetent,
@@ -79,7 +80,7 @@ internal fun RemoteSelfTimerPanel(
                 { onSettingsChanged(settings.copy(shotCount = it)) },
             )
             AnimatedContent(
-                targetState = settings.shotCount > 1,
+                targetState = isSeries,
                 transitionSpec = { panelContentSizeTransition() },
                 contentAlignment = Alignment.TopStart,
                 modifier = Modifier.fillMaxWidth().clipToBounds(),
@@ -89,7 +90,7 @@ internal fun RemoteSelfTimerPanel(
                     TimerParameterWheel(
                         stringResource(R.string.remote_self_timer_interval_label), remoteSelfTimerIntervals,
                         settings.intervalSeconds, R.string.remote_self_timer_seconds,
-                        editable && settings.shotCount > 1, onDetent,
+                        editable && isSeries, onDetent,
                         { onSettingsChanged(settings.copy(intervalSeconds = it)) },
                     )
                 } else Box(Modifier.fillMaxWidth())
@@ -108,7 +109,10 @@ private fun TimerParameterWheel(
     onDetent: () -> Unit,
     onValueCommitted: (Int) -> Unit,
 ) {
-    val optionLabels = options.associateWith { stringResource(optionFormat, it) }
+    val optionLabels = options.associateWith {
+        if (it == REMOTE_SELF_TIMER_UNLIMITED) stringResource(R.string.remote_self_timer_unlimited)
+        else stringResource(optionFormat, it)
+    }
     Row(
         Modifier.fillMaxWidth().padding(top = 4.dp, start = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -185,14 +189,16 @@ internal fun RemoteSelfTimerCountdown(
 
 @Composable
 internal fun RemoteSelfTimerProgress(
-    completedShots: Int,
+    processedShots: Int,
     totalShots: Int,
     modifier: Modifier = Modifier,
 ) {
     GlassHintSurface(modifier = modifier) {
         AnimatedQueuePillValue(
-            text = stringResource(R.string.remote_self_timer_progress, completedShots, totalShots),
-            value = completedShots.toLong(),
+            text = if (totalShots == REMOTE_SELF_TIMER_UNLIMITED) {
+                stringResource(R.string.remote_self_timer_unlimited_progress, processedShots)
+            } else stringResource(R.string.remote_self_timer_progress, processedShots, totalShots),
+            value = processedShots.toLong(),
             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
             color = AppTheme.colors.accentBlue,
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 11.sp),

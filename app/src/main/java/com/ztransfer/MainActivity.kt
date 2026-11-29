@@ -140,29 +140,16 @@ class MainActivity : ComponentActivity() {
                 LocalConfiguration provides localeContext.configuration,
             ) {
                 ZTransferTheme(themeMode = transferState.themeMode, skinPreset = transferState.skinPreset) {
-                    Box(Modifier.fillMaxSize()) {
-                        MainScreen(transferViewModel)
-                        var hintVisible by remember { mutableStateOf(showFirstLaunchNotificationHint) }
-                        LaunchedEffect(showFirstLaunchNotificationHint) {
-                            if (!showFirstLaunchNotificationHint) return@LaunchedEffect
-                            // 先让居中气泡绘制一帧，再呼出系统权限框。
-                            withFrameNanos { }
-                            requestNotificationPermissionIfNeeded()
-                            delay(FIRST_LAUNCH_HINT_DURATION_MS)
-                            hintVisible = false
-                        }
-                        AnimatedVisibility(
-                            visible = hintVisible,
-                            enter = fadeIn(tween(200)) +
-                                scaleIn(initialScale = 0.96f, animationSpec = tween(200)),
-                            exit = fadeOut(tween(260)),
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .padding(horizontal = 24.dp)
-                        ) {
-                            FirstLaunchNotificationHint()
-                        }
+                    var hintVisible by remember { mutableStateOf(showFirstLaunchNotificationHint) }
+                    LaunchedEffect(showFirstLaunchNotificationHint) {
+                        if (!showFirstLaunchNotificationHint) return@LaunchedEffect
+                        // Give the home hint a frame before opening the system permission dialog.
+                        withFrameNanos { }
+                        requestNotificationPermissionIfNeeded()
+                        delay(FIRST_LAUNCH_HINT_DURATION_MS)
+                        hintVisible = false
                     }
+                    MainScreen(transferViewModel, showNotificationHint = hintVisible)
                 }
             }
         }
@@ -355,22 +342,6 @@ internal fun shouldShowFirstLaunchNotificationHint(
     firstLaunch: Boolean,
     permissionGranted: Boolean
 ): Boolean = sdkInt >= Build.VERSION_CODES.TIRAMISU && firstLaunch && !permissionGranted
-
-@Composable
-private fun FirstLaunchNotificationHint() {
-    val colors = AppTheme.colors
-    GlassHintSurface(
-        modifier = Modifier.widthIn(max = 380.dp),
-    ) {
-        Text(
-            text = stringResource(R.string.notification_permission_first_launch_hint),
-            textAlign = TextAlign.Center,
-            style = MaterialTheme.typography.labelLarge,
-            color = colors.onBackground,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
-        )
-    }
-}
 
 /** Shared bottom glass bubble for lightweight, non-blocking action feedback. */
 @Composable
@@ -600,7 +571,8 @@ internal fun SharedQueueControls(
 }
 
 @Composable
-fun MainScreen(transferViewModel: TransferViewModel) {
+fun MainScreen(transferViewModel: TransferViewModel, showNotificationHint: Boolean = false) {
+    val notificationHintVisible by rememberUpdatedState(showNotificationHint)
     val navController = rememberNavController()
     val cameraViewModel: CameraViewModel = viewModel()
     var staReconnectHintVisible by remember { mutableStateOf(false) }
@@ -852,6 +824,7 @@ fun MainScreen(transferViewModel: TransferViewModel) {
                     HomeWorkspacePager(
                         cameraViewModel = cameraViewModel,
                         transferViewModel = transferViewModel,
+                        showNotificationHint = notificationHintVisible,
                         onConnectionCelebrationFinished = {
                             // 由成功动画自身通知结束，避免系统动画倍率改变后固定 delay
                             // 提前切页。断线或已经离开连接页时丢弃迟到回调。

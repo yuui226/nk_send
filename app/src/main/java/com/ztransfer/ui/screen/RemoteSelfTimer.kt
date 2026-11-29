@@ -17,6 +17,11 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal const val REMOTE_SELF_TIMER_UNLIMITED = -1
+
+internal fun isRemoteSelfTimerSeries(shotCount: Int): Boolean =
+    shotCount > 1 || shotCount == REMOTE_SELF_TIMER_UNLIMITED
+
 /**
  * One countdown, focus and capture operation, owned by the remote screen's main-thread scope.
  * Call [start] and [cancel] on that same thread. The focus callback must have a bounded timeout:
@@ -38,7 +43,7 @@ internal class RemoteSelfTimer(
 
     var totalShots by mutableIntStateOf(0)
         private set
-    var completedShots by mutableIntStateOf(0)
+    var processedShots by mutableIntStateOf(0)
         private set
 
     private var generation = 0L
@@ -53,14 +58,15 @@ internal class RemoteSelfTimer(
         shotCount: Int = 1,
         intervalSeconds: Int = 1,
     ): Boolean {
-        require(seconds >= 0 && shotCount >= 1 && intervalSeconds >= 1)
+        require(seconds >= 0 && intervalSeconds >= 1)
+        require(shotCount >= 1 || shotCount == REMOTE_SELF_TIMER_UNLIMITED)
         if (active || !scope.isActive || !isValid()) return false
 
         // Reserve synchronously, before launch can dispatch, so two shutter taps cannot queue shots.
         active = true
         remainingSeconds = seconds
         totalShots = shotCount
-        completedShots = 0
+        processedShots = 0
         val request = ++generation
         val deadline = nowMillis() + seconds * 1_000L
         val task = scope.launch(start = CoroutineStart.LAZY) {
@@ -80,19 +86,20 @@ internal class RemoteSelfTimer(
             }
             try {
                 if (!awaitDeadline(deadline)) return@launch
-                focusing = true
-                val focused = withContext(NonCancellable) { focus() }
-                currentCoroutineContext().ensureActive()
-                focusing = false
-                if (!focused || !requestIsValid()) return@launch
-                repeat(shotCount) {
+                val unlimited = shotCount == REMOTE_SELF_TIMER_UNLIMITED
+                while (unlimited || processedShots < shotCount) {
                     if (!requestIsValid()) return@launch
                     currentCoroutineContext().ensureActive()
-                    capture()
+                    focusing = true
+                    val focused = withContext(NonCancellable) { focus() }
+                    currentCoroutineContext().ensureActive()
+                    focusing = false
+                    if (!requestIsValid()) return@launch
+                    if (focused) capture()
                     currentCoroutineContext().ensureActive()
                     if (!requestIsValid()) return@launch
-                    completedShots++
-                    if (completedShots < shotCount &&
+                    processedShots++
+                    if ((unlimited || processedShots < shotCount) &&
                         !awaitDeadline(nowMillis() + intervalSeconds * 1_000L)
                     ) return@launch
                 }
@@ -111,7 +118,7 @@ internal class RemoteSelfTimer(
                 remainingSeconds = 0
                 focusing = false
                 totalShots = 0
-                completedShots = 0
+                processedShots = 0
                 active = false
             }
         }

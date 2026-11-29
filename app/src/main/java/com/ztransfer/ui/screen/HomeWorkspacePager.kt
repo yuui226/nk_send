@@ -73,6 +73,7 @@ fun HomeWorkspacePager(
     cameraViewModel: CameraViewModel,
     transferViewModel: TransferViewModel,
     onConnectionCelebrationFinished: () -> Unit,
+    showNotificationHint: Boolean = false,
 ) {
     val pagerState = rememberPagerState(pageCount = { 2 })
     val scope = rememberCoroutineScope()
@@ -265,6 +266,7 @@ fun HomeWorkspacePager(
                     }
                 },
                 localPhotoEffectsEnabled = !gpsEnabled,
+                showNotificationHint = showNotificationHint,
             )
             LOCAL_EFFECTS_PAGE -> if (releaseLocalWorkspace) {
                 Box(Modifier.fillMaxSize())

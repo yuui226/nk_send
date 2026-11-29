@@ -51,8 +51,15 @@ internal enum class WaveformMode { OFF, LUMA, RGB;
 }
 
 internal val remoteSelfTimerOptions = listOf(0, 2, 3, 5, 10, 30)
-internal val remoteSelfTimerShotCounts = (1..9).toList()
-internal val remoteSelfTimerIntervals = listOf(1, 2, 3, 5, 10)
+private val finiteRemoteSelfTimerShotCounts = listOf(1, 3, 5, 10, 20)
+internal val remoteSelfTimerShotCounts = finiteRemoteSelfTimerShotCounts + REMOTE_SELF_TIMER_UNLIMITED
+
+private fun savedRemoteSelfTimerShotCount(value: Int): Int = when {
+    value in remoteSelfTimerShotCounts -> value
+    value in 2..9 -> finiteRemoteSelfTimerShotCounts.minBy { kotlin.math.abs(it - value) }
+    else -> 1
+}
+internal val remoteSelfTimerIntervals = listOf(1, 2, 3, 5, 10, 30, 60)
 
 internal data class RemoteSelfTimerSettings(
     val enabled: Boolean,
@@ -113,8 +120,7 @@ internal class RemoteToolPreferences(private val prefs: SharedPreferences) {
             countdownSeconds = savedTimerSeconds.takeIf {
                 it in remoteSelfTimerOptions && (it > 0 || prefs.contains("remote_self_timer_enabled"))
             } ?: 3,
-            shotCount = prefs.getInt("remote_self_timer_shots", 1)
-                .takeIf { it in remoteSelfTimerShotCounts } ?: 1,
+            shotCount = savedRemoteSelfTimerShotCount(prefs.getInt("remote_self_timer_shots", 1)),
             intervalSeconds = prefs.getInt("remote_self_timer_interval", 1)
                 .takeIf { it in remoteSelfTimerIntervals } ?: 1,
         ),

@@ -36,7 +36,7 @@
     <string name="camera_session_channel_name">Wireless camera connection</string>
     <string name="camera_session_notification_title">Wireless camera connected</string>
     <string name="camera_session_notification_text">ZTransfer is keeping the wireless camera session active</string>
-    <string name="notification_permission_first_launch_hint">Notification access keeps ZTransfer running. No other notifications will be sent, so you can safely enable it.</string>
+    <string name="notification_permission_first_launch_hint">Allow notifications to stay connected</string>
 
     <!-- Home / connection -->
     <string name="usb_unknown_error">Unknown USB error</string>
@@ -699,10 +699,13 @@
     <string name="remote_self_timer_count_label">Shots</string>
     <string name="remote_self_timer_interval_label">Shot interval</string>
     <string name="remote_self_timer_shots_format">%1$d shots</string>
+    <string name="remote_self_timer_unlimited">Unlimited</string>
+    <string name="remote_self_timer_unlimited_progress">%1$d/Unlimited</string>
     <string name="remote_self_timer_progress">%1$d/%2$d</string>
     <string name="remote_self_timer_focus_failed">Focus failed. Please try again.</string>
     <string name="remote_self_timer_capture_failed">Capture failed. Please try again.</string>
-    <string name="monitor_help_tool_self_timer">Press and release the shutter to start. After the countdown, the camera focuses once and takes the selected number of photos, waiting the set interval after each photo. Press again to cancel. Manual focus is kept as set. Photo mode only.</string>
+    <string name="remote_self_timer_focus_skipped">Focus failed. Shot skipped.</string>
+    <string name="monitor_help_tool_self_timer">Press and release the shutter to start. After the countdown, the camera focuses before each trigger and skips the shot if focus fails. The interval starts after each trigger attempt or skipped shot. Select Unlimited to keep shooting. Press the shutter again to stop. Manual focus is kept as set. Photo mode only.</string>
     <string name="remote_focus_diagnostic_start">Start</string>
     <string name="remote_focus_diagnostic_stop">Stop</string>
     <string name="remote_focus_diagnostic_mark">Mark step</string>

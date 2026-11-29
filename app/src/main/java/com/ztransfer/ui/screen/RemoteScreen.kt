@@ -1841,9 +1841,6 @@ private fun RemoteContent(
     suspend fun capturePhoto(
         expectedCamera: NikonCamera,
         waitForFocus: Job? = null,
-        stillValid: () -> Boolean = { true },
-        delayed: Boolean = false,
-        requireConfirmation: Boolean = false,
     ): Boolean = coroutineScope {
             try {
                 // 快速松手时 AF 可能仍在轮询 DeviceReady。先收完对焦事务，
@@ -1851,7 +1848,7 @@ private fun RemoteContent(
                 waitForFocus?.join()
                 // 等待期间若发生了断线/重连，绝不把旧手势意外发给新会话。
                 currentCoroutineContext().ensureActive()
-                if (cameraViewModel.getCamera() !== expectedCamera || !stillValid()) return@coroutineScope false
+                if (cameraViewModel.getCamera() !== expectedCamera) return@coroutineScope false
                 val cam = expectedCamera
                 services.haptics.longPress()   // 快门触发反馈（经全局震动设置门控）
                 // 先挂事件等待、再触发拍摄：ObjectAdded 是取走即消费的，
@@ -1863,9 +1860,7 @@ private fun RemoteContent(
                         }.second.toInt()
                     }
                 }
-                val rc = if (delayed) {
-                    cam.rcCaptureIfCurrent { stillValid() && cameraViewModel.getCamera() === cam } ?: -1
-                } else runCatching { cam.rcCapture() }.getOrDefault(-1)
+                val rc = runCatching { cam.rcCapture() }.getOrDefault(-1)
                 if (rc != Lab.OK) {
                     pending.cancel()
                     devLog("!! capture resp=0x%04X".format(rc and 0xFFFF))
@@ -1874,9 +1869,7 @@ private fun RemoteContent(
                 val handle = pending.await()   // 拍摄成功的确认信号
                 if (handle == null) devLog("!! capture: no ObjectAdded in 12s")
                 else devLog("shot ok: handle=0x%08X".format(handle))
-                // A single shot can succeed without an event. A series cannot safely time its
-                // next shot until the camera confirms that the current photo was created.
-                handle != null || !requireConfirmation
+                true
             } finally {
                 capturing = false
             }
@@ -2691,7 +2684,13 @@ private fun RemoteContent(
                             if (focused) confirmedFocusMarker = ConfirmedFocusMarker(
                                 fallbackPoint = focusAreaPoint,
                                 confirmedAtElapsedMs = SystemClock.elapsedRealtime(),
-                            ) else showHint(services.context.getString(R.string.remote_self_timer_focus_failed))
+                            ) else {
+                                confirmedFocusMarker = null
+                                val message = if (isRemoteSelfTimerSeries(timerSettings.shotCount)) {
+                                    R.string.remote_self_timer_focus_skipped
+                                } else R.string.remote_self_timer_focus_failed
+                                showHint(services.context.getString(message))
+                            }
                         }
                         focused
                     }
@@ -2706,16 +2705,12 @@ private fun RemoteContent(
                 currentCoroutineContext().ensureActive()
                 if (canFire() && currentMovie == true) movieMode = true
                 if (canFire()) {
-                    capturing = true
-                    val accepted = capturePhoto(
-                        expectedCamera,
-                        stillValid = canFire,
-                        delayed = true,
-                        requireConfirmation = timerSettings.shotCount > 1,
-                    )
-                    if (!accepted && canFire()) {
-                        showHint(services.context.getString(R.string.remote_self_timer_capture_failed))
-                        selfTimer.cancel()
+                    val response = expectedCamera.rcCaptureIfCurrent {
+                        canFire() && cameraViewModel.getCamera() === expectedCamera
+                    }
+                    if (response != null) {
+                        services.haptics.longPress()
+                        devLog("self timer trigger rc=0x%04X".format(response and 0xFFFF))
                     }
                 }
             },
@@ -4984,9 +4979,10 @@ private fun ShutterButton(
     // Read the ticking value here: the viewfinder and monitor layout do not need to recompose.
     val countdownSeconds = if (movie) 0 else selfTimer?.remainingSeconds ?: 0
     val totalShots = if (movie) 0 else selfTimer?.totalShots ?: 0
-    val completedShots = if (totalShots > 1) selfTimer?.completedShots ?: 0 else 0
+    val isSeries = isRemoteSelfTimerSeries(totalShots)
+    val processedShots = if (isSeries) selfTimer?.processedShots ?: 0 else 0
     val cancelCountdown = !movie &&
-        (countdownSeconds > 0 || selfTimer?.focusing == true || totalShots > 1)
+        (countdownSeconds > 0 || selfTimer?.focusing == true || isSeries)
     val busy = !cancelCountdown && (capturing || selfTimer?.active == true)
     // Only the timer adds this colour transition. Ordinary focus and movie gestures keep theirs.
     val timerAccent by animateFloatAsState(
@@ -5142,9 +5138,9 @@ private fun ShutterButton(
                 }
             }
         }
-        if (totalShots > 1) {
+        if (isSeries) {
             RemoteSelfTimerProgress(
-                completedShots = completedShots,
+                processedShots = processedShots,
                 totalShots = totalShots,
                 // Keep the landscape badge within the shutter slot on short screens.
                 modifier = Modifier.align(Alignment.BottomCenter)

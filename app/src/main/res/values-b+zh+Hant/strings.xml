@@ -36,7 +36,7 @@
     <string name="camera_session_channel_name">相機無線連線</string>
     <string name="camera_session_notification_title">無線相機已連線</string>
     <string name="camera_session_notification_text">Z傳正在保持無線相機工作階段</string>
-    <string name="notification_permission_first_launch_hint">通知權限用於保活，不會有其他通知，可放心開啟。</string>
+    <string name="notification_permission_first_launch_hint">開啟通知，保持背景連線</string>
 
     <!-- 連線頁 -->
     <string name="usb_unknown_error">未知 USB 錯誤</string>
@@ -692,10 +692,13 @@
     <string name="remote_self_timer_count_label">拍攝張數</string>
     <string name="remote_self_timer_interval_label">拍攝間隔</string>
     <string name="remote_self_timer_shots_format">%1$d 張</string>
+    <string name="remote_self_timer_unlimited">無限張</string>
+    <string name="remote_self_timer_unlimited_progress">%1$d/無限張</string>
     <string name="remote_self_timer_progress">%1$d/%2$d</string>
     <string name="remote_self_timer_focus_failed">未合焦，請重試</string>
     <string name="remote_self_timer_capture_failed">拍攝失敗，請重試</string>
-    <string name="monitor_help_tool_self_timer">按下快門並放開開始。倒數結束後對焦一次，依設定張數拍攝，每張拍完後等待設定間隔。再按快門可取消，手動對焦時保持原樣。僅照片模式可用。</string>
+    <string name="remote_self_timer_focus_skipped">未合焦，已略過本張</string>
+    <string name="monitor_help_tool_self_timer">按下快門並放開開始。倒數結束後，每張拍攝前對焦，未合焦時略過本張。每次觸發或略過後等待設定間隔，再繼續下一張。選擇「無限張」會持續拍攝。再按快門可停止，手動對焦時保持原樣。僅照片模式可用。</string>
     <string name="remote_focus_diagnostic_start">開始採樣</string>
     <string name="remote_focus_diagnostic_stop">停止</string>
     <string name="remote_focus_diagnostic_mark">標記步驟</string>
