@@ -161,10 +161,10 @@ internal fun RemoteSelfTimerMark(seconds: Int?) {
     }
 }
 
-/** Use the shared digit motion with time to settle before the next countdown tick. */
+/** Centered countdown with the shared digit motion. */
 @Composable
 internal fun RemoteSelfTimerCountdown(
-    remainingTenths: Int,
+    remainingSeconds: Int,
     diameter: Dp,
     color: Color,
 ) {
@@ -174,13 +174,12 @@ internal fun RemoteSelfTimerCountdown(
         lineHeight = with(density) { (diameter * .36f).toSp() },
     )
     AnimatedQueuePillValue(
-        text = stringResource(R.string.remote_self_timer_decimal, remainingTenths / 10.0),
-        value = remainingTenths.toLong(),
+        text = remainingSeconds.toString(),
+        value = remainingSeconds.toLong(),
         color = color,
         style = style,
         fontWeight = FontWeight.SemiBold,
         label = "remoteSelfTimerCountdown",
-        maxAnimationMillis = 80,
     )
 }
 

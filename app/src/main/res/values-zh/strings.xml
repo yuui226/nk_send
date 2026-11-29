@@ -696,7 +696,6 @@
     <string name="remote_self_timer_count_label">拍摄张数</string>
     <string name="remote_self_timer_interval_label">拍摄间隔</string>
     <string name="remote_self_timer_shots_format">%1$d 张</string>
-    <string name="remote_self_timer_decimal">%1$.1f</string>
     <string name="remote_self_timer_progress">%1$d/%2$d</string>
     <string name="remote_self_timer_focus_failed">未合焦，请重试</string>
     <string name="remote_self_timer_capture_failed">拍摄失败，请重试</string>

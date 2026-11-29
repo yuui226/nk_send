@@ -31,7 +31,7 @@ internal class RemoteSelfTimer(
     /** Includes a cancelled focus operation until its camera response has drained. */
     var active by mutableStateOf(false)
         private set
-    var remainingTenths by mutableIntStateOf(0)
+    var remainingSeconds by mutableIntStateOf(0)
         private set
     var focusing by mutableStateOf(false)
         private set
@@ -58,7 +58,7 @@ internal class RemoteSelfTimer(
 
         // Reserve synchronously, before launch can dispatch, so two shutter taps cannot queue shots.
         active = true
-        remainingTenths = seconds * 10
+        remainingSeconds = seconds
         totalShots = shotCount
         completedShots = 0
         val request = ++generation
@@ -70,11 +70,11 @@ internal class RemoteSelfTimer(
                     currentCoroutineContext().ensureActive()
                     val remainingMillis = targetMillis - nowMillis()
                     if (remainingMillis <= 0L) {
-                        remainingTenths = 0
+                        remainingSeconds = 0
                         return true
                     }
-                    remainingTenths = ((remainingMillis + 99L) / 100L).toInt()
-                    sleep(remainingMillis - (remainingTenths - 1) * 100L)
+                    remainingSeconds = ((remainingMillis + 999L) / 1_000L).toInt()
+                    sleep(remainingMillis - (remainingSeconds - 1) * 1_000L)
                 }
                 return false
             }
@@ -108,7 +108,7 @@ internal class RemoteSelfTimer(
         task.invokeOnCompletion {
             if (worker === task) {
                 worker = null
-                remainingTenths = 0
+                remainingSeconds = 0
                 focusing = false
                 totalShots = 0
                 completedShots = 0
@@ -121,7 +121,7 @@ internal class RemoteSelfTimer(
 
     fun cancel() {
         ++generation
-        remainingTenths = 0
+        remainingSeconds = 0
         focusing = false
         totalShots = 0
         worker?.cancel()

@@ -699,7 +699,6 @@
     <string name="remote_self_timer_count_label">Shots</string>
     <string name="remote_self_timer_interval_label">Shot interval</string>
     <string name="remote_self_timer_shots_format">%1$d shots</string>
-    <string name="remote_self_timer_decimal">%1$.1f</string>
     <string name="remote_self_timer_progress">%1$d/%2$d</string>
     <string name="remote_self_timer_focus_failed">Focus failed. Please try again.</string>
     <string name="remote_self_timer_capture_failed">Capture failed. Please try again.</string>

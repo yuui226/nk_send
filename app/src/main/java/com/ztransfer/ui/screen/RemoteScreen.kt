@@ -3329,10 +3329,9 @@ private fun RemoteContent(
             // 约落在屏高 3/4 的拇指自然落点——比贴屏底好按，也离刚调完的参数更近；
             // 固定 padding 保证小屏上下限间距。快按=直接拍摄/切换录制；长按=半按对焦再拍；
             // 拍摄中转圈=正在等相机确认拍好。（不再显示拍摄缩略图）
-            val showSeriesProgress = !movieMode && selfTimerSettings.enabled && selfTimerSettings.shotCount > 1
             Row(
                 modifier = Modifier.fillMaxWidth()
-                    .padding(top = 16.dp, bottom = if (showSeriesProgress) 20.dp else 10.dp),
+                    .padding(top = 16.dp, bottom = 20.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 // Equal side slots keep the shutter centered when review is hidden.
@@ -4983,11 +4982,11 @@ private fun ShutterButton(
     val longPressFeedback = com.ztransfer.ui.util.rememberLongPressFeedback(durationMs = 300L)
     val colors = AppTheme.colors
     // Read the ticking value here: the viewfinder and monitor layout do not need to recompose.
-    val countdownTenths = if (movie) 0 else selfTimer?.remainingTenths ?: 0
+    val countdownSeconds = if (movie) 0 else selfTimer?.remainingSeconds ?: 0
     val totalShots = if (movie) 0 else selfTimer?.totalShots ?: 0
     val completedShots = if (totalShots > 1) selfTimer?.completedShots ?: 0 else 0
     val cancelCountdown = !movie &&
-        (countdownTenths > 0 || selfTimer?.focusing == true || totalShots > 1)
+        (countdownSeconds > 0 || selfTimer?.focusing == true || totalShots > 1)
     val busy = !cancelCountdown && (capturing || selfTimer?.active == true)
     // Only the timer adds this colour transition. Ordinary focus and movie gestures keep theirs.
     val timerAccent by animateFloatAsState(
@@ -5112,21 +5111,21 @@ private fun ShutterButton(
                     enter = fadeIn(tween(120)), exit = fadeOut(tween(100)),
                 ) {
                     // Retain the real last face during exit; cancellation must not flash 0 or a spinner.
-                    var lastTenths by remember { mutableIntStateOf(countdownTenths.coerceAtLeast(1)) }
-                    var lastCounting by remember { mutableStateOf(countdownTenths > 0) }
+                    var lastSeconds by remember { mutableIntStateOf(countdownSeconds.coerceAtLeast(1)) }
+                    var lastCounting by remember { mutableStateOf(countdownSeconds > 0) }
                     if (cancelCountdown) SideEffect {
-                        if (countdownTenths > 0) lastTenths = countdownTenths
-                        lastCounting = countdownTenths > 0
+                        if (countdownSeconds > 0) lastSeconds = countdownSeconds
+                        lastCounting = countdownSeconds > 0
                     }
                     Crossfade(
-                        targetState = if (cancelCountdown) countdownTenths > 0 else lastCounting,
+                        targetState = if (cancelCountdown) countdownSeconds > 0 else lastCounting,
                         animationSpec = tween(120),
                         label = "shutterCountdownPhase",
                     ) { counting ->
                         Box(Modifier.size(innerSize), contentAlignment = Alignment.Center) {
                             if (counting) {
                                 RemoteSelfTimerCountdown(
-                                    remainingTenths = if (countdownTenths > 0) countdownTenths else lastTenths,
+                                    remainingSeconds = if (countdownSeconds > 0) countdownSeconds else lastSeconds,
                                     diameter = diameter,
                                     color = colors.accentBlue,
                                 )
