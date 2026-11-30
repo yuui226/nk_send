@@ -29,6 +29,8 @@ internal fun PreviewRotationButton(
         modifier = modifier.size(buttonSize),
         shape = CircleShape,
         contentPadding = PaddingValues(buttonSize / 4f),
+        showOutline = false,
+        enforceMinimumTouchTarget = false,
     ) {
         Icon(
             imageVector = Icons.Default.RotateLeft,

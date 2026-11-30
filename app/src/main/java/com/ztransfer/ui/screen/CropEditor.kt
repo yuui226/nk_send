@@ -171,7 +171,9 @@ internal fun CropEditor(
                 }
                 GlassButton(onClick = { onFeedback(); onCancel() }, enabled = active && !confirming,
                     modifier = Modifier.size(44.dp), shape = CircleShape,
-                    contentPadding = PaddingValues(0.dp)) {
+                    contentPadding = PaddingValues(0.dp),
+                    showOutline = false,
+                    enforceMinimumTouchTarget = false) {
                     Icon(Icons.Default.Close, stringResource(R.string.crop_cancel),
                         tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(22.dp))
                 }

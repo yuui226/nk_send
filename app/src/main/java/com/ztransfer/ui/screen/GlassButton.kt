@@ -225,6 +225,7 @@ private fun Modifier.frostedPebbleOptics(
     shape: Shape,
     dark: Boolean,
     showSheen: Boolean,
+    showOutline: Boolean = true,
     panel: Boolean,
     activeColor: Color,
     activeProgress: Float,
@@ -302,8 +303,10 @@ private fun Modifier.frostedPebbleOptics(
         if (press > 0.001f) drawPath(outlinePath, pressedVeil)
         drawPath(lightGrainPath, lightGrain)
         drawPath(darkGrainPath, darkGrain)
-        drawPath(outlinePath, innerEdge, style = Stroke(width = innerEdgeWidth))
-        drawPath(outlinePath, outerEdge, style = Stroke(width = outerEdgeWidth))
+        if (showOutline) {
+            drawPath(outlinePath, innerEdge, style = Stroke(width = innerEdgeWidth))
+            drawPath(outlinePath, outerEdge, style = Stroke(width = outerEdgeWidth))
+        }
     }
 }
 
@@ -521,6 +524,7 @@ private fun Modifier.cameraControlCapFinish(
     enabled: Boolean,
     shape: Shape,
     dark: Boolean,
+    showOutline: Boolean = true,
     activeColor: Color,
     activeProgress: Float,
     pressProgress: Float,
@@ -584,8 +588,10 @@ private fun Modifier.cameraControlCapFinish(
             drawPath(outlinePath, crown)
             drawPath(outlinePath, topRoll)
             if (active > 0.001f) drawPath(outlinePath, activeWash)
-            drawPath(outlinePath, insetRim, style = Stroke(width = 3.2.dp.toPx()))
-            drawPath(outlinePath, bevelRim, style = Stroke(width = 1.05.dp.toPx()))
+            if (showOutline) {
+                drawPath(outlinePath, insetRim, style = Stroke(width = 3.2.dp.toPx()))
+                drawPath(outlinePath, bevelRim, style = Stroke(width = 1.05.dp.toPx()))
+            }
             if (press > 0.001f) {
                 drawPath(outlinePath, Color.Black.copy(alpha = 0.10f * press))
             }
@@ -961,6 +967,7 @@ fun GlassButton(
     active: Boolean = false,
     activeColor: Color? = null,
     showSheen: Boolean = true,
+    showOutline: Boolean = true,
     shadowElevation: Dp? = null,
     frostedOpacityBoost: Float = 0f,
     textureSeed: Int? = null,
@@ -1189,6 +1196,7 @@ fun GlassButton(
                     shape = shape,
                     dark = dark,
                     showSheen = showSheen,
+                    showOutline = showOutline,
                     panel = panel,
                     activeColor = resolvedActiveColor,
                     activeProgress = activeProgress,
@@ -1256,6 +1264,7 @@ fun GlassButton(
                             enabled = isCameraControlCap,
                             shape = shape,
                             dark = dark,
+                            showOutline = showOutline,
                             activeColor = resolvedActiveColor,
                             activeProgress = activeProgress,
                             pressProgress = pressLight,

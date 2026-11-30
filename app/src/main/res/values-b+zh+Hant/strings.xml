@@ -93,6 +93,8 @@
     <string name="filter_section_date">拍攝日期</string>
     <string name="filter_date">日期</string>
     <string name="filter_storage_slot">卡 %1$d</string>
+    <string name="preview_storage_slot">卡%1$d</string>
+    <string name="preview_storage_slots_pair">卡%1$d+%2$d</string>
     <string name="date_range">日期範圍</string>
     <string name="date_year">年</string>
     <string name="date_month">月</string>

@@ -9,6 +9,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -74,6 +75,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
@@ -81,7 +83,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorProducer
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.Path
@@ -94,6 +95,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
@@ -388,6 +390,7 @@ internal fun PhotoPreviewOverlay(
     cameraViewModel: CameraViewModel,
     hapticsEnabled: Boolean,
     transfersBusy: Boolean,
+    queueControlsExpanded: Boolean = false,
     // Review reuses viewing gestures/loading, but exposes no queue or crop actions.
     review: PhotoReviewOptions? = null,
     photoEffectsViewModel: TransferViewModel? = null,
@@ -653,12 +656,8 @@ internal fun PhotoPreviewOverlay(
         if (review == null) WindowInsets.statusBars.getTop(this).toDp() else 0.dp
     }
     fun isBurstPhoto(photo: PhotoPreviewItem.Photo): Boolean = photo.burstId != null || photo.file.handle in burstHandles
-    fun previewInfoBottom(photo: PhotoPreviewItem.Photo): Dp {
-        val file = photo.file
-        val hasBadges = isBurstPhoto(photo) || file.isProtected
-        return previewTopInset + (if (hasBadges) 112.dp else 70.dp) +
-            (if (showsDeleteControl(file)) 50.dp else 0.dp)
-    }
+    fun previewInfoBottom(photo: PhotoPreviewItem.Photo): Dp =
+        previewTopInset + 70.dp + (if (showsDeleteControl(photo.file)) 50.dp else 0.dp)
     val previewImageTop = if (landscapeReview) null else with(androidx.compose.ui.platform.LocalDensity.current) {
         val ob = overlayBounds
         val target = queueTargetBounds
@@ -1537,11 +1536,6 @@ internal fun PhotoPreviewOverlay(
                         (-queueOffsetY / queueSwipeTriggerPx).coerceIn(0f, 1.24f)
                     val queueScale = 1f - min(queueLift, 1f) * 0.055f
                     val queueAlpha = 1f - min(queueLift, 1f) * 0.07f
-                    val deletePull = if (shreddingPhoto == null) {
-                        previewDeletePullProgress(deletePullDistancePx.floatValue, deletePullThresholdPx)
-                    } else 0f
-                    val deleteScale = 1f - 0.032f * deletePull
-                    val deleteOffsetY = 10.dp.toPx() * deletePull
                     var baseScale = 1f
                     var baseAlpha = progress.value
                     var baseTranslation = Offset.Zero
@@ -1579,15 +1573,15 @@ internal fun PhotoPreviewOverlay(
                             if (openingReady) 1f else 0f
                         }
                     }
-                    if (queueLift > 0f || deletePull > 0f || burstPagerScale.value != 1f) {
+                    if (queueLift > 0f || burstPagerScale.value != 1f) {
                         transformOrigin = TransformOrigin.Center
                     }
-                    scaleX = baseScale * queueScale * deleteScale * burstPagerScale.value
-                    scaleY = baseScale * queueScale * deleteScale * burstPagerScale.value
+                    scaleX = baseScale * queueScale * burstPagerScale.value
+                    scaleY = baseScale * queueScale * burstPagerScale.value
                     // Navigate toward the newest photo on the left: old exits right, new enters left.
                     translationX = baseTranslation.x + size.width * burstPagerSlide.value +
                         36.dp.toPx() * (1f - followVisibility.value) * (if (followIncoming) -1f else 1f)
-                    translationY = baseTranslation.y + queueOffsetY + deleteOffsetY
+                    translationY = baseTranslation.y + queueOffsetY
                     alpha = baseAlpha * queueAlpha * burstPagerAlpha.value * followVisibility.value
                 }
                 .drawWithContent {
@@ -1827,15 +1821,33 @@ internal fun PhotoPreviewOverlay(
 
         // 文件名与下方曝光参数共用同一套无底框文字样式。随翻页跟手渐隐/渐显，
         // 内容在滑过半程、容器已接近透明时切换，避免新旧文件名硬叠在一起。
+        var reserveExpandedQueueSpace by remember { mutableStateOf(queueControlsExpanded) }
+        LaunchedEffect(queueControlsExpanded) {
+            if (queueControlsExpanded) {
+                reserveExpandedQueueSpace = true
+            } else {
+                // 等待右上队列胶囊 "Done" 态收起为图标后再放宽顶栏宽度，避免短暂重叠。
+                delay(2000)
+                reserveExpandedQueueSpace = false
+            }
+        }
+        val headerEndPadding by animateDpAsState(
+            targetValue = if (review != null || !reserveExpandedQueueSpace) 64.dp else 184.dp,
+            animationSpec = tween(220, easing = FastOutSlowInEasing),
+            label = "previewHeaderEndPadding",
+        )
         currentFile?.let { file ->
-            val rawExtension = (currentItem as? PhotoPreviewItem.Photo)?.pairedRawExtension
+            val photoItem = currentItem as? PhotoPreviewItem.Photo
+            val rawExtension = photoItem?.pairedRawExtension
             val title = file.fileName + (rawExtension?.let {
                 " +${it.removePrefix(".").uppercase(java.util.Locale.ROOT)}"
             } ?: "")
             val cardSlots = displayedDeleteTargets.mapNotNull { it.slot }
-            val cardLabel = cardSlots.takeIf { it.isNotEmpty() }
-                ?.joinToString(" + ") { context.getString(R.string.filter_storage_slot, it) }
+            val showBurst = photoItem?.let(::isBurstPhoto) == true
+            val showProtected = file.isProtected
+            val hasBadges = cardSlots.isNotEmpty() || showBurst || showProtected
             val headerColor = Color.White.copy(alpha = 0.88f)
+            val deleteColor = AppTheme.colors.statusError
             val task = currentFile?.let(queueTaskFor)
             val overlayTask = task?.takeIf { showsQueueStatusOverlay(it.status) }
             val transferred = currentFile?.let(isTransferred) == true
@@ -1844,8 +1856,8 @@ internal fun PhotoPreviewOverlay(
                     .align(Alignment.TopStart)
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(top = 6.dp, start = 12.dp, end = if (review != null) 64.dp else 184.dp)
-                    // 与右上队列胶囊共用 36dp 顶栏高度，纯文本也保持同一条中心线。
+                    .padding(top = 6.dp, start = 12.dp, end = headerEndPadding)
+                    // 与右上队列胶囊共用 36dp 顶栏高度，纯文本与标签保持同一条中心线。
                     .height(36.dp)
                     .graphicsLayer { alpha=1f-cropUiAlpha },
                 verticalAlignment = Alignment.CenterVertically,
@@ -1853,42 +1865,43 @@ internal fun PhotoPreviewOverlay(
                 val swipe =
                     (1f - abs(pagerState.currentPageOffsetFraction) * 2f)
                         .coerceIn(0f, 1f)
-                Row(
+                PreviewHeaderTitleAndBadges(
                     modifier = Modifier
                         .weight(1f, fill = false)
                         .graphicsLayer {
                             translationX = (overlayBounds?.width ?: 0f) * burstPagerSlide.value
                             alpha = progress.value * swipe * burstPagerAlpha.value * (1f-cropUiAlpha)
                         },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    PreviewInfoText(
-                        text = title,
-                        overflow = TextOverflow.Ellipsis,
-                        color = headerColor,
-                        textAlign = TextAlign.Start,
-                        horizontalPadding = 0.dp,
-                        verticalPadding = 0.dp,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (cardLabel != null) {
-                        val deleteColor = AppTheme.colors.statusError
+                    title = {
                         PreviewInfoText(
-                            text = cardLabel,
+                            text = title,
+                            overflow = TextOverflow.Ellipsis,
                             color = headerColor,
                             textAlign = TextAlign.Start,
                             horizontalPadding = 0.dp,
                             verticalPadding = 0.dp,
-                            modifier = Modifier.padding(start = 5.dp),
-                            drawColor = if (cardSlots.size == 2) ColorProducer {
-                                val pullProgress = previewDeletePullProgress(
-                                    deletePullDistancePx.floatValue, deletePullThresholdPx,
-                                )
-                                lerp(headerColor, deleteColor, pullProgress)
-                            } else null,
                         )
-                    }
-                }
+                    },
+                    badges = if (hasBadges) {
+                        {
+                            PreviewPhotoBadges(
+                                cardSlots = cardSlots,
+                                showBurst = showBurst,
+                                isProtected = showProtected,
+                                dualCardDeleteTint = if (cardSlots.size == 2) {
+                                    {
+                                        previewDeletePullProgress(
+                                            deletePullDistancePx.floatValue,
+                                            deletePullThresholdPx,
+                                        )
+                                    }
+                                } else null,
+                                deleteAlertColor = deleteColor,
+                                modifier = Modifier.clipToBounds(),
+                            )
+                        }
+                    } else null,
+                )
                 if (overlayTask != null || transferred) {
                     Spacer(Modifier.width(8.dp))
                     if (overlayTask != null) {
@@ -1901,27 +1914,6 @@ internal fun PhotoPreviewOverlay(
                     }
                 }
             }
-        }
-
-        // 左上角第二行：连拍/保护标签与列表语义一致，但在大图舞台上适度放大。
-        if (currentItem is PhotoPreviewItem.Photo &&
-            (isBurstPhoto(currentItem) || currentItem.file.isProtected)
-        ) {
-            PreviewPhotoBadges(
-                showBurst = isBurstPhoto(currentItem),
-                isProtected = currentItem.file.isProtected,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .statusBarsPadding()
-                    .padding(top = 76.dp, start = 12.dp)
-                    .graphicsLayer {
-                        val swipe =
-                            (1f - abs(pagerState.currentPageOffsetFraction) * 2f)
-                                .coerceIn(0f, 1f)
-                        translationX = (overlayBounds?.width ?: 0f) * burstPagerSlide.value
-                        alpha = progress.value * swipe * burstPagerAlpha.value * (1f-cropUiAlpha)
-                    },
-            )
         }
 
         // 顶部极细进度条：当前页正在取 FHD 高清版时显示（"正在加载高清"的低调提示，
@@ -2013,7 +2005,6 @@ internal fun PhotoPreviewOverlay(
             val file = currentFile
             val windowInfo = LocalWindowInfo.current
             val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-            val hasBadges = (currentItem as? PhotoPreviewItem.Photo)?.let(::isBurstPhoto) == true || file.isProtected
             val latestBlockReason by rememberUpdatedState(deletePhotoBlockReason)
             val blockReason = deletePhotoBlockReason?.invoke(displayedDeleteTargets)
             fun isCurrentTarget(): Boolean =
@@ -2076,7 +2067,7 @@ internal fun PhotoPreviewOverlay(
                     if (armedDeleteTargets == null) armedDeleteTargets = availableDeleteTargets
                 },
                 modifier = Modifier.align(Alignment.TopStart).statusBarsPadding()
-                    .padding(start = 12.dp, top = if (hasBadges) 108.dp else 76.dp)
+                    .padding(start = 12.dp, top = 76.dp)
                     .followExifVisibility(),
             )
         }
@@ -2104,6 +2095,19 @@ internal fun PhotoPreviewOverlay(
                 onRotationChanged(Math.floorMod((-nextDegrees / 90f).roundToInt(), 4))
             }
         }
+        val previewBottomToolsAnimating by remember {
+            derivedStateOf {
+                progress.value < 0.999f ||
+                    burstPagerAlpha.value < 0.999f ||
+                    abs(burstPagerSlide.value) > 0.0001f ||
+                    cropUiAlpha > 0.001f
+            }
+        }
+        val previewQueueButtonAnimating by remember {
+            derivedStateOf {
+                progress.value < 0.999f || burstPagerAlpha.value < 0.999f
+            }
+        }
         PreviewPhotoTools(
             photoActions = photoActions,
             currentHandle = currentHandle,
@@ -2124,10 +2128,14 @@ internal fun PhotoPreviewOverlay(
                 .navigationBarsPadding()
                 .padding(end = if (landscapeReview) 12.dp else if (review != null) 20.dp else 76.dp,
                     bottom = if (landscapeReview) 8.dp else 32.dp)
-                .graphicsLayer {
-                    translationX = (overlayBounds?.width ?: 0f) * burstPagerSlide.value
-                    alpha = progress.value * burstPagerAlpha.value * (1f-cropUiAlpha)
-                },
+                .then(
+                    if (previewBottomToolsAnimating) {
+                        Modifier.graphicsLayer {
+                            translationX = (overlayBounds?.width ?: 0f) * burstPagerSlide.value
+                            alpha = progress.value * burstPagerAlpha.value * (1f - cropUiAlpha)
+                        }
+                    } else Modifier
+                ),
             onCollapseBurst = collapsePreviewBurstMember,
             onOpenEffects = { file, anchor ->
                 haptics.tick()
@@ -2213,7 +2221,13 @@ internal fun PhotoPreviewOverlay(
                     enabled = previewGesturesEnabled && rotationEnabled,
                     modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding()
                         .padding(end = 20.dp, bottom = 88.dp)
-                        .graphicsLayer { alpha = progress.value * burstPagerAlpha.value * (1f - cropUiAlpha) },
+                        .then(
+                            if (previewBottomToolsAnimating) {
+                                Modifier.graphicsLayer {
+                                    alpha = progress.value * burstPagerAlpha.value * (1f - cropUiAlpha)
+                                }
+                            } else Modifier
+                        ),
                 )
             }
             GlassButton(
@@ -2240,9 +2254,15 @@ internal fun PhotoPreviewOverlay(
                 enabled = enabled,
                 modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding()
                     .padding(end = 20.dp, bottom = 32.dp).size(44.dp)
-                    .graphicsLayer { alpha = progress.value * burstPagerAlpha.value },
+                    .then(
+                        if (previewQueueButtonAnimating) {
+                            Modifier.graphicsLayer { alpha = progress.value * burstPagerAlpha.value }
+                        } else Modifier
+                    ),
                 shape = CircleShape,
                 contentPadding = PaddingValues(0.dp),
+                showOutline = false,
+                enforceMinimumTouchTarget = false,
             ) {
                 androidx.compose.animation.Crossfade(targetState = editing,
                     animationSpec = tween(180), label = "previewQueueConfirm") { confirm ->
@@ -2289,71 +2309,149 @@ internal fun PhotoPreviewOverlay(
     }
 }
 
+private val CardSlot1BadgeColor = Color(0xFF1E88E5)
+private val CardSlot2BadgeColor = Color(0xFFEF6C00)
+private val CardSlotsPairBadgeColor = Color(0xFF5C6BC0)
+
+private fun cardSlotBadgeColor(slot: Int): Color = when (slot) {
+    1 -> CardSlot1BadgeColor
+    2 -> CardSlot2BadgeColor
+    else -> CardSlotsPairBadgeColor
+}
+
+/** 顶栏文件名与右侧标签同一行排布；优先完整展示标签并保留文件名最小可读宽度。 */
 @Composable
-private fun PreviewPhotoBadges(showBurst: Boolean, isProtected: Boolean, modifier: Modifier) {
+private fun PreviewHeaderTitleAndBadges(
+    modifier: Modifier = Modifier,
+    title: @Composable () -> Unit,
+    badges: (@Composable () -> Unit)? = null,
+) {
+    if (badges == null) {
+        Box(modifier = modifier, contentAlignment = Alignment.CenterStart) { title() }
+        return
+    }
+    val gapPx = with(LocalDensity.current) { 6.dp.roundToPx() }
+    val minTitlePx = with(LocalDensity.current) { 68.dp.roundToPx() }
+    Layout(
+        content = { title(); badges() },
+        modifier = modifier,
+    ) { measurables, constraints ->
+        val maxWidth = constraints.maxWidth
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val badgesNaturalWidth = measurables[1].maxIntrinsicWidth(constraints.maxHeight)
+        val titleBudget = (maxWidth - badgesNaturalWidth - gapPx)
+            .coerceAtLeast(minOf(maxWidth, minTitlePx))
+        val titlePlaceable = measurables[0].measure(loose.copy(maxWidth = titleBudget))
+        val badgesBudget = (maxWidth - titlePlaceable.width - gapPx).coerceAtLeast(0)
+        val badgesPlaceable = measurables[1].measure(loose.copy(maxWidth = badgesBudget))
+        val width = (titlePlaceable.width + gapPx + badgesPlaceable.width).coerceAtMost(maxWidth)
+        val height = maxOf(titlePlaceable.height, badgesPlaceable.height)
+        layout(width, height) {
+            titlePlaceable.placeRelative(0, (height - titlePlaceable.height) / 2)
+            badgesPlaceable.placeRelative(
+                titlePlaceable.width + gapPx,
+                (height - badgesPlaceable.height) / 2,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PreviewHeaderBadge(
+    text: String,
+    containerColor: Color,
+    modifier: Modifier = Modifier,
+    border: BorderStroke? = null,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    iconTint: Color = Color.White,
+    animatedContainerColor: (() -> Color)? = null,
+) {
+    val shape = RoundedCornerShape(7.dp)
     Row(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        modifier = modifier
+            .drawBehind {
+                val radius = 7.dp.toPx()
+                drawRoundRect(
+                    color = animatedContainerColor?.invoke() ?: containerColor,
+                    cornerRadius = CornerRadius(radius, radius),
+                )
+            }
+            .then(if (border != null) Modifier.border(border, shape) else Modifier)
+            .padding(horizontal = 6.dp, vertical = 3.dp),
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(12.dp),
+            )
+        }
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
+            ),
+            fontWeight = FontWeight.Medium,
+            color = Color.White,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
+private fun PreviewPhotoBadges(
+    cardSlots: List<Int>,
+    showBurst: Boolean,
+    isProtected: Boolean,
+    dualCardDeleteTint: (() -> Float)?,
+    deleteAlertColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier,
     ) {
-        if (showBurst) {
-            Surface(
-                shape = RoundedCornerShape(9.dp),
-                color = BurstBadgeColor.copy(alpha = 0.85f)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                ) {
-                    Icon(
-                        Icons.Default.BurstMode,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = stringResource(R.string.burst_label),
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 12.sp,
-                            lineHeight = 14.sp,
-                        ),
-                        fontWeight = FontWeight.Medium,
-                        color = Color.White
-                    )
-                }
+        if (cardSlots.size == 2) {
+            val baseColor = CardSlotsPairBadgeColor.copy(alpha = 0.85f)
+            val alertColor = deleteAlertColor.copy(alpha = 0.92f)
+            PreviewHeaderBadge(
+                text = stringResource(R.string.preview_storage_slots_pair, cardSlots[0], cardSlots[1]),
+                containerColor = baseColor,
+                animatedContainerColor = dualCardDeleteTint?.let { readProgress ->
+                    { lerp(baseColor, alertColor, readProgress()) }
+                },
+            )
+        } else {
+            cardSlots.forEach { slot ->
+                PreviewHeaderBadge(
+                    text = stringResource(R.string.preview_storage_slot, slot),
+                    containerColor = cardSlotBadgeColor(slot).copy(alpha = 0.85f),
+                )
             }
+        }
+        if (showBurst) {
+            PreviewHeaderBadge(
+                text = stringResource(R.string.burst_label),
+                containerColor = BurstBadgeColor.copy(alpha = 0.85f),
+                icon = Icons.Default.BurstMode,
+            )
         }
         if (isProtected) {
             // 黑底胶囊在黑幕/暗部照片上需要细描边定界(列表页衬在照片上无此问题)。
-            // 钥匙 + "保护"文字，与旁边的连拍角标（图标+字）一致。
-            Surface(
-                shape = RoundedCornerShape(9.dp),
-                color = Color.Black.copy(alpha = 0.45f),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f))
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                ) {
-                    Icon(
-                        Icons.Default.Key,
-                        contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.9f),
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = stringResource(R.string.filter_protected),
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 12.sp,
-                            lineHeight = 14.sp,
-                        ),
-                        fontWeight = FontWeight.Medium,
-                        color = Color.White
-                    )
-                }
-            }
+            // 钥匙 + "保护"文字，与旁边的连拍/卡槽标签共用同一套胶囊规格。
+            PreviewHeaderBadge(
+                text = stringResource(R.string.filter_protected),
+                containerColor = Color.Black.copy(alpha = 0.45f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                icon = Icons.Default.Key,
+                iconTint = Color.White.copy(alpha = 0.9f),
+            )
         }
     }
 }
@@ -2442,6 +2540,8 @@ private fun PreviewPhotoTools(
                                 .onGloballyPositioned { effectsButtonBounds = it.boundsInRoot() },
                             shape = CircleShape,
                             contentPadding = PaddingValues(0.dp),
+                            showOutline = false,
+                            enforceMinimumTouchTarget = false,
                         ) {
                             Icon(Icons.Default.AutoAwesome, stringResource(R.string.photo_effects_open_editor),
                                 tint = AppTheme.colors.accentOrange, modifier = Modifier.size(20.dp))
@@ -2461,6 +2561,8 @@ private fun PreviewPhotoTools(
                             modifier = Modifier.size(actionSize),
                             shape = CircleShape,
                             contentPadding = PaddingValues(0.dp),
+                            showOutline = false,
+                            enforceMinimumTouchTarget = false,
                         ) {
                             Icon(Icons.Default.Crop, stringResource(R.string.crop_title),
                                 tint = AppTheme.colors.accentBlue, modifier = Modifier.size(20.dp))
@@ -2884,6 +2986,8 @@ private fun BurstCollectionNavigationButton(
         modifier = Modifier.size(buttonSize),
         shape = CircleShape,
         contentPadding = PaddingValues(0.dp),
+        showOutline = false,
+        enforceMinimumTouchTarget = false,
     ) {
         Box(
             modifier = Modifier
@@ -2953,7 +3057,6 @@ private fun PreviewInfoText(
     textAlign: TextAlign,
     horizontalPadding: Dp,
     verticalPadding: Dp,
-    drawColor: ColorProducer? = null,
 ) {
     val textMeasurer = rememberTextMeasurer(cacheSize = 4)
     BoxWithConstraints(modifier = modifier) {
@@ -2979,7 +3082,6 @@ private fun PreviewInfoText(
         BasicText(
             text = text,
             style = textStyle.copy(color = color, textAlign = textAlign),
-            color = drawColor,
             maxLines = 1,
             softWrap = false,
             overflow = overflow,
@@ -3027,6 +3129,8 @@ private fun PreviewHistogramButton(
         active = active,
         activeColor = colors.accentYellow,
         activeOutline = true,
+        showOutline = false,
+        enforceMinimumTouchTarget = false,
     ) {
         Box(
             modifier = Modifier
@@ -3058,7 +3162,9 @@ private fun TransferQueueButton(
         onClick = onClick,
         modifier = modifier.size(buttonSize),
         shape = CircleShape,
-        contentPadding = PaddingValues(0.dp)
+        contentPadding = PaddingValues(0.dp),
+        showOutline = false,
+        enforceMinimumTouchTarget = false,
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Icon(

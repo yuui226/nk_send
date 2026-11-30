@@ -448,6 +448,8 @@ internal fun RemoteReviewFollowButton(options: PhotoReviewOptions, buttonSize: a
             active = options.followLatest,
             activeColor = activeColor,
             activeOutline = true,
+            showOutline = false,
+            enforceMinimumTouchTarget = false,
         ) {
             Text(
                 text = "NEW",
@@ -485,6 +487,8 @@ internal fun PreviewAutoOrientationButton(
             active = checked,
             activeColor = activeColor,
             activeOutline = true,
+            showOutline = false,
+            enforceMinimumTouchTarget = false,
         ) {
             ReviewPhotoOrientationMark(Modifier.size(buttonSize * 0.66f), color)
         }
