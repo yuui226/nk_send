@@ -143,6 +143,7 @@ private const val PHOTO_FRAME_WATERMARK_SIZE_SCALE_VERSION = 2
 private const val PHOTO_FRAME_WATERMARK_SIZE_SCALE_VERSION_KEY =
     "photo_frame_watermark_size_scale_version"
 private const val PHOTO_FRAME_METADATA_SETTINGS_KEY = "photo_frame_metadata_settings_v1"
+private const val DEFAULT_DEFER_TRANSFER_START = true
 internal const val PHOTO_FRAME_EXPORT_PARALLELISM = 1
 private val COPY_SUFFIX_REGEX = Regex(""" \(\d+\)(?=\.[^.]*$|$)""")
 private val IDENTITY_TOKEN_UNSAFE_CHARS = Regex("[^A-Za-z0-9.]")
@@ -655,8 +656,8 @@ data class TransferState(
     val localPhotoEffectsHelpViewed: Boolean = false,
     // 连接期间确认新增的照片和视频自动入队；默认关闭以保持旧版行为。
     val autoTransferMode: AutoTransferMode = AutoTransferMode.OFF,
-    // 待传模式：空闲时入队只保留 WAITING，由传输页的开始按钮显式放行；默认关闭。
-    val deferTransferStart: Boolean = false,
+    // 待传模式默认开启：空闲时入队只保留 WAITING，由传输页的开始按钮显式放行。
+    val deferTransferStart: Boolean = DEFAULT_DEFER_TRANSFER_START,
     // 原图可按拍摄日或文件类型写入子目录，派生效果图位于对应目录的 ZTFrames 中。
     val storageMode: TransferStorageMode = TransferStorageMode.UNIFIED,
     // 主题模式：默认跟随系统深浅色，可在设置里固定深色/浅色。
@@ -1472,7 +1473,7 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
                     false,
                 ),
                 autoTransferMode = AutoTransferMode.restored(prefs.getString("auto_transfer_mode", null), prefs.getBoolean("auto_transfer_new_media", false)),
-                deferTransferStart = prefs.getBoolean("defer_transfer_start", false),
+                deferTransferStart = prefs.getBoolean("defer_transfer_start", DEFAULT_DEFER_TRANSFER_START),
                 storageMode = runCatching { TransferStorageMode.valueOf(prefs.getString("storage_storage_mode", null) ?: if (prefs.getBoolean("organize_transfers_by_date", false)) "BY_DAY" else "UNIFIED") }.getOrDefault(TransferStorageMode.UNIFIED),
                 themeMode = prefs.getString("theme_mode", null)
                     ?.let { m -> ThemeMode.entries.firstOrNull { e -> e.name == m } }
@@ -2862,7 +2863,7 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
                         continue
                     }
 
-                    // 免费版每日完成数已达上限：不再开始新传输，卡片直接标注并引导解锁。
+                    // 免费版每日完成数已达上限：停止发起新传输，在任务卡片上标注原因。
                     // 检查放在"已存在跳过"之后——跳过不占额度，到了上限也照常放行。
                     if (LicenseManager.transferLimitReached()) {
                         updateTask(taskId) {

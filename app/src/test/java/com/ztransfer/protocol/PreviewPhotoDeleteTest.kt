@@ -8,6 +8,7 @@ import com.ztransfer.viewmodel.reconcilePublishedCameraFiles
 import com.ztransfer.viewmodel.storageIdsBySlot
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -462,6 +463,46 @@ class PreviewPhotoDeleteTest {
             assertNull(gate.tryIdleCameraTransaction<Unit>("delete") { error("A download is still active") })
         }
         assertEquals("delete", gate.tryIdleCameraTransaction("delete") { gate.currentOwner() })
+        assertEquals("none", gate.currentOwner())
+    }
+
+    @Test(timeout = 5_000)
+    fun priorityDeleteWaitsForTheActiveReadThenRunsAheadOfQueuedPreviews() = runBlocking {
+        val gate = CameraIoGate()
+        val releaseRead = CompletableDeferred<Unit>()
+        val order = mutableListOf<String>()
+        val read = launch(start = CoroutineStart.UNDISPATCHED) {
+            gate.withPreviewTransaction("fhd") { releaseRead.await(); order += "fhd" }
+        }
+        val queuedPreview = launch(start = CoroutineStart.UNDISPATCHED) {
+            gate.withPreviewTransaction("exif") { order += "exif" }
+        }
+        val delete = async(start = CoroutineStart.UNDISPATCHED) {
+            gate.tryPriorityCameraTransaction("delete", 2_000) { order += "delete"; true }
+        }
+        releaseRead.complete(Unit)
+        assertEquals(true, delete.await())
+        read.join()
+        queuedPreview.join()
+        assertEquals(listOf("fhd", "delete", "exif"), order)
+    }
+
+    @Test(timeout = 5_000)
+    fun priorityDeleteGivesUpWithoutLeavingATicketOnTimeoutOrDownload() = runBlocking {
+        val gate = CameraIoGate()
+        val releaseRead = CompletableDeferred<Unit>()
+        val read = launch(start = CoroutineStart.UNDISPATCHED) {
+            gate.withInteractive { releaseRead.await() }
+        }
+        assertNull(gate.tryPriorityCameraTransaction<Unit>("delete", 50) { error("Must not run after timeout") })
+        assertEquals(0, gate.snapshot().queued)
+        releaseRead.complete(Unit)
+        read.join()
+
+        gate.withDownloadActivity {
+            assertNull(gate.tryPriorityCameraTransaction<Unit>("delete", 1_000) { error("A download is still active") })
+        }
+        assertEquals("delete", gate.tryPriorityCameraTransaction("delete", 1_000) { gate.currentOwner() })
         assertEquals("none", gate.currentOwner())
     }
 }

@@ -1540,13 +1540,9 @@ fun FileListScreen(
 
             ThumbnailGrid(
                 groups = groups,
-                tasks = transferState.tasks,
+                transferState = transferState,
                 queuedIndexByHandle = queuedIndexByHandle,
-                existingExportIndex = transferState.existingExportIndex,
-                existingExportRevision = transferState.existingExportRevision,
-                storageMode = transferState.storageMode,
                 activeProgressFlow = transferViewModel.activeTransferProgress,
-                columns = transferState.thumbnailColumns,
                 isLoading = state.isLoadingFiles,
                 transfersBusy = transfersBusy,
                 allowRemoteThumbnails = allowGridRemoteThumbnails(previewIndex != null),
@@ -1556,31 +1552,31 @@ fun FileListScreen(
                 onTapFile = onTapFile,
                 onPreview = onPreview,
                 onPreviewBurst = onPreviewBurst,
-                tapToPreview = transferState.tapToPreview,
                 cellBoundsRegistry = cellBoundsRegistry,
                 burstBoundsRegistry = burstBoundsRegistry,
                 burstHandles = burstHandles,
                 burstIdByHandle = burstIdByHandle,
-                collapseBurstPhotos = transferState.collapseBurstPhotos,
                 expandedBursts = expandedBurstCollections,
                 expandedBurstIds = expandedBurstIds,
                 contentPadding = listPadding,
                 gridState = gridState,
-                filterRevealTick = filterRevealTick,
-                filterRevealWindow = filterRevealWindow,
-                exitingExportHandles = exitingExportHandles.keys,
-                exportReflowActive = exportReflowActive,
-                cameraCatalogReflowActive = cameraCatalogReflowActive,
-                cameraCatalogAffectedDates = cameraCatalogAffectedDates,
-                returnFocusHandle = previewReturnHandle,
-                returnFocusNonce = previewReturnNonce,
-                onExportExitFinished = { handle ->
-                    if (handle in exitingExportHandles) {
-                        finishedExportExitHandles = finishedExportExitHandles + handle
-                        exitingExportHandles.remove(handle)
-                        exportReflowTick++
-                    }
-                },
+                transition = ThumbnailGridTransitionState(
+                    filterRevealTick = filterRevealTick,
+                    filterRevealWindow = filterRevealWindow,
+                    exitingExportHandles = exitingExportHandles.keys,
+                    exportReflowActive = exportReflowActive,
+                    cameraCatalogReflowActive = cameraCatalogReflowActive,
+                    cameraCatalogAffectedDates = cameraCatalogAffectedDates,
+                    returnFocusHandle = previewReturnHandle,
+                    returnFocusNonce = previewReturnNonce,
+                    onExportExitFinished = { handle ->
+                        if (handle in exitingExportHandles) {
+                            finishedExportExitHandles = finishedExportExitHandles + handle
+                            exitingExportHandles.remove(handle)
+                            exportReflowTick++
+                        }
+                    },
+                ),
                 modifier = Modifier.fillMaxSize()
             )
 
@@ -1589,44 +1585,14 @@ fun FileListScreen(
             if (filterActive && groups.isEmpty() && state.hasCompletedFileScan &&
                 !cameraCatalogReflowActive
             ) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        // 空态缓慢呼吸（与其余空态同参数）。
-                        val breathe = rememberInfiniteTransition(label = "emptyFilter")
-                        val breatheAlpha = breathe.animateFloat(
-                            initialValue = 0.35f, targetValue = 0.6f,
-                            animationSpec = infiniteRepeatable(tween(1600), RepeatMode.Reverse),
-                            label = "emptyFilterAlpha"
-                        )
-                        FilterMark(
-                            modifier = Modifier.size(44.dp).graphicsLayer { alpha = breatheAlpha.value },
-                            color = colors.onSurfaceVariant.copy(alpha = 1f)
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        if (!(filterRatingEnabled && filterRating != null && ratingScan.loading)) {
-                            Text(stringResource(R.string.no_photos_match_filter),
-                                color = colors.onSurfaceVariant, modifier = Modifier.padding(horizontal = 24.dp),
-                                textAlign = TextAlign.Center)
-                        }
-                        Spacer(modifier = Modifier.height(18.dp))
-                        GlassButton(
-                            onClick = {
-                                // 直接恢复整套默认筛选，不能只清当前可见项；同时丢弃可能
-                                // 仍存活的筛选面板草稿，避免旧日期范围随后被再次提交。
-                                showFilter = false
-                                openedFilterAnchor = null
-                                transferViewModel.clearFilters()
-                            }
-                        ) {
-                            Text(
-                                text = stringResource(R.string.clear_filters),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Medium,
-                                color = colors.onBackground,
-                            )
-                        }
-                    }
-                }
+                FileListFilterEmptyState(
+                    hideMessage = filterRatingEnabled && filterRating != null && ratingScan.loading,
+                    onClearFilters = {
+                        showFilter = false
+                        openedFilterAnchor = null
+                        transferViewModel.clearFilters()
+                    },
+                )
             }
         }
 
@@ -1674,236 +1640,49 @@ fun FileListScreen(
         )
 
         // ---------- 回到顶部（右下角毛玻璃圆钮）：仅在深处向顶部滚动时短暂出现 ----------
-        AnimatedVisibility(
+        FileListBackToTopButton(
             visible = showBackTop,
-            enter = fadeIn() + scaleIn(initialScale = 0.6f),
-            exit = fadeOut() + scaleOut(targetScale = 0.6f),
+            gridState = gridState,
+            thumbnailColumns = transferState.thumbnailColumns,
+            scrollScope = scrollScope,
+            onStartReturn = {
+                showBackTop = false
+                returningToTop = true
+            },
+            onEndReturn = { returningToTop = false },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(end = 20.dp, bottom = 24.dp)
-        ) {
-            GlassButton(
-                onClick = {
-                    showBackTop = false
-                    returningToTop = true
-                    scrollScope.launch {
-                        try {
-                            // LazyGrid 的 animateScrollToItem 会在远距离目标前自动 teleport，
-                            // 用户会看到“先跳一段、再滚一段”。按当前视口行高估算像素距离，
-                            // 改用一次 animateScrollBy，整个过程始终逐帧连续。
-                            val visibleItems = gridState.layoutInfo.visibleItemsInfo
-                            val rowOffsets = visibleItems
-                                .map { it.offset.y }
-                                .distinct()
-                                .sorted()
-                            val rowStep = rowOffsets
-                                .zipWithNext { a, b -> b - a }
-                                .filter { it > 0 }
-                                .average()
-                                .takeIf { it.isFinite() && it > 0.0 }
-                                ?.toFloat()
-                                ?: visibleItems.firstOrNull()?.size?.height?.toFloat()
-                                ?: with(previewDensity) { 120.dp.toPx() }
-                            val columnCount = transferState.thumbnailColumns.coerceIn(1, 4)
-                            val estimatedRows =
-                                (gridState.firstVisibleItemIndex + columnCount - 1) / columnCount
-                            val estimatedDistance = (
-                                estimatedRows * rowStep +
-                                    gridState.firstVisibleItemScrollOffset
-                                ) * 1.45f
-                            val distance = estimatedDistance.coerceAtLeast(
-                                with(previewDensity) { 1_200.dp.toPx() }
-                            )
-                            val duration = (distance / 42f)
-                                .toInt()
-                                .coerceIn(420, 1_050)
-                            gridState.animateScrollBy(
-                                value = -distance,
-                                animationSpec = tween(
-                                    durationMillis = duration,
-                                    easing = FastOutSlowInEasing,
-                                ),
-                            )
-                            // 过量距离会被 LazyGrid 自然截断；这里只处理极端布局变化，
-                            // 不再发起第二段可见滚动。
-                            if (gridState.firstVisibleItemIndex != 0 ||
-                                gridState.firstVisibleItemScrollOffset != 0
-                            ) {
-                                gridState.scrollToItem(0)
-                            }
-                        } finally {
-                            returningToTop = false
-                        }
-                    }
-                },
-                shape = CircleShape,
-                contentPadding = PaddingValues(14.dp)
-            ) {
-                // 自绘"顶杠+上箭头"标志（与信号条同族的圆头杆件语言）。
-                BackToTopMark(
-                    modifier = Modifier.size(24.dp),
-                    color = colors.accentBlue,
-                    contentDescription = stringResource(R.string.cd_back_to_top)
-                )
-            }
-        }
+                .padding(end = 20.dp, bottom = 24.dp),
+        )
 
-        // ---------- 顶部渐变 scrim：edge-to-edge 内容滚到状态栏后面时，保证状态栏图标
-        // 与悬浮控件在任何内容上都可读，也让顶栏更有"浮在雾面上"的层次 ----------
-        if (!atTop) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(topInset + 56.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            0f to colors.backgroundTop.copy(alpha = 0.85f),
-                            0.45f to colors.backgroundTop.copy(alpha = 0.5f),
-                            1f to Color.Transparent
-                        )
-                    )
-            )
-        }
-
-        // ---------- 悬浮顶部控件（不占高度，浮在内容上）----------
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .graphicsLayer {
-                    compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
-                    alpha = topControlsAlpha()
-                }
-                .padding(bottom = 16.dp)
-                .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            AnimatedVisibility(
-                visible = previewIndex == null,
-                enter = fadeIn(tween(220, delayMillis = 30)) +
-                    slideInHorizontally(
-                        animationSpec = tween(260, easing = FastOutSlowInEasing),
-                        initialOffsetX = { -it / 5 },
-                    ) +
-                    scaleIn(
-                        animationSpec = tween(260, easing = FastOutSlowInEasing),
-                        initialScale = 0.94f,
-                    ),
-                exit = fadeOut(tween(150, easing = LinearEasing)) +
-                    slideOutHorizontally(
-                        animationSpec = tween(210, easing = FastOutSlowInEasing),
-                        targetOffsetX = { -it / 6 },
-                    ) +
-                    scaleOut(
-                        animationSpec = tween(210, easing = FastOutSlowInEasing),
-                        targetScale = 0.96f,
-                    ),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    // 左：双 Z 标悬浮按钮（原"Z传"文本，换成自绘的尼康 Z 系列标志更简洁），
-                    // 本身即为设置入口（点击打开设置弹窗）。毛玻璃观感复用 GlassButton。
-                    GlassButton(
-                        onClick = {
-                            transferDirectoryAttention = false
-                            showSettings = true
-                        },
-                        shape = RoundedCornerShape(22.dp),
-                        // 顶栏按钮统一 36dp 高（与队列胶囊等一致）；标志 20dp + 上下 8dp 正好填满。
-                        // 水平留白略收紧，保留品牌标志的完整呼吸空间。
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        enforceMinimumTouchTarget = false,
-                        // 钛合金主题使用品牌黄填充钢印；其余主题仍保留 ZMark 原本的前景色。
-                        materialContentColor = colors.accentYellow,
-                        modifier = Modifier
-                            .height(36.dp)
-                            .onGloballyPositioned { if (it.isAttached) zAnchor[0] = it.boundsInRoot() }
-                    ) {
-                        ZMark(modifier = Modifier.height(20.dp))
-                    }
-
-                    // 双 Z 标边上的信号按钮（常驻）：在线显示信号条（点击展开 dBm），断开显示
-                    // 红色断连图标；断开时点缩略图会放大强调它并弹提示（signalPulse 驱动）。
-                    Spacer(modifier = Modifier.width(8.dp))
-                    FileListSignalPill(
-                        cameraViewModel = cameraViewModel,
-                        pulseTrigger = signalPulse,
-                    )
-
-                    // 信号按钮右侧：类型筛选按钮。信号条展开/收起的宽度动画是逐帧真实布局，
-                    // 本按钮随 Row 重排平滑让位，位置天然跟随动画。已设筛选时图标高亮。
-                    Spacer(modifier = Modifier.width(8.dp))
-                    val buttonSkin = LocalButtonTexturePalette.current?.skin ?: SkinPreset.FROSTED_GLASS
-                    val buttonDark = colors.background.luminance() < 0.5f
-                    val filterButtonColors = remember(
-                        buttonSkin,
-                        buttonDark,
-                        colors.onBackground,
-                        colors.accentYellow,
-                    ) {
-                        filterButtonPalette(
-                            skin = buttonSkin,
-                            dark = buttonDark,
-                            defaultInactiveIcon = colors.onBackground,
-                            defaultActive = colors.accentYellow,
-                        )
-                    }
-                    val filterMarkColor by animateColorAsState(
-                        targetValue = if (filterActive) {
-                            filterButtonColors.activeIcon
-                        } else {
-                            filterButtonColors.inactiveIcon
-                        },
-                        animationSpec = tween(180),
-                        label = "filterMarkActive"
-                    )
-                    val filterMarkFill by animateFloatAsState(
-                        targetValue = if (filterActive) 1f else 0f,
-                        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-                        label = "filterMarkFill",
-                    )
-                    GlassButton(
-                        onClick = {
-                            if (showFilter) {
-                                showFilter = false
-                                openedFilterAnchor = null
-                            } else {
-                                filterAnchor[0]?.let { measuredAnchor ->
-                                    openedFilterAnchor = measuredAnchor
-                                    showFilter = true
-                                }
-                            }
-                        },
-                        shape = RoundedCornerShape(22.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                        enforceMinimumTouchTarget = false,
-                        active = filterActive,
-                        activeColor = filterButtonColors.activeMaterial,
-                        activeOutline = true,
-                        // 钛合金按凹刻填色、相机键帽按丝印色处理；其它材质直接沿用图标颜色。
-                        materialContentColor = filterMarkColor,
-                        modifier = Modifier
-                            .height(36.dp)
-                            // 图标按钮统一采用 40dp 紧凑宽度；实体主题也提前给出同一测量基线，
-                            // 避免不同材质的可见边缘发生偏移。
-                            .widthIn(min = TOP_BAR_COMPACT_BUTTON_MIN_WIDTH)
-                            .onGloballyPositioned { if (it.isAttached) filterAnchor[0] = it.boundsInRoot() }
-                    ) {
-                        // 自绘筛选标志（与信号条同族的圆头杆件语言）；已设筛选时高亮。
-                        FilterMark(
-                            modifier = Modifier.size(19.dp),
-                            color = filterMarkColor,
-                            fillProgress = filterMarkFill,
-                            contentDescription = stringResource(R.string.cd_filter_type)
-                        )
+        // ---------- 顶部渐变 scrim 与悬浮顶部控件（抽离以控制 FileListScreen DEX 寄存器数）----------
+        FileListTopBar(
+            atTop = atTop,
+            topInset = topInset,
+            topControlsAlpha = topControlsAlpha,
+            visible = previewIndex == null,
+            cameraViewModel = cameraViewModel,
+            signalPulse = signalPulse,
+            filterActive = filterActive,
+            zAnchor = zAnchor,
+            filterAnchor = filterAnchor,
+            onOpenSettings = {
+                transferDirectoryAttention = false
+                showSettings = true
+            },
+            onToggleFilter = {
+                if (showFilter) {
+                    showFilter = false
+                    openedFilterAnchor = null
+                } else {
+                    filterAnchor[0]?.let { measuredAnchor ->
+                        openedFilterAnchor = measuredAnchor
+                        showFilter = true
                     }
                 }
-            }
-
-            // 右侧队列控件由 NavHost 外的共同宿主持有；这里仅保留弹性占位，
-            // 左侧按钮仍按原布局排布，页面切换时右侧控件不会随页面进出场。
-            Spacer(modifier = Modifier.weight(1f))
-        }
+            },
+        )
 
         // ---------- "整组吸入"动画层：一摞卡片残影沿弧线飞向队列胶囊，到达即触发胶囊弹跳 ----------
         queueFlights.forEach { flight ->
@@ -1986,163 +1765,69 @@ fun FileListScreen(
         }
 
         // 长按预览层：全屏翻页，从被长按格子的位置放大展开/收回。
+        // 抽离到独立组合函数，避免超大 FileListScreen 超过 ART DEX 寄存器校验上限。
         previewIndex?.let { idx ->
             if (idx in previewItems.indices) {
-                val openedSession=previewSessionId
-                val findDeleteTargets: (NikonCamera.FileInfo) -> List<PreviewDeleteTarget> =
-                    remember(state.files, previewStorageSlot, storageIdBySlot) {
-                        val slot = previewStorageSlot
-                        val publishedFiles = state.files
-                        return@remember { file: NikonCamera.FileInfo ->
-                            val row = publishedFiles.firstOrNull { matchesPublishedPreviewPhotoDeleteTarget(file, it) }
-                            if (row == null) emptyList() else previewDeleteTargets(file, row, slot, storageIdBySlot)
-                        }
-                    }
-                fun beginDeleteTrace(file: NikonCamera.FileInfo, camera: NikonCamera?): (String) -> Unit {
-                    val cameraContext = camera?.previewPhotoDeleteContext()
-                        ?: "camera=disconnected mode=${if (state.isStaConnection) "STA" else state.connectionType}"
-                    return PreviewPhotoDeleteDiagnostics.begin("photo=${file.extension} $cameraContext")
-                }
-                androidx.compose.runtime.key(openedSession) {
-                PhotoPreviewOverlay(
-                    items = previewItems,
-                    initialIndex = idx,
-                    // 打开仍从原格子坐标展开；关闭时会重新定位当前照片并使用最新坐标，
-                    // 此处的旧坐标只负责首帧，模型改变也不会再缩回错误格位。
-                    anchorRect = previewAnchor.takeIf { previewSourceAtOpen === previewSourceIdentity },
-                    anchorVisibleRect = previewAnchorClip.takeIf { previewSourceAtOpen === previewSourceIdentity },
-                    cameraViewModel = cameraViewModel,
-                    hapticsEnabled = transferState.hapticsEnabled,
-                    transfersBusy = transfersBusy,
-                    photoEffectsViewModel = transferViewModel,
-                    photoEffectsEnabled = transferState.photoEffectsEnabled,
-                    initialRotationQuarterTurns = transferState.previewRotationQuarterTurns,
-                    histogramMode = transferState.previewHistogramMode,
-                    burstHandles = burstHandles,
-                    queueTaskFor = { file ->
-                        latestQueueTaskForPreviewFile(
-                            file = file,
-                            backupRowByHandle = backupRowByHandle,
-                            queuedIndexByHandle = queuedIndexByHandle,
-                            tasks = transferState.tasks,
-                        )
-                    },
-                    isTransferred = hasLocalOriginal,
-                    deleteTargets = findDeleteTargets,
-                    deletePhotoBlockReason = { targets ->
-                        when {
-                            targets.isEmpty() ->
-                                PreviewDeleteBlock(R.string.preview_delete_failed, "delete-target-unresolved")
-                            transferState.isTransferring ->
-                                PreviewDeleteBlock(R.string.preview_delete_transfer_active, "transfer-active")
-                            targets.any { blocksPreviewCameraDelete(it.file, false, transferState.tasks) } ->
-                                PreviewDeleteBlock(R.string.preview_delete_queued, "photo-queued")
-                            else -> {
-                                val camera = cameraViewModel.getCamera()
-                                val issue = if (camera == null || !state.isConnectedToCamera) "camera-disconnected"
-                                else targets.firstNotNullOfOrNull { camera.previewPhotoDeleteIssue(it.file) }
-                                issue?.let { PreviewDeleteBlock(R.string.preview_delete_failed, it) }
-                            }
-                        }
-                    },
-                    onDeleteBlocked = { file, reason ->
-                        beginDeleteTrace(file, cameraViewModel.getCamera())("blocked before submission: $reason")
-                    },
-                    onDeletePhoto = { targets, stillSelected, onResult ->
-                        val camera = cameraViewModel.getCamera()
-                        val files = targets.map { it.file }
-                        val trace = beginDeleteTrace(files.first(), camera)
-                        if (camera == null) {
-                            trace("blocked before submission: camera-disconnected")
-                            trace("result=Changed")
-                            onResult(List(files.size) { PreviewPhotoDeleteResult.Changed })
-                        } else {
-                            trace("confirmation accepted slots=${targets.map { it.slot }}")
-                            transferViewModel.submitPreviewCameraDelete(
-                                camera, files,
-                                trace = trace,
-                                holdPreviewActivity = cameraViewModel::acquirePreviewActivity,
-                                stillCurrent = {
-                                    val liveState = cameraViewModel.state.value
-                                    val issue = when {
-                                        cameraViewModel.getCamera() !== camera || !liveState.isConnectedToCamera ->
-                                            "camera-session-changed"
-                                        previewSessionId != openedSession || previewIndex == null -> "preview-session-changed"
-                                        files.any { file ->
-                                            liveState.files.none { matchesPublishedPreviewPhotoDeleteTarget(file, it) }
-                                        } ->
-                                            "photo-missing-from-current-catalog"
-                                        else -> stillSelected()
-                                    }
-                                    if (issue != null) trace("blocked: $issue")
-                                    issue == null
-                                },
-                                onResult = { results ->
-                                    trace("result=$results")
-                                    cameraViewModel.onPreviewPhotoDeleteResult(camera, files, results)
-                                    if (previewSessionId == openedSession && previewIndex != null) {
-                                        onResult(results)
-                                        val outcome = resolvePreviewDeleteOutcome(files.first(), targets, results)
-                                        if (outcome is PreviewDeleteOutcome.DismissWithHint) {
-                                            showHint(formatPreviewDeleteHint(context, outcome.messageRes, outcome.copyStatuses))
-                                        }
-                                    }
-                                },
-                            )
-                        }
-                    },
-                    activeProgressFlow = transferViewModel.activeTransferProgress,
-                    queueTargetBounds = queueTargetBounds,
-                    onQueueFlightStarted = onQueueFlightStarted,
-                    onQueueFlightFinished = onQueueFlightFinished,
-                    onQueueFlightsCancelled = onQueueFlightsCancelled,
-                    onQueueFlightCaught = onQueueFlightCaught,
-                    onTransfer = onTransferFromPreview,
-                    onCropTransfer = { file, recipe ->
-                        when {
-                            transferState.transferDirUri == null -> {
+                FileListPreviewOverlayHost(
+                    FileListPreviewHostParams(
+                        openedSession = previewSessionId,
+                        initialIndex = idx,
+                        previewItems = previewItems,
+                        previewStorageSlot = previewStorageSlot,
+                        storageIdBySlot = storageIdBySlot,
+                        anchorRect = previewAnchor.takeIf { previewSourceAtOpen === previewSourceIdentity },
+                        anchorVisibleRect = previewAnchorClip.takeIf { previewSourceAtOpen === previewSourceIdentity },
+                        cameraViewModel = cameraViewModel,
+                        transferViewModel = transferViewModel,
+                        state = state,
+                        transferState = transferState,
+                        transfersBusy = transfersBusy,
+                        burstHandles = burstHandles,
+                        backupRowByHandle = backupRowByHandle,
+                        queuedIndexByHandle = queuedIndexByHandle,
+                        hasLocalOriginal = hasLocalOriginal,
+                        queueTargetBounds = queueTargetBounds,
+                        onQueueFlightStarted = onQueueFlightStarted,
+                        onQueueFlightFinished = onQueueFlightFinished,
+                        onQueueFlightsCancelled = onQueueFlightsCancelled,
+                        onQueueFlightCaught = onQueueFlightCaught,
+                        onTransferFromPreview = onTransferFromPreview,
+                        onTransferBurstPreview = onTransferBurstPreview,
+                        canonicalRow = ::canonicalRow,
+                        prepareDismissTarget = preparePreviewDismissTarget,
+                        isSessionActive = { session -> previewSessionId == session && previewIndex != null },
+                        showHint = showHint,
+                        notConnectedHint = notConnectedHint,
+                        onRequestTransferDirectory = {
+                            updatePreviewIndex(null)
+                            previewItems = emptyList()
+                            previewSourceAtOpen = null
+                            requestTransferDirectory()
+                        },
+                        onBurstExpandedChange = { id, expanded ->
+                            if (expanded) expandedBurstCollections[id] = true
+                            else expandedBurstCollections.remove(id)
+                        },
+                        onDismiss = { session, returnFile ->
+                            if (session == previewSessionId) {
                                 updatePreviewIndex(null)
                                 previewItems = emptyList()
                                 previewSourceAtOpen = null
-                                requestTransferDirectory()
-                                false
+                                returnFile?.let { file ->
+                                    val nonce = previewReturnNonce + 1
+                                    previewReturnNonce = nonce
+                                    previewReturnHandle = state.files.firstOrNull {
+                                        matchesPublishedPreviewPhotoDeleteTarget(file, it)
+                                    }?.handle
+                                    scrollScope.launch {
+                                        delay(760)
+                                        if (previewReturnNonce == nonce) previewReturnHandle = null
+                                    }
+                                }
                             }
-                            !state.isConnectedToCamera -> { showHint(notConnectedHint); false }
-                            else -> {
-                                transferViewModel.addToQueue(listOf(canonicalRow(file)), cameraViewModel::getCamera, recipe)
-                                showHint(context.getString(R.string.crop_added))
-                                true
-                            }
-                        }
-                    },
-                    onTransferBurst = onTransferBurstPreview,
-                    onBurstExpandedChange = { id, expanded ->
-                        if (expanded) expandedBurstCollections[id] = true
-                        else expandedBurstCollections.remove(id)
-                    },
-                    onRotationChanged = transferViewModel::setPreviewRotationQuarterTurns,
-                    onHistogramModeChanged =
-                        transferViewModel::setPreviewHistogramMode,
-                    prepareDismissTarget = preparePreviewDismissTarget,
-                    onDismiss = dismissPreview@{ returnFile ->
-                        if(openedSession!=previewSessionId) return@dismissPreview
-                        updatePreviewIndex(null)
-                        previewItems = emptyList()
-                        previewSourceAtOpen = null
-                        returnFile?.let { file ->
-                            val nonce = previewReturnNonce + 1
-                            previewReturnNonce = nonce
-                            previewReturnHandle = state.files.firstOrNull {
-                                matchesPublishedPreviewPhotoDeleteTarget(file, it)
-                            }?.handle
-                            scrollScope.launch {
-                                delay(760)
-                                if (previewReturnNonce == nonce) previewReturnHandle = null
-                            }
-                        }
-                    }
+                        },
+                    )
                 )
-                }
             }
         }
 
@@ -2174,65 +1859,512 @@ fun FileListScreen(
         )
 
         // Debug 构建显示照片诊断入口；Release 为同名空实现，不产生节点。
-        DebugPhotoGenerationProbePanel(
-            modifier = Modifier.fillMaxSize(),
-            onProbeRawRating = if (state.connectionType == CameraConnectionType.USB || !state.isStaConnection) {
-                {
-                    val raw = displayedCameraFiles.firstOrNull {
-                        it.extension.equals(".NEF", true) || it.extension.equals(".NRW", true)
-                    }
-                    if (raw == null) null else {
-                        val previousCapture = RatingDiagnostics.beginProbe()
-                        try {
-                            runCatching { cameraViewModel.getCamera()?.probeRawRating(raw) }
-                                .onFailure { RatingDiagnostics.note("probe error=${it.javaClass.simpleName}") }
-                            RatingDiagnostics.snapshot()
-                        } finally {
-                            RatingDiagnostics.restore(previousCapture, preserveEntries = true)
+        FileListDebugProbes(
+            state = state,
+            displayedCameraFiles = displayedCameraFiles,
+            cameraViewModel = cameraViewModel,
+        )
+    }
+}
+
+@Composable
+private fun FileListFilterEmptyState(
+    hideMessage: Boolean,
+    onClearFilters: () -> Unit,
+) {
+    val colors = AppTheme.colors
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            val breathe = rememberInfiniteTransition(label = "emptyFilter")
+            val breatheAlpha = breathe.animateFloat(
+                initialValue = 0.35f, targetValue = 0.6f,
+                animationSpec = infiniteRepeatable(tween(1600), RepeatMode.Reverse),
+                label = "emptyFilterAlpha"
+            )
+            FilterMark(
+                modifier = Modifier.size(44.dp).graphicsLayer { alpha = breatheAlpha.value },
+                color = colors.onSurfaceVariant.copy(alpha = 1f)
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            if (!hideMessage) {
+                Text(
+                    stringResource(R.string.no_photos_match_filter),
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 24.dp),
+                    textAlign = TextAlign.Center,
+                )
+            }
+            Spacer(modifier = Modifier.height(18.dp))
+            GlassButton(onClick = onClearFilters) {
+                Text(
+                    text = stringResource(R.string.clear_filters),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.onBackground,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FileListBackToTopButton(
+    visible: Boolean,
+    gridState: LazyGridState,
+    thumbnailColumns: Int,
+    scrollScope: kotlinx.coroutines.CoroutineScope,
+    onStartReturn: () -> Unit,
+    onEndReturn: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = AppTheme.colors
+    val density = LocalDensity.current
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn() + scaleIn(initialScale = 0.6f),
+        exit = fadeOut() + scaleOut(targetScale = 0.6f),
+        modifier = modifier,
+    ) {
+        GlassButton(
+            onClick = {
+                onStartReturn()
+                scrollScope.launch {
+                    try {
+                        val visibleItems = gridState.layoutInfo.visibleItemsInfo
+                        val rowOffsets = visibleItems
+                            .map { it.offset.y }
+                            .distinct()
+                            .sorted()
+                        val rowStep = rowOffsets
+                            .zipWithNext { a, b -> b - a }
+                            .filter { it > 0 }
+                            .average()
+                            .takeIf { it.isFinite() && it > 0.0 }
+                            ?.toFloat()
+                            ?: visibleItems.firstOrNull()?.size?.height?.toFloat()
+                            ?: with(density) { 120.dp.toPx() }
+                        val columnCount = thumbnailColumns.coerceIn(1, 4)
+                        val estimatedRows =
+                            (gridState.firstVisibleItemIndex + columnCount - 1) / columnCount
+                        val estimatedDistance = (
+                            estimatedRows * rowStep +
+                                gridState.firstVisibleItemScrollOffset
+                            ) * 1.45f
+                        val distance = estimatedDistance.coerceAtLeast(
+                            with(density) { 1_200.dp.toPx() }
+                        )
+                        val duration = (distance / 42f)
+                            .toInt()
+                            .coerceIn(420, 1_050)
+                        gridState.animateScrollBy(
+                            value = -distance,
+                            animationSpec = tween(
+                                durationMillis = duration,
+                                easing = FastOutSlowInEasing,
+                            ),
+                        )
+                        if (gridState.firstVisibleItemIndex != 0 ||
+                            gridState.firstVisibleItemScrollOffset != 0
+                        ) {
+                            gridState.scrollToItem(0)
                         }
+                    } finally {
+                        onEndReturn()
                     }
                 }
-            } else null,
-            onProbeProtectionHeader = if (state.isStaConnection) {
-                {
-                    val candidates = displayedCameraFiles
-                        .asSequence()
-                        .filter { it.extension in setOf(".jpg", ".jpeg", ".nef", ".nrw", ".mov", ".mp4") }
-                        .distinctBy { it.handle }
-                        .take(4)
-                        .toList()
-                    if (candidates.isEmpty()) null else {
-                        val previousCapture = RatingDiagnostics.beginProbe(keepExisting = true)
-                        try {
-                            runCatching { cameraViewModel.getCamera()?.probeProtectionHeaders(candidates) }
-                                .onFailure { RatingDiagnostics.note("protection probe error=${it.javaClass.simpleName}") }
-                            RatingDiagnostics.snapshot()
-                        } finally {
-                            RatingDiagnostics.restore(previousCapture, preserveEntries = true)
-                        }
+            },
+            shape = CircleShape,
+            contentPadding = PaddingValues(14.dp),
+        ) {
+            BackToTopMark(
+                modifier = Modifier.size(24.dp),
+                color = colors.accentBlue,
+                contentDescription = stringResource(R.string.cd_back_to_top),
+            )
+        }
+    }
+}
+
+@Composable
+private fun FileListTopBar(
+    atTop: Boolean,
+    topInset: Dp,
+    topControlsAlpha: () -> Float,
+    visible: Boolean,
+    cameraViewModel: CameraViewModel,
+    signalPulse: Int,
+    filterActive: Boolean,
+    zAnchor: Array<Rect?>,
+    filterAnchor: Array<Rect?>,
+    onOpenSettings: () -> Unit,
+    onToggleFilter: () -> Unit,
+) {
+    val colors = AppTheme.colors
+    if (!atTop) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(topInset + 56.dp)
+                .background(
+                    Brush.verticalGradient(
+                        0f to colors.backgroundTop.copy(alpha = 0.85f),
+                        0.45f to colors.backgroundTop.copy(alpha = 0.5f),
+                        1f to Color.Transparent
+                    )
+                )
+        )
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+                alpha = topControlsAlpha()
+            }
+            .padding(bottom = 16.dp)
+            .statusBarsPadding()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn(tween(220, delayMillis = 30)) +
+                slideInHorizontally(
+                    animationSpec = tween(260, easing = FastOutSlowInEasing),
+                    initialOffsetX = { -it / 5 },
+                ) +
+                scaleIn(
+                    animationSpec = tween(260, easing = FastOutSlowInEasing),
+                    initialScale = 0.94f,
+                ),
+            exit = fadeOut(tween(150, easing = LinearEasing)) +
+                slideOutHorizontally(
+                    animationSpec = tween(210, easing = FastOutSlowInEasing),
+                    targetOffsetX = { -it / 6 },
+                ) +
+                scaleOut(
+                    animationSpec = tween(210, easing = FastOutSlowInEasing),
+                    targetScale = 0.96f,
+                ),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                GlassButton(
+                    onClick = onOpenSettings,
+                    shape = RoundedCornerShape(22.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    enforceMinimumTouchTarget = false,
+                    materialContentColor = colors.accentYellow,
+                    modifier = Modifier
+                        .height(36.dp)
+                        .onGloballyPositioned { if (it.isAttached) zAnchor[0] = it.boundsInRoot() }
+                ) {
+                    ZMark(modifier = Modifier.height(20.dp))
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+                FileListSignalPill(
+                    cameraViewModel = cameraViewModel,
+                    pulseTrigger = signalPulse,
+                )
+
+                Spacer(modifier = Modifier.width(8.dp))
+                val buttonSkin = LocalButtonTexturePalette.current?.skin ?: SkinPreset.FROSTED_GLASS
+                val buttonDark = colors.background.luminance() < 0.5f
+                val filterButtonColors = remember(
+                    buttonSkin,
+                    buttonDark,
+                    colors.onBackground,
+                    colors.accentYellow,
+                ) {
+                    filterButtonPalette(
+                        skin = buttonSkin,
+                        dark = buttonDark,
+                        defaultInactiveIcon = colors.onBackground,
+                        defaultActive = colors.accentYellow,
+                    )
+                }
+                val filterMarkColor by animateColorAsState(
+                    targetValue = if (filterActive) {
+                        filterButtonColors.activeIcon
+                    } else {
+                        filterButtonColors.inactiveIcon
+                    },
+                    animationSpec = tween(180),
+                    label = "filterMarkActive"
+                )
+                val filterMarkFill by animateFloatAsState(
+                    targetValue = if (filterActive) 1f else 0f,
+                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                    label = "filterMarkFill",
+                )
+                GlassButton(
+                    onClick = onToggleFilter,
+                    shape = RoundedCornerShape(22.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    enforceMinimumTouchTarget = false,
+                    active = filterActive,
+                    activeColor = filterButtonColors.activeMaterial,
+                    activeOutline = true,
+                    materialContentColor = filterMarkColor,
+                    modifier = Modifier
+                        .height(36.dp)
+                        .widthIn(min = TOP_BAR_COMPACT_BUTTON_MIN_WIDTH)
+                        .onGloballyPositioned { if (it.isAttached) filterAnchor[0] = it.boundsInRoot() }
+                ) {
+                    FilterMark(
+                        modifier = Modifier.size(19.dp),
+                        color = filterMarkColor,
+                        fillProgress = filterMarkFill,
+                        contentDescription = stringResource(R.string.cd_filter_type)
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun FileListDebugProbes(
+    state: FileListCameraUiState,
+    displayedCameraFiles: List<NikonCamera.FileInfo>,
+    cameraViewModel: CameraViewModel,
+) {
+    DebugPhotoGenerationProbePanel(
+        modifier = Modifier.fillMaxSize(),
+        onProbeRawRating = if (state.connectionType == CameraConnectionType.USB || !state.isStaConnection) {
+            {
+                val raw = displayedCameraFiles.firstOrNull {
+                    it.extension.equals(".NEF", true) || it.extension.equals(".NRW", true)
+                }
+                if (raw == null) null else {
+                    val previousCapture = RatingDiagnostics.beginProbe()
+                    try {
+                        runCatching { cameraViewModel.getCamera()?.probeRawRating(raw) }
+                            .onFailure { RatingDiagnostics.note("probe error=${it.javaClass.simpleName}") }
+                        RatingDiagnostics.snapshot()
+                    } finally {
+                        RatingDiagnostics.restore(previousCapture, preserveEntries = true)
                     }
                 }
-            } else null,
-            onProbeProtectionProperty = if (state.isStaConnection) {
-                {
-                    val candidates = displayedCameraFiles
-                        .asSequence()
-                        .filter { it.extension in setOf(".jpg", ".jpeg", ".nef", ".nrw", ".mov", ".mp4") }
-                        .distinctBy { it.handle }
-                        .take(4)
-                        .toList()
-                    if (candidates.isEmpty()) null else {
-                        val previousCapture = RatingDiagnostics.beginProbe(keepExisting = true)
-                        try {
-                            runCatching { cameraViewModel.getCamera()?.probeProtectionProperties(candidates) }
-                                .onFailure { RatingDiagnostics.note("protection property probe error=${it.javaClass.simpleName}") }
-                            RatingDiagnostics.snapshot()
-                        } finally {
-                            RatingDiagnostics.restore(previousCapture, preserveEntries = true)
-                        }
+            }
+        } else null,
+        onProbeProtectionHeader = if (state.isStaConnection) {
+            {
+                val candidates = displayedCameraFiles
+                    .asSequence()
+                    .filter { it.extension in setOf(".jpg", ".jpeg", ".nef", ".nrw", ".mov", ".mp4") }
+                    .distinctBy { it.handle }
+                    .take(4)
+                    .toList()
+                if (candidates.isEmpty()) null else {
+                    val previousCapture = RatingDiagnostics.beginProbe(keepExisting = true)
+                    try {
+                        runCatching { cameraViewModel.getCamera()?.probeProtectionHeaders(candidates) }
+                            .onFailure { RatingDiagnostics.note("protection probe error=${it.javaClass.simpleName}") }
+                        RatingDiagnostics.snapshot()
+                    } finally {
+                        RatingDiagnostics.restore(previousCapture, preserveEntries = true)
                     }
                 }
-            } else null,
+            }
+        } else null,
+        onProbeProtectionProperty = if (state.isStaConnection) {
+            {
+                val candidates = displayedCameraFiles
+                    .asSequence()
+                    .filter { it.extension in setOf(".jpg", ".jpeg", ".nef", ".nrw", ".mov", ".mp4") }
+                    .distinctBy { it.handle }
+                    .take(4)
+                    .toList()
+                if (candidates.isEmpty()) null else {
+                    val previousCapture = RatingDiagnostics.beginProbe(keepExisting = true)
+                    try {
+                        runCatching { cameraViewModel.getCamera()?.probeProtectionProperties(candidates) }
+                            .onFailure { RatingDiagnostics.note("protection property probe error=${it.javaClass.simpleName}") }
+                        RatingDiagnostics.snapshot()
+                    } finally {
+                        RatingDiagnostics.restore(previousCapture, preserveEntries = true)
+                    }
+                }
+            }
+        } else null,
+    )
+}
+
+private class FileListPreviewHostParams(
+    val openedSession: Long,
+    val initialIndex: Int,
+    val previewItems: List<PhotoPreviewItem>,
+    val previewStorageSlot: Int?,
+    val storageIdBySlot: Map<Int, Set<Int>>,
+    val anchorRect: Rect?,
+    val anchorVisibleRect: Rect?,
+    val cameraViewModel: CameraViewModel,
+    val transferViewModel: TransferViewModel,
+    val state: FileListCameraUiState,
+    val transferState: FileListTransferUiState,
+    val transfersBusy: Boolean,
+    val burstHandles: Set<Int>,
+    val backupRowByHandle: Map<Int, NikonCamera.FileInfo>,
+    val queuedIndexByHandle: Map<Int, Int>,
+    val hasLocalOriginal: (NikonCamera.FileInfo) -> Boolean,
+    val queueTargetBounds: Rect?,
+    val onQueueFlightStarted: (Int) -> Unit,
+    val onQueueFlightFinished: (Int) -> Unit,
+    val onQueueFlightsCancelled: (Int) -> Unit,
+    val onQueueFlightCaught: () -> Unit,
+    val onTransferFromPreview: (NikonCamera.FileInfo) -> Boolean,
+    val onTransferBurstPreview: (List<NikonCamera.FileInfo>) -> Boolean,
+    val canonicalRow: (NikonCamera.FileInfo) -> NikonCamera.FileInfo,
+    val prepareDismissTarget: suspend (NikonCamera.FileInfo) -> PreviewAnchorBounds?,
+    val isSessionActive: (Long) -> Boolean,
+    val showHint: (String) -> Unit,
+    val notConnectedHint: String,
+    val onRequestTransferDirectory: () -> Unit,
+    val onBurstExpandedChange: (String, Boolean) -> Unit,
+    val onDismiss: (Long, NikonCamera.FileInfo?) -> Unit,
+)
+
+/** Keep preview overlay wiring out of the large photo-list composition for ART verification. */
+@Composable
+private fun FileListPreviewOverlayHost(params: FileListPreviewHostParams) {
+    val openedSession = params.openedSession
+    val state = params.state
+    val transferState = params.transferState
+    val cameraViewModel = params.cameraViewModel
+    val transferViewModel = params.transferViewModel
+    val context = LocalContext.current
+    val findDeleteTargets: (NikonCamera.FileInfo) -> List<PreviewDeleteTarget> =
+        remember(state.files, params.previewStorageSlot, params.storageIdBySlot) {
+            val slot = params.previewStorageSlot
+            val publishedFiles = state.files
+            return@remember { file: NikonCamera.FileInfo ->
+                val row = publishedFiles.firstOrNull { matchesPublishedPreviewPhotoDeleteTarget(file, it) }
+                if (row == null) emptyList() else previewDeleteTargets(file, row, slot, params.storageIdBySlot)
+            }
+        }
+    fun beginDeleteTrace(file: NikonCamera.FileInfo, camera: NikonCamera?): (String) -> Unit {
+        val cameraContext = camera?.previewPhotoDeleteContext()
+            ?: "camera=disconnected mode=${if (state.isStaConnection) "STA" else state.connectionType}"
+        return PreviewPhotoDeleteDiagnostics.begin("photo=${file.extension} $cameraContext")
+    }
+    androidx.compose.runtime.key(openedSession) {
+        PhotoPreviewOverlay(
+            items = params.previewItems,
+            initialIndex = params.initialIndex,
+            // 打开仍从原格子坐标展开；关闭时会重新定位当前照片并使用最新坐标，
+            // 此处的旧坐标只负责首帧，模型改变也不会再缩回错误格位。
+            anchorRect = params.anchorRect,
+            anchorVisibleRect = params.anchorVisibleRect,
+            cameraViewModel = cameraViewModel,
+            hapticsEnabled = transferState.hapticsEnabled,
+            transfersBusy = params.transfersBusy,
+            photoEffectsViewModel = transferViewModel,
+            photoEffectsEnabled = transferState.photoEffectsEnabled,
+            initialRotationQuarterTurns = transferState.previewRotationQuarterTurns,
+            histogramMode = transferState.previewHistogramMode,
+            burstHandles = params.burstHandles,
+            queueTaskFor = { file ->
+                latestQueueTaskForPreviewFile(
+                    file = file,
+                    backupRowByHandle = params.backupRowByHandle,
+                    queuedIndexByHandle = params.queuedIndexByHandle,
+                    tasks = transferState.tasks,
+                )
+            },
+            isTransferred = params.hasLocalOriginal,
+            deleteTargets = findDeleteTargets,
+            deletePhotoBlockReason = { targets ->
+                when {
+                    targets.isEmpty() ->
+                        PreviewDeleteBlock(R.string.preview_delete_failed, "delete-target-unresolved")
+                    transferState.isTransferring ->
+                        PreviewDeleteBlock(R.string.preview_delete_transfer_active, "transfer-active")
+                    targets.any { blocksPreviewCameraDelete(it.file, false, transferState.tasks) } ->
+                        PreviewDeleteBlock(R.string.preview_delete_queued, "photo-queued")
+                    else -> {
+                        val camera = cameraViewModel.getCamera()
+                        val issue = if (camera == null || !state.isConnectedToCamera) "camera-disconnected"
+                        else targets.firstNotNullOfOrNull { camera.previewPhotoDeleteIssue(it.file) }
+                        issue?.let { PreviewDeleteBlock(R.string.preview_delete_failed, it) }
+                    }
+                }
+            },
+            onDeleteBlocked = { file, reason ->
+                beginDeleteTrace(file, cameraViewModel.getCamera())("blocked before submission: $reason")
+            },
+            onDeletePhoto = { targets, stillSelected, onResult ->
+                val camera = cameraViewModel.getCamera()
+                val files = targets.map { it.file }
+                val trace = beginDeleteTrace(files.first(), camera)
+                if (camera == null) {
+                    trace("blocked before submission: camera-disconnected")
+                    trace("result=Changed")
+                    onResult(List(files.size) { PreviewPhotoDeleteResult.Changed })
+                } else {
+                    trace("confirmation accepted slots=${targets.map { it.slot }}")
+                    transferViewModel.submitPreviewCameraDelete(
+                        camera, files,
+                        trace = trace,
+                        holdPreviewActivity = cameraViewModel::acquirePreviewActivity,
+                        stillCurrent = {
+                            val liveState = cameraViewModel.state.value
+                            val issue = when {
+                                cameraViewModel.getCamera() !== camera || !liveState.isConnectedToCamera ->
+                                    "camera-session-changed"
+                                !params.isSessionActive(openedSession) -> "preview-session-changed"
+                                files.any { file ->
+                                    liveState.files.none { matchesPublishedPreviewPhotoDeleteTarget(file, it) }
+                                } ->
+                                    "photo-missing-from-current-catalog"
+                                else -> stillSelected()
+                            }
+                            if (issue != null) trace("blocked: $issue")
+                            issue == null
+                        },
+                        onResult = { results ->
+                            trace("result=$results")
+                            cameraViewModel.onPreviewPhotoDeleteResult(camera, files, results)
+                            if (params.isSessionActive(openedSession)) {
+                                onResult(results)
+                                val outcome = resolvePreviewDeleteOutcome(files.first(), targets, results)
+                                if (outcome is PreviewDeleteOutcome.DismissWithHint) {
+                                    params.showHint(formatPreviewDeleteHint(context, outcome.messageRes, outcome.copyStatuses))
+                                }
+                            }
+                        },
+                    )
+                }
+            },
+            activeProgressFlow = transferViewModel.activeTransferProgress,
+            queueTargetBounds = params.queueTargetBounds,
+            onQueueFlightStarted = params.onQueueFlightStarted,
+            onQueueFlightFinished = params.onQueueFlightFinished,
+            onQueueFlightsCancelled = params.onQueueFlightsCancelled,
+            onQueueFlightCaught = params.onQueueFlightCaught,
+            onTransfer = params.onTransferFromPreview,
+            onCropTransfer = { file, recipe ->
+                when {
+                    transferState.transferDirUri == null -> {
+                        params.onRequestTransferDirectory()
+                        false
+                    }
+                    !state.isConnectedToCamera -> { params.showHint(params.notConnectedHint); false }
+                    else -> {
+                        transferViewModel.addToQueue(listOf(params.canonicalRow(file)), cameraViewModel::getCamera, recipe)
+                        params.showHint(context.getString(R.string.crop_added))
+                        true
+                    }
+                }
+            },
+            onTransferBurst = params.onTransferBurstPreview,
+            onBurstExpandedChange = params.onBurstExpandedChange,
+            onRotationChanged = transferViewModel::setPreviewRotationQuarterTurns,
+            onHistogramModeChanged = transferViewModel::setPreviewHistogramMode,
+            prepareDismissTarget = params.prepareDismissTarget,
+            onDismiss = { returnFile -> params.onDismiss(openedSession, returnFile) },
         )
     }
 }
@@ -3594,17 +3726,25 @@ internal fun reconciledExpandedBurstIds(
     return reconciled
 }
 
+private class ThumbnailGridTransitionState(
+    val filterRevealTick: Int = 0,
+    val filterRevealWindow: Boolean = false,
+    val exitingExportHandles: Set<Int> = emptySet(),
+    val exportReflowActive: Boolean = false,
+    val cameraCatalogReflowActive: Boolean = false,
+    val cameraCatalogAffectedDates: Set<String> = emptySet(),
+    val returnFocusHandle: Int? = null,
+    val returnFocusNonce: Int = 0,
+    val onExportExitFinished: (Int) -> Unit = {},
+)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ThumbnailGrid(
     groups: List<FileGroup>,
-    tasks: List<TransferTask>,
+    transferState: FileListTransferUiState,
     queuedIndexByHandle: Map<Int, Int>,
-    existingExportIndex: ExportedOriginalIndex,
-    existingExportRevision: Long,
-    storageMode: TransferStorageMode,
     activeProgressFlow: StateFlow<ActiveTransferProgress?>,
-    columns: Int,
     isLoading: Boolean,
     transfersBusy: Boolean,
     allowRemoteThumbnails: Boolean,
@@ -3614,30 +3754,33 @@ private fun ThumbnailGrid(
     onTapFile: (NikonCamera.FileInfo) -> Unit,
     onPreview: (NikonCamera.FileInfo, Rect) -> Unit,
     onPreviewBurst: (String, List<NikonCamera.FileInfo>, Rect) -> Unit,
-    tapToPreview: Boolean,
     cellBoundsRegistry: VisibleItemBoundsRegistry<Int>,
     burstBoundsRegistry: VisibleItemBoundsRegistry<String>,
     burstHandles: Set<Int>,
     burstIdByHandle: Map<Int, String>,
-    collapseBurstPhotos: Boolean,
     expandedBursts: MutableMap<String, Boolean>,
     expandedBurstIds: Set<String>,
     contentPadding: PaddingValues,
     gridState: LazyGridState,
+    transition: ThumbnailGridTransitionState = ThumbnailGridTransitionState(),
     modifier: Modifier = Modifier,
-    // 筛选入场：确定筛选的瞬间 tick 递增、window 开启 600ms（都在事件回调里同步置起，
-    // 晚一帧格子就先以终态闪现穿帮）。窗口内组成的格子重播级联入场——复用分组展开的
-    // "瞬时重排 + 级联入场"方案；条目位移动画不可用的原因见下方手风琴注释。
-    filterRevealTick: Int = 0,
-    filterRevealWindow: Boolean = false,
-    exitingExportHandles: Set<Int> = emptySet(),
-    exportReflowActive: Boolean = false,
-    cameraCatalogReflowActive: Boolean = false,
-    cameraCatalogAffectedDates: Set<String> = emptySet(),
-    returnFocusHandle: Int? = null,
-    returnFocusNonce: Int = 0,
-    onExportExitFinished: (Int) -> Unit = {}
 ) {
+    val tasks = transferState.tasks
+    val existingExportIndex = transferState.existingExportIndex
+    val existingExportRevision = transferState.existingExportRevision
+    val storageMode = transferState.storageMode
+    val columns = transferState.thumbnailColumns
+    val tapToPreview = transferState.tapToPreview
+    val collapseBurstPhotos = transferState.collapseBurstPhotos
+    val filterRevealTick = transition.filterRevealTick
+    val filterRevealWindow = transition.filterRevealWindow
+    val exitingExportHandles = transition.exitingExportHandles
+    val exportReflowActive = transition.exportReflowActive
+    val cameraCatalogReflowActive = transition.cameraCatalogReflowActive
+    val cameraCatalogAffectedDates = transition.cameraCatalogAffectedDates
+    val returnFocusHandle = transition.returnFocusHandle
+    val returnFocusNonce = transition.returnFocusNonce
+    val onExportExitFinished = transition.onExportExitFinished
     val colors = AppTheme.colors
     val thumbnailSkin = LocalButtonTexturePalette.current?.skin ?: SkinPreset.FROSTED_GLASS
     val thumbnailDark = colors.background.luminance() < 0.5f
@@ -4566,25 +4709,43 @@ internal fun showsQueueStatusOverlay(status: TransferStatus): Boolean =
     }
 
 @Composable
-internal fun TransferredIndicator() {
+internal fun TransferredIndicator(
+    modifier: Modifier = Modifier,
+    size: Dp = 24.dp,
+) {
     val colors = AppTheme.colors
-    // 已传输是状态徽标而不是可点击按钮：复用全局玻璃材质，但不挂点击、投影或按压反馈。
-    // heavy 实底保证叠在任何明暗照片上都清楚，绿色细边与对号共同表达“已完成”。
-    GlassSurface(
-        modifier = Modifier.size(24.dp),
-        shape = CircleShape,
-        active = true,
-        activeColor = colors.statusConnected,
-        tint = colors.glassSurfaceHeavy,
-        borderColor = colors.statusConnected.copy(alpha = 0.72f)
+    val fillBase = colors.glassSurface
+    val fillHeavy = colors.glassSurfaceHeavy
+    val green = colors.statusConnected
+    val sheenBrush = remember(green) {
+        Brush.verticalGradient(
+            listOf(green.copy(alpha = 0.30f), green.copy(alpha = 0.12f)),
+        )
+    }
+    // 已传输是状态徽标而不是可点击按钮：全部用矢量 drawCircle 抗锯齿绘制，
+    // 不走 GlassSurface 的 graphicsLayer(clip = true) 硬轮廓裁切，避免小圆在嵌套图层与 1dp 描边叠加时产生毛边。
+    Box(
+        modifier = modifier
+            .size(size)
+            .drawWithCache {
+                val strokePx = 1.dp.toPx()
+                val circleRadius = (this.size.minDimension / 2f - strokePx * 0.5f).coerceAtLeast(0f)
+                val stroke = androidx.compose.ui.graphics.drawscope.Stroke(width = strokePx)
+                val borderColor = green.copy(alpha = 0.72f)
+                onDrawBehind {
+                    drawCircle(color = fillBase, radius = circleRadius)
+                    drawCircle(brush = sheenBrush, radius = circleRadius)
+                    drawCircle(color = fillHeavy, radius = circleRadius)
+                    drawCircle(color = borderColor, radius = circleRadius, style = stroke)
+                }
+            },
+        contentAlignment = Alignment.Center,
     ) {
         Icon(
             Icons.Default.Check,
             contentDescription = null,
-            tint = colors.statusConnected,
-            modifier = Modifier
-                .align(Alignment.Center)
-                .size(15.dp)
+            tint = green,
+            modifier = Modifier.size(size * 0.60f),
         )
     }
 }
@@ -5481,8 +5642,7 @@ internal fun TransferStatusIndicator(
     Box(
         modifier = Modifier
             .size(22.dp)
-            .clip(CircleShape)
-            .background(Color.Black.copy(alpha = 0.45f)),
+            .background(Color.Black.copy(alpha = 0.45f), CircleShape),
         contentAlignment = Alignment.Center
     ) {
         Crossfade(targetState = task.status, animationSpec = tween(200), label = "cellStatus") { st ->

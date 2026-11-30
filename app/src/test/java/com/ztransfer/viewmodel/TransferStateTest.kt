@@ -318,10 +318,10 @@ class TransferStateTest {
     }
 
     @Test
-    fun deferredTransferAndPauseAreOptInByDefault() {
+    fun queueDefaultsToDeferredStartWithoutPausing() {
         val state = TransferState()
 
-        assertEquals(false, state.deferTransferStart)
+        assertEquals(true, state.deferTransferStart)
         assertEquals(false, state.pauseAfterCurrent)
         assertEquals(false, state.organizeTransfersByDate)
     }

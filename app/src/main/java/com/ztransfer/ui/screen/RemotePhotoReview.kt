@@ -490,39 +490,52 @@ internal fun PreviewAutoOrientationButton(
             showOutline = false,
             enforceMinimumTouchTarget = false,
         ) {
-            ReviewPhotoOrientationMark(Modifier.size(buttonSize * 0.66f), color)
+            ReviewPhotoOrientationMark(Modifier.size(buttonSize * 0.64f), color)
         }
     }
 }
 
-/** Same circular arrow as the rotate button, with "auto" in the open center. */
+/** Same circular arrow as the rotate button (solid right half, dashed left), with "auto" in the center. */
 @Composable
 private fun ReviewPhotoOrientationMark(modifier: Modifier, color: Color) {
     BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
-            val strokeWidth = size.minDimension * 0.078f
-            val radius = size.minDimension * 0.40f
+            val strokeWidth = size.minDimension * 0.062f
+            val radius = size.minDimension * 0.41f
             val center = Offset(size.width / 2f, size.height / 2f)
-            // Rotate-left: the stroke arrives at the top from the right and the head points left.
-            val start = 200f
-            val sweep = -292f
-            drawArc(
-                color,
-                start,
-                sweep,
-                false,
-                Offset(center.x - radius, center.y - radius),
-                Size(radius * 2f, radius * 2f),
-                style = Stroke(strokeWidth, cap = StrokeCap.Round),
-            )
-            val end = Math.toRadians((start + sweep).toDouble())
+            val arcTopLeft = Offset(center.x - radius, center.y - radius)
+            val arcSize = Size(radius * 2f, radius * 2f)
+            val stroke = Stroke(strokeWidth, cap = StrokeCap.Round)
+            // Rotate-left: the solid stroke runs from the arrow at the top down the right side.
+            val tipAngle = -90f
+            val solidEnd = 78f
+            drawArc(color, tipAngle, solidEnd - tipAngle, false, arcTopLeft, arcSize, style = stroke)
+            // Round caps eat into the gaps, so shorten each dash by one cap on both ends.
+            val capDegrees = Math.toDegrees((strokeWidth / 2f / radius).toDouble()).toFloat()
+            val dashedEnd = 222f
+            val dashCount = 3
+            val period = (dashedEnd - solidEnd) / dashCount
+            val gap = 18f
+            repeat(dashCount) { index ->
+                val dashStart = solidEnd + gap + index * period
+                drawArc(
+                    color,
+                    dashStart + capDegrees,
+                    period - gap - capDegrees * 2f,
+                    false,
+                    arcTopLeft,
+                    arcSize,
+                    style = stroke,
+                )
+            }
+            val end = Math.toRadians(tipAngle.toDouble())
             val tip = Offset(
                 center.x + radius * cos(end).toFloat(),
                 center.y + radius * sin(end).toFloat(),
             )
             val direction = Offset(sin(end).toFloat(), -cos(end).toFloat())
             val normal = Offset(-direction.y, direction.x)
-            val head = strokeWidth * 2.2f
+            val head = size.minDimension * 0.16f
             val nose = tip + direction * head * 0.72f
             val base = tip - direction * head * 0.22f
             drawPath(
@@ -535,13 +548,13 @@ private fun ReviewPhotoOrientationMark(modifier: Modifier, color: Color) {
                 color,
             )
         }
-        val autoSize = maxWidth.value * 0.30f
+        val autoSize = maxWidth.value * 0.29f
         Text(
             text = "auto",
             color = color,
             maxLines = 1,
             style = TextStyle(
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.SemiBold,
                 fontSize = autoSize.sp,
                 lineHeight = autoSize.sp,
                 letterSpacing = (-0.2).sp,

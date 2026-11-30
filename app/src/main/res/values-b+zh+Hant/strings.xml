@@ -482,7 +482,7 @@
     <string name="price_per_year">%1$s/年</string>
     <string name="pro_price_per_month">≈%1$s/月</string>
     <string name="quota_left_hint">今日剩餘額度 %1$d/%2$d</string>
-    <string name="transfer_limit_reached">今日額度已用完，請解鎖高級版</string>
+    <string name="transfer_limit_reached">今日額度耗盡, 請解鎖高級版</string>
     <string name="transfer_size_limit">超過 %1$d MB，請解鎖高級版</string>
     <string name="remote_trial_left">今日剩餘 %1$s</string>
     <string name="remote_trial_ended">今日監看時長已用完，解鎖高級版不限時</string>

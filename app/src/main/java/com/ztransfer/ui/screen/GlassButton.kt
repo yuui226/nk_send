@@ -908,6 +908,107 @@ internal fun SkinMaterialBadge(
 }
 
 /**
+ * 与 [GlassButton] 共用同一套材质底面（毛玻璃/钛合金/实木/相机按键），但不附带 clickable，
+ * 供需要自定义手势与动态宽度的控件（如预览下拉删除按钮）复用底部按钮同款材质。
+ */
+@Composable
+internal fun GlassButtonSurface(
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(22.dp),
+    showOutline: Boolean = true,
+    tintColor: Color? = null,
+    tintProgress: Float = 0f,
+    textureSeed: Int? = null,
+) {
+    val colors = AppTheme.colors
+    val dark = colors.background.luminance() < 0.5f
+    val texturePalette = LocalButtonTexturePalette.current
+    val skin = texturePalette?.skin ?: SkinPreset.FROSTED_GLASS
+    val tint = tintProgress.coerceIn(0f, 1f)
+    if (skin == SkinPreset.FROSTED_GLASS) {
+        val containerColor = if (tint > 0.001f && tintColor != null) {
+            lerp(colors.buttonSurface, tintColor.copy(alpha = 0.90f), tint)
+        } else {
+            colors.buttonSurface
+        }
+        Box(
+            modifier = modifier
+                .background(containerColor, shape)
+                .frostedPebbleOptics(
+                    shape = shape,
+                    dark = dark,
+                    showSheen = true,
+                    showOutline = showOutline,
+                    panel = false,
+                    activeColor = tintColor ?: colors.accentBlue,
+                    activeProgress = 0f,
+                    pressProgress = 0f,
+                ),
+        )
+        return
+    }
+
+    val isTitanium = skin == SkinPreset.TITANIUM
+    val isWood = skin == SkinPreset.WOOD
+    val isCameraControl = skin == SkinPreset.CAMERA_CONTROLS
+    val compositionTextureSeed = currentCompositeKeyHash
+    val texture = rememberButtonTextureBrush(
+        palette = texturePalette,
+        seed = textureSeed ?: compositionTextureSeed,
+    )
+    val elevation = when {
+        isCameraControl -> 9.dp
+        isWood -> 8.dp
+        else -> 7.dp
+    }
+    Surface(
+        modifier = modifier,
+        shape = shape,
+        color = colors.buttonSurface,
+        shadowElevation = elevation,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .buttonMaterialBase(
+                    shape = shape,
+                    texture = texture,
+                    highlightTop = colors.buttonHighlightTop,
+                    highlightBottom = colors.buttonHighlightBottom,
+                )
+                .titaniumRoundedFinish(
+                    enabled = isTitanium,
+                    shape = shape,
+                    dark = dark,
+                    panel = false,
+                    pressProgress = 0f,
+                )
+                .woodSculptedFinish(
+                    enabled = isWood,
+                    shape = shape,
+                    dark = dark,
+                    panel = false,
+                    pressProgress = 0f,
+                )
+                .cameraControlCapFinish(
+                    enabled = isCameraControl,
+                    shape = shape,
+                    dark = dark,
+                    showOutline = showOutline,
+                    activeColor = tintColor ?: colors.accentBlue,
+                    activeProgress = tint,
+                    pressProgress = 0f,
+                )
+                .then(
+                    if (tint > 0.001f && tintColor != null) {
+                        Modifier.background(tintColor.copy(alpha = 0.88f * tint))
+                    } else Modifier
+                ),
+        )
+    }
+}
+
+/**
  * 保留 USB 橙和 Wi-Fi 蓝的语义色相，只针对中亮度实体材质校正明度。
  * 浅色钛/木压暗印记，深色石墨钛提亮印记；其余材质本身对比充足，保持原色。
  */

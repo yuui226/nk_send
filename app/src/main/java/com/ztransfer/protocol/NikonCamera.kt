@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CompletableDeferred
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
@@ -357,6 +358,33 @@ internal class CameraIoGate(
         }
         return try {
             withContext(TransactionMarker(this)) { block() }
+        } finally {
+            release(ticket)
+        }
+    }
+
+    /**
+     * A destructive request that may wait up to [maxWaitMs] for the in-flight transaction (e.g. a
+     * preview FHD/EXIF read) and then runs ahead of queued lower-priority work. Returns null without
+     * submitting when a full download is active, the session is closing, or no slot arrives in time.
+     * The block must revalidate its target, since camera state may change while it waits.
+     */
+    suspend fun <T : Any> tryPriorityCameraTransaction(
+        owner: String,
+        maxWaitMs: Long,
+        block: suspend () -> T,
+    ): T? {
+        check(coroutineContext[TransactionMarker]?.scheduler !== this)
+        coroutineContext.ensureActive()
+        val ticket = state.withLock {
+            if (shuttingDown || activeDownloadCount > 0) return null
+            Ticket(sequence++, CameraRequestKind.INTERACTIVE, owner)
+        }
+        withTimeoutOrNull(maxWaitMs) { acquire(ticket) } ?: return null
+        return try {
+            // A full download may have started while this request waited in the queue.
+            if (state.withLock { activeDownloadCount > 0 }) null
+            else withContext(TransactionMarker(this)) { block() }
         } finally {
             release(ticket)
         }
@@ -3037,7 +3065,9 @@ class NikonCamera(private val context: Context) {
             return issue == null && stillCurrent()
         }
         if (!canProceed()) return List(files.size) { PreviewPhotoDeleteResult.Changed }
-        return ioGate.tryIdleCameraTransaction("PREVIEW_PHOTO_DELETE") {
+        // Preview FHD/EXIF reads for the shown photo may still be running; wait for that one
+        // transaction instead of failing as busy. Identity and selection are rechecked inside.
+        return ioGate.tryPriorityCameraTransaction("PREVIEW_PHOTO_DELETE", PREVIEW_DELETE_MAX_WAIT_MS) {
             withContext(Dispatchers.IO) {
                 trace("camera transaction acquired")
                 val request = coroutineContext[Job]

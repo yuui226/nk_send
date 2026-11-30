@@ -182,6 +182,15 @@ class PhotoPreviewItemsTest {
     }
 
     @Test
+    fun previewNameKeepsOnlyTheFileNumberAndExtension() {
+        assertEquals("1234.JPG", previewDisplayFileName("DSC_1234.JPG"))
+        assertEquals("0042.NEF", previewDisplayFileName("_DSC0042.NEF"))
+        assertEquals("0007.MOV", previewDisplayFileName("ZZZ_0007.MOV"))
+        assertEquals("1234", previewDisplayFileName("DSC_1234"))
+        assertEquals("NOTE.TXT", previewDisplayFileName("NOTE.TXT"))
+    }
+
+    @Test
     fun dualCardDeleteOutcomesHandleBusyTransportLossAndSurvivingCopy() {
         val copy1 = file(15).copy(storageIds = setOf(0x10001))
         val copy2 = copy1.copy(handle = 27, storageIds = setOf(0x20001))

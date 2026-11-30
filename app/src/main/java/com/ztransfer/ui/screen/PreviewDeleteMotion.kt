@@ -14,14 +14,14 @@ import androidx.compose.ui.unit.IntSize
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
-import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.random.Random
 
-internal const val FLAKE_LONG_AXIS_COUNT = 12
-internal const val FLAKE_SHORT_AXIS_COUNT = 9
+// 更细的碎片让消散更轻盈细腻（原 12×9）。
+internal const val FLAKE_LONG_AXIS_COUNT = 16
+internal const val FLAKE_SHORT_AXIS_COUNT = 12
 
 internal data class PreviewDissolveFlake(
     val row: Int,
@@ -40,17 +40,10 @@ internal data class PreviewDissolveFlake(
     val endScale: Float,
 )
 
-// Clean diagonal breeze vectors (normalized); one is chosen at random per deletion.
-private val breezeDirections = arrayOf(
-    0.84f to 0.54f,   // top-left -> bottom-right
-    -0.84f to 0.54f,  // top-right -> bottom-left
-    0.88f to -0.47f,  // bottom-left -> top-right
-    -0.88f to -0.47f, // bottom-right -> top-left
-)
-
 /**
- * Generates an adaptive grid of photo flakes swept away by a gentle diagonal breeze.
- * Untouched flakes tile the intact image seamlessly; each flake lifts organically as the wave passes.
+ * Generates an adaptive grid of photo flakes that dissolve outward from a random point near the
+ * top-left corner (on the top or left edge, slightly inset), carried off by a breeze toward the
+ * bottom-right. Untouched flakes tile the intact image seamlessly.
  */
 internal fun previewDissolveFlakes(
     landscape: Boolean,
@@ -58,10 +51,18 @@ internal fun previewDissolveFlakes(
 ): List<PreviewDissolveFlake> {
     val cols = if (landscape) FLAKE_LONG_AXIS_COUNT else FLAKE_SHORT_AXIS_COUNT
     val rows = if (landscape) FLAKE_SHORT_AXIS_COUNT else FLAKE_LONG_AXIS_COUNT
-    val (windX, windY) = breezeDirections[random.nextInt(breezeDirections.size)]
-    val minProj = min(0f, windX) + min(0f, windY)
-    val maxProj = max(0f, windX) + max(0f, windY)
-    val projSpan = (maxProj - minProj).coerceAtLeast(0.001f)
+    // Normalized coordinates stretch the long axis; scale it back so the wave front stays round.
+    val aspectX = if (landscape) cols.toFloat() / rows else 1f
+    val aspectY = if (landscape) 1f else rows.toFloat() / cols
+    val along = random.nextFloat() * .36f
+    val inset = random.nextFloat() * .06f
+    val (originX, originY) = if (random.nextBoolean()) along to inset else inset to along
+    val maxDistance = listOf(0f to 0f, 1f to 0f, 0f to 1f, 1f to 1f).maxOf { (x, y) ->
+        hypot((x - originX) * aspectX, (y - originY) * aspectY)
+    }.coerceAtLeast(0.001f)
+    val breezeAngle = Math.toRadians(33.0 + (random.nextDouble() - .5) * 30.0)
+    val breezeX = cos(breezeAngle).toFloat()
+    val breezeY = sin(breezeAngle).toFloat()
     val cellW = 1f / cols
     val cellH = 1f / rows
     return List(cols * rows) { index ->
@@ -71,15 +72,22 @@ internal fun previewDissolveFlakes(
         val top = row * cellH
         val cx = left + cellW * .5f
         val cy = top + cellH * .5f
-        val proj = ((cx * windX + cy * windY) - minProj) / projSpan
-        val trigger = (proj * .42f + (random.nextFloat() - .5f) * .11f).coerceIn(0f, .46f)
+        val radialX = (cx - originX) * aspectX
+        val radialY = (cy - originY) * aspectY
+        val distance = hypot(radialX, radialY)
+        val trigger = (distance / maxDistance * .42f + (random.nextFloat() - .5f) * .11f).coerceIn(0f, .46f)
         val duration = (.38f + random.nextFloat() * .16f).coerceAtMost(1f - trigger)
         val speed = .68f + random.nextFloat() * .64f
+        // Push away from the origin, but let the shared breeze dominate so the sweep reads as one gust.
+        val radialWeight = if (distance > 0.001f) .55f / distance else 0f
+        val windX = radialX * radialWeight + breezeX * .45f
+        val windY = radialY * radialWeight + breezeY * .45f
+        val windLength = hypot(windX, windY).coerceAtLeast(0.001f)
         val spreadAngle = (random.nextDouble() - .5) * Math.toRadians(28.0)
         val ca = cos(spreadAngle).toFloat()
         val sa = sin(spreadAngle).toFloat()
-        val dirX = windX * ca - windY * sa
-        val dirY = windX * sa + windY * ca
+        val dirX = (windX * ca - windY * sa) / windLength
+        val dirY = (windX * sa + windY * ca) / windLength
         val swaySign = if (random.nextBoolean()) 1f else -1f
         PreviewDissolveFlake(
             row = row,
@@ -219,7 +227,7 @@ internal fun Modifier.shredDeletedPreview(
                 translate(-bitmap.width / 2f, -bitmap.height / 2f)
             }
         }
-        val travelUnit = min(bounds.width, bounds.height) * .28f
+        val travelUnit = min(bounds.width, bounds.height) * .34f
         val flakes = source.flakes.map { flake ->
             val left = bounds.left + bounds.width * flake.left
             val top = bounds.top + bounds.height * flake.top
@@ -334,10 +342,15 @@ internal fun Modifier.shredDeletedPreview(
                     if (p <= flake.trigger) continue
                     val t = (p - flake.trigger) * flake.durationInv
                     if (t >= 1f) continue
-                    val alpha = min(1f - t * t, tailAlpha)
+                    // 先保持不透明飘一段，再柔和淡出，避免刚离开就发灰。
+                    val fadeT = ((t - .28f) / .72f).coerceIn(0f, 1f)
+                    val alpha = min(1f - fadeT * fadeT * (3f - 2f * fadeT), tailAlpha)
                     if (alpha <= 0f) continue
-                    val ease = t * (2f - t)
+                    // 被风“托起”：起步柔和加速、离开时保持速度，不再一触发就猛地弹出。
+                    val ease = t * t * (2f - t)
                     val sway = sin(t * flake.swayRadians) * flake.swayAmplitude * t
+                    // 像纸片一样轻轻翻动：单轴周期性压扁，营造立体飘落感。
+                    val flutter = 1f - .32f * (.5f - .5f * cos(t * flake.swayRadians * 1.5f))
                     val scale = 1f - (1f - flake.endScale) * (t * t)
                     val tx = flake.driftX * ease + flake.perpX * sway
                     val ty = flake.driftY * ease + flake.perpY * sway
@@ -346,7 +359,7 @@ internal fun Modifier.shredDeletedPreview(
                         withTransform({
                             translate(tx, ty)
                             rotate(baseRotation + flake.tilt * ease, flake.pivot)
-                            scale(scale, scale, flake.pivot)
+                            scale(scale * flutter, scale, flake.pivot)
                         }) {
                             drawImage(
                                 image = bitmap,
@@ -362,7 +375,7 @@ internal fun Modifier.shredDeletedPreview(
                         withTransform({
                             translate(tx, ty)
                             rotate(flake.tilt * ease, flake.pivot)
-                            scale(scale, scale, flake.pivot)
+                            scale(scale * flutter, scale, flake.pivot)
                             clipRect(flake.left, flake.top, flake.right, flake.bottom)
                             transform(matrix)
                         }) {

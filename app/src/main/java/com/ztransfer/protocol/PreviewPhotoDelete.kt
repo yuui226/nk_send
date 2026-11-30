@@ -7,6 +7,9 @@ internal enum class PreviewPhotoDeleteResult {
     Busy, Changed, Rejected, Deleted, Unconfirmed, TransportLost, UnconfirmedTransportLost,
 }
 
+/** Longest wait for an in-flight preview read before a delete gives up as busy. */
+internal const val PREVIEW_DELETE_MAX_WAIT_MS = 4_000L
+
 private val deletablePhotoExtensions = setOf(".jpg", ".png", ".nef", ".heif", ".heic", ".tiff")
 
 private fun canonicalDeleteExtension(extension: String): String = when (extension) {

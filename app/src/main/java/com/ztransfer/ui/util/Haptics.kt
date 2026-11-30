@@ -177,15 +177,16 @@ private const val DELETE_THRESHOLD_DURATION_MS = 16L
 private const val DELETE_THRESHOLD_AMPLITUDE = 200
 
 // Delicate breeze-dissolve cadence: swells across the center of the photo, then tapers to a whisper.
+// Gaps are stretched to follow the slower (1.1 s) wave so the pulses track flakes lifting off.
 private val SHRED_DELETE_TIMINGS_MS = longArrayOf(
     0L,
-    8L, 34L,
-    8L, 34L,
-    9L, 36L,
-    9L, 40L,
-    8L, 46L,
+    8L, 52L,
     8L, 54L,
-    7L, 28L,
+    9L, 58L,
+    9L, 64L,
+    8L, 74L,
+    8L, 86L,
+    7L, 40L,
 )
 private val SHRED_DELETE_AMPLITUDES = intArrayOf(
     0,

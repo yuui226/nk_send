@@ -486,7 +486,7 @@
     <string name="price_per_year">%1$s/yr</string>
     <string name="pro_price_per_month">≈%1$s/month</string>
     <string name="quota_left_hint">%1$d/%2$d left today</string>
-    <string name="transfer_limit_reached">Daily limit reached — unlock Pro</string>
+    <string name="transfer_limit_reached">Daily limit reached. Go Pro</string>
     <string name="transfer_size_limit">Over %1$d MB — unlock Pro</string>
     <string name="remote_trial_left">%1$s left today</string>
     <string name="remote_trial_ended">Daily remote time used up — unlock Pro for unlimited</string>
