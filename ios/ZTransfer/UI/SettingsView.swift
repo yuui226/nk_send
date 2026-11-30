@@ -105,7 +105,7 @@ struct SettingsView: View {
     @AppStorage(TransferSaveDestination.persistenceKey) private var saveDestinationRaw = TransferSaveDestination.photoLibrary.rawValue
     @AppStorage("auto_transfer_new_media") private var autoTransfer = false
     @AppStorage("auto_transfer_mode") private var autoTransferModeRaw = ""
-    @AppStorage("defer_transfer_start") private var deferStart = false
+    @AppStorage("defer_transfer_start") private var deferStart = true
     @AppStorage("thumbnail_columns") private var columns = 3
     @AppStorage("photo_loading_range_days") private var photoLoadingRangeDays = 0
     @AppStorage("collapse_burst_photos") private var collapseBurst = true

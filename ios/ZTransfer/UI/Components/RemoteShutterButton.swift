@@ -202,48 +202,48 @@ struct RemoteShutterButton: View {
     let onFocusStart: () -> Void
     let onRelease: (Bool) -> Void
     let diameter: CGFloat
-    let delaySeconds: Int
+    let delayEnabled: Bool
     let timerActive: Bool
     let remainingSeconds: Int
     let timerFocusing: Bool
+    let series: Bool
     let onCancel: () -> Void
     @State private var controller: RemoteShutterController
     init(capture: RemoteCapturePhase, movieMode: Bool, enabled: Bool, focusing: Bool,
          onQuickTap: @escaping () -> Void, onFocusStart: @escaping () -> Void,
          onRelease: @escaping (Bool) -> Void, diameter: CGFloat = 76,
-         delaySeconds: Int = 0, timerActive: Bool = false, remainingSeconds: Int = 0,
-         timerFocusing: Bool = false, onCancel: @escaping () -> Void = {}) {
+         delayEnabled: Bool = false, timerActive: Bool = false, remainingSeconds: Int = 0,
+         timerFocusing: Bool = false, series: Bool = false, onCancel: @escaping () -> Void = {}) {
         self.capture = capture; self.movieMode = movieMode; self.enabled = enabled
         self.focusing = focusing; self.onQuickTap = onQuickTap
         self.onFocusStart = onFocusStart; self.onRelease = onRelease; self.diameter = diameter
-        self.delaySeconds = delaySeconds; self.timerActive = timerActive
+        self.delayEnabled = delayEnabled; self.timerActive = timerActive; self.series = series
         self.remainingSeconds = remainingSeconds; self.timerFocusing = timerFocusing; self.onCancel = onCancel
-        let cancel = !movieMode && (remainingSeconds > 0 || timerFocusing)
+        let cancel = !movieMode && (remainingSeconds > 0 || timerFocusing || series)
         _controller = State(initialValue: RemoteShutterController(configuration:
-            .init(enabled: enabled, capturing: capture == .capturing || timerActive && !cancel, focusing: focusing,
-                  recording: capture == .recording, diameter: diameter, delayedPhoto: !movieMode && delaySeconds > 0,
+            .init(enabled: enabled, capturing: !cancel && (capture == .capturing || timerActive), focusing: focusing,
+                  recording: capture == .recording, diameter: diameter, delayedPhoto: !movieMode && delayEnabled,
                   cancelsTimer: cancel, remainingSeconds: movieMode ? 0 : remainingSeconds, movie: movieMode)))
     }
     @Environment(\.scenePhase) private var scenePhase
     private var configuration: RemoteShutterController.Configuration {
-        let cancel = !movieMode && (remainingSeconds > 0 || timerFocusing)
-        return .init(enabled: enabled, capturing: capture == .capturing || timerActive && !cancel, focusing: focusing,
-              recording: capture == .recording, diameter: diameter, delayedPhoto: !movieMode && delaySeconds > 0,
+        let cancel = !movieMode && (remainingSeconds > 0 || timerFocusing || series)
+        return .init(enabled: enabled, capturing: !cancel && (capture == .capturing || timerActive), focusing: focusing,
+              recording: capture == .recording, diameter: diameter, delayedPhoto: !movieMode && delayEnabled,
               cancelsTimer: cancel, remainingSeconds: movieMode ? 0 : remainingSeconds, movie: movieMode)
     }
     var body: some View {
-        RemoteShutterDrawing(controller: controller, configuration: configuration, movie: movieMode)
+        RemoteShutterDrawing(controller: controller, configuration: configuration, movie: movieMode,
+            updateActions: updateActions)
             .frame(width: diameter, height: diameter)
-            .onAppear { update() }
+            .onAppear { controller.activate(); controller.configure(configuration) }
             .onChange(of: configuration) { next in controller.configure(next) }
             .onChange(of: scenePhase) { if $0 != .active { controller.end(inside: false) } }
             .onDisappear { controller.stop() }
     }
-    private func update() {
-        controller.activate()
+    private func updateActions() {
         controller.onQuickTap = onQuickTap; controller.onFocus = onFocusStart; controller.onRelease = onRelease
         controller.onCancelTimer = onCancel
-        controller.configure(configuration)
     }
 }
 
@@ -251,6 +251,7 @@ private struct RemoteShutterDrawing: View {
     @ObservedObject var controller: RemoteShutterController
     let configuration: RemoteShutterController.Configuration
     let movie: Bool
+    let updateActions: () -> Void
     @Environment(\.colorScheme) private var scheme
     @State private var lastSeconds = 1
     @State private var lastCounting = true
@@ -260,7 +261,7 @@ private struct RemoteShutterDrawing: View {
         let motion = controller.display
         let accent = movie ? 0 : CGFloat(motion.timerAccent)
         let ring = ZTransferColors.primaryText.opacity(0.9).mix(with: ZTransferColors.accentBlue, by: accent, scheme: scheme)
-        let fill = (movie ? ZTransferColors.statusError : Color.white)
+        let fill = (movie ? ZTransferColors.statusError : Color.white).opacity(configuration.enabled ? 1 : 0.3)
             .mix(with: ZTransferColors.accentBlue.opacity(0.12), by: accent, scheme: scheme)
         ZStack {
             Circle().strokeBorder(!configuration.enabled ? ZTransferColors.primaryText.opacity(0.3)
@@ -270,7 +271,7 @@ private struct RemoteShutterDrawing: View {
                     strokeWidth: 3, color: ZTransferColors.primaryText)
             } else {
                 RoundedRectangle(cornerRadius: CGFloat(motion.corner), style: .circular)
-                    .fill(fill.opacity(configuration.enabled ? 1 : 0.3))
+                    .fill(fill)
                     .frame(width: CGFloat(motion.size), height: CGFloat(motion.size))
                     .scaleEffect(CGFloat(motion.focus))
             }
@@ -279,7 +280,7 @@ private struct RemoteShutterDrawing: View {
                     .transition(.asymmetric(insertion: .opacity.animation(Self.fadeIn), removal: .opacity.animation(Self.fadeOut)))
             }
         }.allowsHitTesting(false).accessibilityHidden(true)
-            .overlay { RemoteShutterInput(controller: controller, enabled: configuration.enabled && !configuration.capturing) }
+            .overlay { RemoteShutterInput(controller: controller, configuration: configuration, updateActions: updateActions) }
             .scaleEffect(CGFloat(motion.press))
             .animation(movie ? nil : Self.fadeIn, value: configuration.cancelsTimer)
             .onAppear {
@@ -311,7 +312,7 @@ private struct RemoteShutterDrawing: View {
             if counting {
                 let seconds = configuration.remainingSeconds > 0 ? configuration.remainingSeconds : lastSeconds
                 QueueAnimatedValue(text: String(seconds), value: Int64(seconds),
-                    style: .init(size: configuration.diameter * 0.40, lineHeight: configuration.diameter * 0.48),
+                    style: .init(size: configuration.diameter * 0.30, lineHeight: configuration.diameter * 0.36),
                     weight: .semibold, color: ZTransferColors.accentBlue)
                     .frame(width: width, alignment: .center)
                     .transition(.opacity)
@@ -327,13 +328,16 @@ private struct RemoteShutterDrawing: View {
 
 private struct RemoteShutterInput: UIViewRepresentable {
     let controller: RemoteShutterController
-    let enabled: Bool
+    let configuration: RemoteShutterController.Configuration
+    let updateActions: () -> Void
     func makeUIView(context: Context) -> Input { Input() }
     func updateUIView(_ view: Input, context: Context) {
+        updateActions()
         view.controller = controller
+        let enabled = configuration.enabled && !configuration.capturing
         view.accessibilityTraits = enabled ? .button : [.button, .notEnabled]
-        view.accessibilityValue = controller.configuration.remainingSeconds > 0 ? String(controller.configuration.remainingSeconds) : nil
-        view.accessibilityLabel = AppLocalized.resource(controller.configuration.cancelsTimer ? "cancel" : "cd_remote_entry")
+        view.accessibilityValue = configuration.remainingSeconds > 0 ? String(configuration.remainingSeconds) : nil
+        view.accessibilityLabel = AppLocalized.resource(configuration.cancelsTimer ? "cancel" : "cd_remote_entry")
     }
     final class Input: UIView {
         weak var controller: RemoteShutterController?

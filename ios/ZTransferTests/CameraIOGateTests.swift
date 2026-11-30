@@ -58,6 +58,27 @@ private actor FrameworkManagedPTPReplay: PTPCommandTransport {
 }
 
 final class CameraIOGateTests: XCTestCase {
+    func testPreviewDeleteAdmissionTimeoutDoesNotDisturbCurrentWireOwner() async throws {
+        let gate = CameraIOGate()
+        let started = GateTestLatch(), release = GateTestLatch()
+        let request = Task {
+            try await gate.withInteractive {
+                await started.signal()
+                await release.wait()
+            }
+        }
+        await started.wait()
+        let busy = await gate.withPriorityAdmission(owner: "PREVIEW_PHOTO_DELETE", wait: .milliseconds(25), busy: false) { true }
+        XCTAssertFalse(busy)
+        let result = Task {
+            await gate.withPriorityAdmission(owner: "PREVIEW_PHOTO_DELETE", wait: .seconds(2), busy: false) { true }
+        }
+        await release.signal()
+        try await request.value
+        let accepted = await result.value
+        XCTAssertTrue(accepted)
+    }
+
     func testCancellationAfterSelectionBeforeAcquireReturnsReleasesActiveTicket() async throws {
         let gate = CameraIOGate()
         let holderEntered = GateTestLatch(), releaseHolder = GateTestLatch()

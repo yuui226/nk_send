@@ -12,6 +12,7 @@ struct ZTransferFrostedButtonSurface: View, Animatable {
     let active: Bool
     let pressed: Bool
     var surfaceColor: Color? = nil
+    var showOutline = true
     var pressProgress: CGFloat? = nil
     var activeProgress: CGFloat? = nil
 
@@ -53,10 +54,14 @@ struct ZTransferFrostedButtonSurface: View, Animatable {
                 }
             }
             // Android draws centered strokes then clips the outer halves.
-            .overlay(shape.stroke((dark ? Color(red: 2 / 255, green: 8 / 255, blue: 12 / 255)
-                : Color(red: 97 / 255, green: 113 / 255, blue: 123 / 255))
-                .opacity((dark ? 0.24 : 0.13) * strength * volume), lineWidth: 3.2))
-            .overlay(shape.stroke(.white.opacity((dark ? 0.24 : 0.66) * strength * volume * definition), lineWidth: 1))
+            .overlay {
+                if showOutline {
+                    shape.stroke((dark ? Color(red: 2 / 255, green: 8 / 255, blue: 12 / 255)
+                        : Color(red: 97 / 255, green: 113 / 255, blue: 123 / 255))
+                        .opacity((dark ? 0.24 : 0.13) * strength * volume), lineWidth: 3.2)
+                    shape.stroke(.white.opacity((dark ? 0.24 : 0.66) * strength * volume * definition), lineWidth: 1)
+                }
+            }
             .clipShape(shape)
     }
 }

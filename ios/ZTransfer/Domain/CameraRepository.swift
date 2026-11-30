@@ -227,12 +227,30 @@ func analyzeSTADirectStorageLayout(_ groups: [(storageID: UInt32, handles: [UInt
                                   crossSlotOverlapCount: overlaps)
 }
 
-private func replacingStorageIDs(_ file: CameraFile, with storageIDs: Set<UInt32>) -> CameraFile {
+private func replacingStorageIDs(_ file: CameraFile, with storageIDs: Set<UInt32>,
+                                 backupCopies: [CameraFile]? = nil) -> CameraFile {
     guard !storageIDs.isEmpty, storageIDs != file.storageIDs else { return file }
     return CameraFile(id: file.id, storageID: file.storageID, format: file.format,
                       size: file.size, fileName: file.fileName,
                       captureDate: file.captureDate, isProtected: file.isProtected,
-                      storageIDs: storageIDs)
+                      storageIDs: storageIDs, objectParentHandle: file.objectParentHandle,
+                      backupCopies: backupCopies ?? file.backupCopies)
+}
+
+/// CameraViewModel.mergeStorageMembership records only copies that contribute
+/// another storage membership, in catalog order.
+private func mergeCameraStorageMembership(_ existing: CameraFile, _ duplicate: CameraFile) -> CameraFile {
+    guard !duplicate.storageIDs.isSubset(of: existing.storageIDs) else { return existing }
+    var copies = existing.backupCopies
+    if existing.id != duplicate.id {
+        if copies.isEmpty { copies = [existing] }
+        var seen = Set(copies.map(\.id))
+        for candidate in duplicate.backupCopies.isEmpty ? [duplicate] : duplicate.backupCopies
+            where seen.insert(candidate.id).inserted {
+            copies.append(candidate)
+        }
+    }
+    return replacingStorageIDs(existing, with: existing.storageIDs.union(duplicate.storageIDs), backupCopies: copies)
 }
 
 private func catalogLogicalIdentity(_ file: CameraFile) -> String {
@@ -243,9 +261,10 @@ private func catalogLogicalIdentity(_ file: CameraFile) -> String {
 /// If its primary handle vanished, switch the row to a surviving alias while
 /// preserving display order and combining all surviving card memberships.
 func reconcilePublishedCameraFiles(_ published: [CameraFile], currentHandles: Set<UInt32>,
-                                   indexedByHandle: [UInt32: CameraFile]) -> [CameraFile] {
+                                   indexedByHandle: [UInt32: CameraFile], indexedOrder: [UInt32]) -> [CameraFile] {
     var aliases: [String: [CameraFile]] = [:]
-    for (handle, file) in indexedByHandle where currentHandles.contains(handle) {
+    for handle in indexedOrder where currentHandles.contains(handle) {
+        guard let file = indexedByHandle[handle] else { continue }
         aliases[catalogLogicalIdentity(file), default: []].append(file)
     }
     return published.compactMap { existing in
@@ -253,8 +272,7 @@ func reconcilePublishedCameraFiles(_ published: [CameraFile], currentHandles: Se
             return currentHandles.contains(existing.id) ? existing : nil
         }
         let primary = candidates.first(where: { $0.id == existing.id }) ?? candidates[0]
-        let memberships = candidates.reduce(into: Set<UInt32>()) { $0.formUnion($1.storageIDs) }
-        return replacingStorageIDs(primary, with: memberships)
+        return candidates.lazy.filter { $0.id != primary.id }.reduce(primary, mergeCameraStorageMembership)
     }
 }
 
@@ -355,9 +373,11 @@ actor CameraRepository {
     private var preferHighThroughputTransfers = false
     private var effectPreviewActive = false
     private var activeCatalogScans = 0
+    private var previewRemovalsDuringScan: Set<UInt32> = []
     var catalogLoading: Bool { activeCatalogScans > 0 }
     private var catalogFiles: [UInt32: CameraFile] = [:]
     private var indexedCatalogFiles: [UInt32: CameraFile] = [:]
+    private var indexedCatalogOrder: [UInt32] = []
     private var catalogOrder: [UInt32] = []
     private var catalogStorageIDs: [UInt32] = []
     private var knownHandles = Set<UInt32>()
@@ -365,6 +385,10 @@ actor CameraRepository {
     private var lastCatalogCheck = ContinuousClock.now
     private var catalogSyncRequested = false
     private var scanCatalogRevision: UInt64 = 0
+    private var photoDeleteEpoch: UInt64 = 0
+    private var photoDeleteFileEpochs: [UInt32: UInt64] = [:]
+    private var activePreviewDelete: PTPCommandPermission?
+    private var previewDeleteHold = 0
     private var scanSnapshot: PhotoScanSnapshot?
     private var pendingObjects: [UInt32: (attempts: Int, ready: ContinuousClock.Instant)] = [:]
     private var eventResolveTask: Task<Void, Never>?
@@ -825,8 +849,8 @@ actor CameraRepository {
         guard response == PTPConstants.responseOK else { throw PTPSessionError.responseCode(response) }
     }
 
-    func capturePhotoIfCurrent(_ permission: PTPCommandPermission) async throws -> Bool {
-        let response = try await RemoteDelayedCapture.execute(permission: permission) { [self] in
+    func capturePhotoIfCurrent(_ permission: PTPCommandPermission) async throws -> UInt16? {
+        try await RemoteDelayedCapture.execute(permission: permission) { [self] in
             guard permission.isCurrent else { return nil }
             // Do not cancel a wire response; every queue checks the shared
             // permission again before dispatching the next shutter command.
@@ -842,7 +866,6 @@ actor CameraRepository {
             }
             return try await request.value
         }
-        return response == PTPConstants.responseOK
     }
 
     /// Prepare USB movie control without cycling the ImageCaptureCore session.
@@ -1341,7 +1364,7 @@ actor CameraRepository {
     func scanSnapshotForResume() -> PhotoScanSnapshot? { scanSnapshot }
 
     func backgroundThumbnailFillAllowed() -> Bool {
-        activeForegroundReads == 0 && !remoteActive && !fhdActive && !transfersBusy && !effectPreviewActive
+        activeForegroundReads == 0 && !remoteActive && !fhdActive && previewDeleteHold == 0 && !transfersBusy && !effectPreviewActive
     }
 
     func setTransfersBusy(_ busy: Bool) { transfersBusy = busy }
@@ -1360,7 +1383,7 @@ actor CameraRepository {
     func withEffectPreviewPriority<T: Sendable>(
         _ operation: @Sendable () async throws -> T
     ) async throws -> T {
-        while transfersBusy || remoteActive || fhdActive || effectPreviewActive {
+        while transfersBusy || remoteActive || fhdActive || previewDeleteHold > 0 || effectPreviewActive {
             try Task.checkCancellation()
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -1391,7 +1414,7 @@ actor CameraRepository {
         if staAlbum != nil {
             // STA scan belongs to the session, not a screen. Never restart its
             // snapshot when a foreground owner temporarily needs the channel.
-            while remoteActive || fhdActive || transfersBusy || effectPreviewActive {
+            while remoteActive || fhdActive || previewDeleteHold > 0 || transfersBusy || effectPreviewActive {
                 try Task.checkCancellation()
                 try await Task.sleep(for: .milliseconds(20))
             }
@@ -1406,7 +1429,7 @@ actor CameraRepository {
         }
         // Interactive FHD is a short same-session pause and resumes at the
         // existing cursor after the preview releases the channel.
-        while fhdActive {
+        while fhdActive || previewDeleteHold > 0 {
             try Task.checkCancellation()
             try await Task.sleep(nanoseconds: 20_000_000)
         }
@@ -1697,15 +1720,21 @@ actor CameraRepository {
     private func readCatalogMetadataCommand(group: Int, handle: UInt32, storage: UInt32) async throws -> CatalogMetadataResult {
         try Task.checkCancellation()
         try checkRemoteScanOwnership()
+        let epoch = photoDeleteEpoch
         do {
             if let directReader {
+                if let oldEpoch = photoDeleteFileEpochs[handle], oldEpoch != epoch {
+                    await directReader.invalidate(handle: handle)
+                }
                 let file = try await directReader.file(handle: handle, storage: storage)
+                if epoch == photoDeleteEpoch { photoDeleteFileEpochs[handle] = epoch }
                 return CatalogMetadataResult(groupIndex: group, handle: handle, file: file, successful: true)
             }
             let response = try await session.execute(operation: PTPConstants.getObjectInfo, parameters: [handle])
             let parsed = PTPDatasetParser.parseObjectInfoResult(
                 handle: handle, response.data, protectionAvailable: staAlbum == nil
             )
+            if epoch == photoDeleteEpoch, parsed.successful, parsed.file != nil { photoDeleteFileEpochs[handle] = epoch }
             return CatalogMetadataResult(groupIndex: group, handle: handle,
                                          file: parsed.file, successful: parsed.successful)
         } catch let error as PTPSessionError where error == .invalidated || error == .timeout {
@@ -2359,7 +2388,11 @@ actor CameraRepository {
         onBatch: (@Sendable ([CameraFile]) async throws -> Void)? = nil
     ) async throws -> PhotoScanResult {
         activeCatalogScans += 1
-        defer { activeCatalogScans -= 1; scheduleObjectResolver() }
+        defer {
+            activeCatalogScans -= 1
+            if activeCatalogScans == 0 { previewRemovalsDuringScan.removeAll() }
+            scheduleObjectResolver()
+        }
 
         // A new non-resume enumeration is Android's connection snapshot
         // boundary. Do this before the debug catalog early return as well, so
@@ -2406,6 +2439,7 @@ actor CameraRepository {
         reusable = resumeSnapshot.flatMap {
             preserveExisting && $0.sessionID == catalogSessionID && $0.catalogRevision == scanCatalogRevision ? $0 : nil
         }
+        reusable?.processedHandles.formUnion(previewRemovalsDuringScan)
 
         // A resume snapshot is valid only for this repository/session.  A fresh
         // scan invalidates old rows and cache state exactly like Android.
@@ -2413,6 +2447,7 @@ actor CameraRepository {
         if !preserveExisting && reusable == nil {
             catalogFiles.removeAll(keepingCapacity: true)
             indexedCatalogFiles.removeAll(keepingCapacity: true)
+            indexedCatalogOrder.removeAll(keepingCapacity: true)
             catalogOrder.removeAll(keepingCapacity: true)
             knownHandles.removeAll(keepingCapacity: true)
             catalogStorageIDs.removeAll(keepingCapacity: true)
@@ -2518,14 +2553,16 @@ actor CameraRepository {
             groups = rawGroups.map { group in
                 (group.storage, group.handles.filter { seenHandles.insert($0).inserted })
             }
-            let currentHandles = Set(rawGroups.flatMap(\.handles))
+            let currentHandles = Set(rawGroups.flatMap(\.handles)).subtracting(previewRemovalsDuringScan)
             if handleQueriesSucceeded {
                 if preserveExisting { removedHandles = knownHandles.subtracting(currentHandles) }
                 if detectNewHandles { addedHandles = currentHandles.subtracting(knownHandles) }
                 for handle in removedHandles { indexedCatalogFiles.removeValue(forKey: handle) }
+                indexedCatalogOrder.removeAll(where: removedHandles.contains)
                 existingFiles = reconcilePublishedCameraFiles(existingFiles,
                                                                currentHandles: currentHandles,
-                                                               indexedByHandle: indexedCatalogFiles)
+                                                               indexedByHandle: indexedCatalogFiles,
+                                                               indexedOrder: indexedCatalogOrder)
                 catalogFiles = Dictionary(existingFiles.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                 catalogOrder = existingFiles.map(\.id)
                 existingHandles = Set(existingFiles.map(\.id))
@@ -2562,7 +2599,24 @@ actor CameraRepository {
         var files = existingFiles
         var byIdentity = Dictionary(uniqueKeysWithValues: files.map { (logicalIdentity($0), $0) })
         var indexed = indexedCatalogFiles
+        var indexedOrder = indexedCatalogOrder
         var batch: [CameraFile] = []
+        var reconciledPreviewRemovals: Set<UInt32> = []
+        // A scan paused under the preview may still own a pre-delete array.
+        // Reconcile its local copies at each actor suspension before publishing.
+        func discardConfirmedPreviewRemovals() {
+            let newRemovals = previewRemovalsDuringScan.subtracting(reconciledPreviewRemovals)
+            guard !newRemovals.isEmpty else { return }
+            reconciledPreviewRemovals.formUnion(newRemovals)
+            removedHandles.formUnion(newRemovals)
+            for handle in newRemovals { indexed.removeValue(forKey: handle) }
+            indexedOrder.removeAll(where: newRemovals.contains)
+            let remaining = Set(files.map(\.id)).union(indexed.keys).subtracting(reconciledPreviewRemovals)
+            files = reconcilePublishedCameraFiles(files, currentHandles: remaining,
+                                                  indexedByHandle: indexed, indexedOrder: indexedOrder)
+            byIdentity = Dictionary(files.map { (logicalIdentity($0), $0) }, uniquingKeysWith: { first, _ in first })
+            batch.removeAll { reconciledPreviewRemovals.contains($0.id) }
+        }
         var metadataComplete = true
         var mergeState = CatalogMergeState(cursors: Array(repeating: 0, count: groups.count),
                                            heads: Array(repeating: nil, count: groups.count))
@@ -2609,7 +2663,8 @@ actor CameraRepository {
             mergeState = merged.state
             metadataComplete = metadataComplete && merged.successful
             pendingProcessedHandles += merged.processed
-            let output = merged.files
+            discardConfirmedPreviewRemovals()
+            let output = merged.files.filter { !reconciledPreviewRemovals.contains($0.id) }
             if output.isEmpty { continue }
             let parsedOutput = output.map { rawFile in
                 replacingStorageIDs(rawFile, with: directStorageIDsByHandle[rawFile.id] ?? [])
@@ -2625,22 +2680,18 @@ actor CameraRepository {
                     validPhotoCaptureDay(file.captureDate).map { $0 < range.start } ?? false
                 }
             } ?? false
+            discardConfirmedPreviewRemovals()
             let acceptedOutput = boundaryReached && allowedRange != nil
                 ? parsedOutput.filter { file in
                     file.captureDate == nil || allowedRange?.contains(file.captureDate) == true
                 }
                 : parsedOutput
             let acceptedIDs = Set(acceptedOutput.map(\.id))
-            for file in acceptedOutput {
+            for file in acceptedOutput where !reconciledPreviewRemovals.contains(file.id) {
                 let key = logicalIdentity(file)
-                indexed[file.id] = file
+                if indexed.updateValue(file, forKey: file.id) == nil { indexedOrder.append(file.id) }
                 if let old = byIdentity[key] {
-                    let merged = old.storageIDs == old.storageIDs.union(file.storageIDs)
-                        ? old
-                        : CameraFile(id: old.id, storageID: old.storageID, format: old.format,
-                                     size: old.size, fileName: old.fileName,
-                                     captureDate: old.captureDate, isProtected: old.isProtected,
-                                     storageIDs: old.storageIDs.union(file.storageIDs))
+                    let merged = mergeCameraStorageMembership(old, file)
                     if merged != old, let position = files.firstIndex(of: old) {
                         files[position] = merged
                         byIdentity[key] = merged
@@ -2659,10 +2710,12 @@ actor CameraRepository {
                 }
             }
             if !batch.isEmpty { try await onBatch?(batch) }
+            discardConfirmedPreviewRemovals()
             // Only accepted rows survive a page pause. Without this checkpoint
             // returning from remote would reread every partial-scan ObjectInfo.
             catalogFiles = Dictionary(files.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             indexedCatalogFiles = indexed
+            indexedCatalogOrder = indexedOrder
             catalogOrder = files.map(\.id)
             if boundaryReached {
                 // Preserve the first batch crossing the boundary for the
@@ -2674,6 +2727,7 @@ actor CameraRepository {
                 loadingRangeAtStop = batchRange
                 catalogFiles = Dictionary(files.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                 indexedCatalogFiles = indexed
+                indexedCatalogOrder = indexedOrder
                 catalogOrder = files.map(\.id)
                 catalogReady = handleQueriesSucceeded
                 lastCatalogCheck = .now
@@ -2692,8 +2746,10 @@ actor CameraRepository {
             scanSnapshot?.processedHandles.formUnion(pendingProcessedHandles)
         }
         try Task.checkCancellation()
+        discardConfirmedPreviewRemovals()
         catalogFiles = Dictionary(files.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         indexedCatalogFiles = indexed
+        indexedCatalogOrder = indexedOrder
         catalogOrder = files.map(\.id)
         // Only a complete handle snapshot is authoritative. Android keeps the
         // previous baseline after a partial/non-STA response so the next scan
@@ -2778,6 +2834,9 @@ actor CameraRepository {
                   !knownHandles.contains(event.handle), catalogFiles[event.handle] == nil else { return }
             if pendingObjects[event.handle] == nil { pendingObjects[event.handle] = (0, .now.advanced(by: .milliseconds(90))) }
             scheduleObjectResolver()
+        case 0x4004, 0x4005:
+            photoDeleteEpoch &+= 1
+            activePreviewDelete?.invalidate()
         case 0x4003:
             pendingObjects.removeValue(forKey: event.handle)
             if event.handle != 0 && event.handle != .max && catalogReady && !knownHandles.contains(event.handle) { return }
@@ -2791,7 +2850,7 @@ actor CameraRepository {
     }
     private var backgroundReadsAllowed: Bool {
         catalogReady && !catalogLoading && activeForegroundReads == 0 &&
-            !remoteActive && !fhdActive && !transfersBusy && !effectPreviewActive
+            !remoteActive && !fhdActive && previewDeleteHold == 0 && !transfersBusy && !effectPreviewActive
     }
     /// Android's 2 s polling and 10 s handle-only reconciliation. Never turn a
     /// failed/DeviceBusy response into an authoritative empty card.
@@ -2822,6 +2881,203 @@ actor CameraRepository {
         } catch {}
         scheduleObjectResolver()
     }
+    /// FileListScreen.buildPreviewSnapshot resolves each backup copy before
+    /// any page requests an image, including the members of collapsed bursts.
+    func previewBackupCopies(for rows: [CameraFile], selectedStorage: Set<UInt32>?) -> [UInt32: CameraFile] {
+        var copies: [UInt32: CameraFile] = [:]
+        for row in rows where !row.backupCopies.isEmpty {
+            let matches = row.backupCopies.filter { file in
+                if let selectedStorage {
+                    return file.storageIDs.count == 1 && !file.storageIDs.isDisjoint(with: selectedStorage)
+                }
+                return file.id == row.id
+            }
+            if matches.count == 1 { copies[row.id] = matches[0] }
+        }
+        return copies
+    }
+
+    func previewDeleteSelection(file: CameraFile, selectedSlot: UInt32?,
+                                storageBySlot: [UInt32: Set<UInt32>]) async -> PreviewPhotoDeleteSelection {
+        guard let published = catalogFiles[file.id] ?? catalogFiles.values.first(where: {
+            $0.backupCopies.contains { $0.id == file.id }
+        }),
+            (PreviewPhotoDelete.samePublishedObject(file, published) ||
+             published.backupCopies.contains(where: { PreviewPhotoDelete.samePublishedObject(file, $0) })),
+            let physical = indexedCatalogFiles[file.id],
+            PreviewPhotoDelete.samePublishedObject(file, physical)
+        else { return .unavailable }
+        let copies: [CameraFile]
+        if selectedSlot == nil && !published.backupCopies.isEmpty {
+            let backups = published.backupCopies
+            guard backups.count == 2, backups[0].id != backups[1].id,
+                  backups.contains(where: { PreviewPhotoDelete.samePublishedObject(file, $0) }),
+                  backups.allSatisfy({ catalogLogicalIdentity($0) == catalogLogicalIdentity(file) }) else { return .unavailable }
+            copies = backups
+        } else { copies = [physical] }
+
+        let showSlots = storageBySlot.count > 1
+        var targets: [PreviewPhotoDeleteTarget] = []
+        for copy in copies {
+            guard copy.storageIDs.count == 1, let storage = copy.storageIDs.first else { return .unavailable }
+            let slot = PreviewPhotoDelete.reportedSlot(storage).flatMap { storageBySlot[$0]?.contains(storage) == true ? $0 : nil }
+            if let selectedSlot, slot != selectedSlot { return .unavailable }
+            if showSlots && slot == nil { return .unavailable }
+            targets.append(.init(file: copy, slot: showSlots ? slot : nil, epoch: photoDeleteEpoch))
+        }
+        guard targets.count != 2 || (showSlots && targets[0].slot != targets[1].slot) else { return .unavailable }
+        let channelOpen = !(await session.isInvalidated)
+        return .init(targets: targets.sorted { ($0.slot ?? 0) < ($1.slot ?? 0) },
+                     supported: channelOpen && targets.allSatisfy(previewDeleteTargetIsCurrent))
+    }
+
+    private func previewDeleteTargetIsCurrent(_ target: PreviewPhotoDeleteTarget) -> Bool {
+        guard cachedDeviceInfo?.operations.contains(PreviewPhotoDelete.operation) == true,
+              target.epoch == photoDeleteEpoch, photoDeleteFileEpochs[target.file.id] == target.epoch,
+              PreviewPhotoDelete.isValid(target.file, directSTA: directReader != nil),
+              let current = indexedCatalogFiles[target.file.id] else { return false }
+        return PreviewPhotoDelete.samePublishedObject(target.file, current)
+    }
+
+    func deletePreviewPhotos(_ targets: [PreviewPhotoDeleteTarget], permission: PTPCommandPermission,
+                             onCatalogUpdated: (@Sendable ([CameraFile], [CameraFile]) async -> Void)? = nil,
+                             stillSelected: @escaping @Sendable () async -> Bool) async -> [PreviewPhotoDeleteResult] {
+        let trace = PreviewPhotoDeleteDiagnostics.begin(
+            "photo=\(targets.first?.file.fileExtension ?? "") mode=\(staAlbum != nil ? "STA" : (isUSBConnection ? "USB" : "AP"))")
+        let changed = Array(repeating: PreviewPhotoDeleteResult.changed, count: targets.count)
+        guard !(await session.isInvalidated), !targets.isEmpty, Set(targets.map { $0.file.id }).count == targets.count,
+              targets.allSatisfy(previewDeleteTargetIsCurrent), await stillSelected() else {
+            trace.record("blocked: stale selection or unsupported object")
+            return changed
+        }
+        previewDeleteHold += 1
+        defer { previewDeleteHold -= 1 }
+        let busy = Array(repeating: PreviewPhotoDeleteResult.busy, count: targets.count)
+        let results = await ioGate.withPriorityAdmission(owner: "PREVIEW_PHOTO_DELETE", wait: .seconds(4), busy: busy) { [self] in
+            await verifyAndDeletePreviewPhotos(targets, permission: permission, trace: trace, stillSelected: stillSelected)
+        }
+        trace.record("result=\(results)")
+        let removed = Set(zip(targets, results).compactMap { target, result -> UInt32? in
+            guard result == .deleted else { return nil }
+            if let current = indexedCatalogFiles[target.file.id],
+               !PreviewPhotoDelete.samePublishedObject(target.file, current) { return nil }
+            return target.file.id
+        })
+        if !removed.isEmpty {
+            if activeCatalogScans > 0 { previewRemovalsDuringScan.formUnion(removed) }
+            scanSnapshot?.processedHandles.formUnion(removed)
+            indexedCatalogOrder.removeAll(where: removed.contains)
+            for handle in removed {
+                pendingObjects.removeValue(forKey: handle)
+                indexedCatalogFiles.removeValue(forKey: handle)
+                photoDeleteFileEpochs.removeValue(forKey: handle)
+                await directReader?.invalidate(handle: handle)
+            }
+            let current = knownHandles.union(indexedCatalogFiles.keys).union(catalogFiles.keys).subtracting(removed)
+            let published = catalogOrder.compactMap { catalogFiles[$0] }
+            let reconciled = reconcilePublishedCameraFiles(published, currentHandles: current,
+                                                          indexedByHandle: indexedCatalogFiles,
+                                                          indexedOrder: indexedCatalogOrder)
+            catalogFiles = Dictionary(reconciled.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            catalogOrder = reconciled.map(\.id)
+            knownHandles.subtract(removed)
+            publishCatalog()
+            let removedFiles = targets.map(\.file).filter { removed.contains($0.id) }
+            await onCatalogUpdated?(removedFiles, publishedRowsAfterPreviewDeletion(of: removedFiles))
+        }
+        return results
+    }
+
+    func publishedRowsAfterPreviewDeletion(of files: [CameraFile]) -> [CameraFile] {
+        let identities = Set(files.map(PublishedPhotoIdentity.init))
+        return catalogOrder.compactMap { catalogFiles[$0] }.filter { identities.contains(PublishedPhotoIdentity($0)) }
+    }
+
+    private func verifyAndDeletePreviewPhotos(_ targets: [PreviewPhotoDeleteTarget], permission: PTPCommandPermission,
+                                               trace: PreviewPhotoDeleteDiagnostics.Attempt,
+                                               stillSelected: @escaping @Sendable () async -> Bool) async -> [PreviewPhotoDeleteResult] {
+        var results = Array(repeating: PreviewPhotoDeleteResult.changed, count: targets.count)
+        trace.record("camera transaction acquired")
+        activePreviewDelete = permission
+        defer { activePreviewDelete = nil }
+        for (index, target) in targets.enumerated() {
+            var attemptingDelete = false
+            do {
+                guard permission.isCurrent, targets.allSatisfy(previewDeleteTargetIsCurrent), await stillSelected() else {
+                    trace.record("blocked: request no longer current")
+                    break
+                }
+                trace.record("preflight read slot=\(target.slot.map(String.init) ?? "single")")
+                guard try await verifyPreviewDeleteIdentity(target.file) else {
+                    trace.record("blocked: preflight identity unavailable or changed")
+                    break
+                }
+                guard permission.isCurrent, targets.allSatisfy(previewDeleteTargetIsCurrent), await stillSelected() else {
+                    trace.record("blocked: selection changed after preflight")
+                    break
+                }
+                attemptingDelete = true
+                trace.record("DeleteObject (0x100B) send started")
+                guard let reply = try await session.executeResponseIfCurrent(operation: PreviewPhotoDelete.operation,
+                    parameters: [target.file.id, 0], permission: permission, timeoutNanoseconds: PreviewPhotoDelete.timeout) else { break }
+                guard reply.data.isEmpty else { throw PTPSessionError.invalidResponse }
+                trace.record(String(format: "DeleteObject response=0x%04X", reply.code))
+                switch reply.code {
+                case PTPConstants.responseOK: results[index] = .deleted
+                case PTPConstants.deviceBusy: results[index] = .busy
+                default: results[index] = .rejected
+                }
+            } catch {
+                results[index] = attemptingDelete ? .unconfirmedTransportLost : .transportLost
+                trace.record("transport error=\(type(of: error)) deleteSendStarted=\(attemptingDelete)")
+                await session.invalidate()
+                break
+            }
+        }
+        return results
+    }
+
+    private func verifyPreviewDeleteIdentity(_ expected: CameraFile) async throws -> Bool {
+        if let directReader { return try await directReader.verifiesPreviewDeletion(expected) }
+        let info = try await session.executeResponse(operation: PTPConstants.getObjectInfo,
+            parameters: [expected.id], timeoutNanoseconds: PreviewPhotoDelete.timeout)
+        if info.code == PTPConstants.responseOK {
+            let parsed = PTPDatasetParser.parseObjectInfoResult(handle: expected.id, info.data,
+                                                                protectionAvailable: staAlbum == nil)
+            if parsed.successful {
+                return parsed.file.map { PreviewPhotoDelete.matchesFreshObject(expected, $0) } ?? false
+            }
+        }
+        guard staAlbum != nil, info.code != 0x2009 else { return false }
+        guard let fresh = try await readSTAPreviewDeleteProperties(expected.id) else { return false }
+        return PreviewPhotoDelete.matchesFreshObject(expected, fresh)
+    }
+
+    private func readSTAPreviewDeleteProperties(_ handle: UInt32) async throws -> CameraFile? {
+        func property(_ code: UInt16, _ type: UInt16) async throws -> PTPDataReader? {
+            let reply = try await session.executeResponse(operation: PTPConstants.getObjectPropValue,
+                parameters: [handle, UInt32(code)], timeoutNanoseconds: PreviewPhotoDelete.timeout)
+            if reply.code == PTPConstants.responseOK { return PTPDataReader(reply.data) }
+            guard reply.code != 0x2009, cachedDeviceInfo?.operations.contains(0x9805) == true else { return nil }
+            let list = try await session.executeResponse(operation: 0x9805,
+                parameters: [handle, 0, UInt32(code), 0, 0], timeoutNanoseconds: PreviewPhotoDelete.timeout)
+            guard list.code == PTPConstants.responseOK,
+                  let value = PreviewPhotoDelete.singleProperty(list.data, handle: handle, property: code, type: type) else { return nil }
+            return PTPDataReader(value)
+        }
+
+        guard var name = try await property(0xDC07, 0xFFFF), let fileName = name.readPTPString(requireNullTerminator: true),
+              name.remaining == 0,
+              var store = try await property(0xDC01, 0x0006), let storageID = store.readUInt32(), store.remaining == 0,
+              var formatData = try await property(0xDC02, 0x0004), let format = formatData.readUInt16(), formatData.remaining == 0,
+              var parentData = try await property(0xDC0B, 0x0006), let parent = parentData.readUInt32(), parentData.remaining == 0,
+              var bytes = try await property(0xDC04, 0x0008), let size = bytes.readUInt64(), bytes.remaining == 0,
+              var date = try await property(0xDC08, 0xFFFF), let capture = date.readPTPString(requireNullTerminator: true),
+              date.remaining == 0 else { return nil }
+        return CameraFile(id: handle, storageID: storageID, format: format, size: size, fileName: fileName,
+                          captureDate: capture, isProtected: false, objectParentHandle: parent)
+    }
+
     private func syncHandleCatalog() async throws {
         var current = Set<UInt32>()
         for query in Set(catalogStorageIDs.map(queryStorageID)).sorted() {
@@ -2832,8 +3088,10 @@ actor CameraRepository {
         }
         guard backgroundReadsAllowed, !Task.isCancelled else { catalogSyncRequested = true; return }
         let removed = knownHandles.subtracting(current)
+        indexedCatalogOrder.removeAll(where: removed.contains)
         for handle in removed {
             indexedCatalogFiles.removeValue(forKey: handle)
+            photoDeleteFileEpochs.removeValue(forKey: handle)
             pendingObjects.removeValue(forKey: handle)
             await directReader?.invalidate(handle: handle)
         }
@@ -2841,7 +3099,8 @@ actor CameraRepository {
             let published = catalogOrder.compactMap { catalogFiles[$0] }
             let reconciled = reconcilePublishedCameraFiles(published,
                                                            currentHandles: current,
-                                                           indexedByHandle: indexedCatalogFiles)
+                                                           indexedByHandle: indexedCatalogFiles,
+                                                           indexedOrder: indexedCatalogOrder)
             catalogFiles = Dictionary(reconciled.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             catalogOrder = reconciled.map(\.id)
         }
@@ -2869,6 +3128,7 @@ actor CameraRepository {
         for handle in ready {
             guard backgroundReadsAllowed, !Task.isCancelled else { return }
             if knownHandles.contains(handle) { pendingObjects.removeValue(forKey: handle); continue }
+            let eventDeleteEpoch = photoDeleteEpoch
             do {
                 let file: CameraFile
                 if let directReader {
@@ -2889,14 +3149,14 @@ actor CameraRepository {
                 guard backgroundReadsAllowed, !Task.isCancelled else { return }
                 if pendingObjects.removeValue(forKey: handle) != nil {
                     knownHandles.insert(handle)
-                    indexedCatalogFiles[handle] = file
+                    if indexedCatalogFiles.updateValue(file, forKey: handle) == nil { indexedCatalogOrder.append(handle) }
+                    if eventDeleteEpoch == photoDeleteEpoch { photoDeleteFileEpochs[handle] = eventDeleteEpoch }
                     let newIdentity = catalogLogicalIdentity(file)
                     if let existingIndex = catalogOrder.firstIndex(where: {
                         guard let existing = catalogFiles[$0] else { return false }
                         return catalogLogicalIdentity(existing) == newIdentity
                     }), let existing = catalogFiles[catalogOrder[existingIndex]] {
-                        let memberships = existing.storageIDs.union(file.storageIDs)
-                        catalogFiles[existing.id] = replacingStorageIDs(existing, with: memberships)
+                        catalogFiles[existing.id] = mergeCameraStorageMembership(existing, file)
                     } else {
                         catalogFiles[handle] = file
                         // Android publishes new camera objects at the front.

@@ -12,6 +12,7 @@ struct PhotoListAdmissionHarness: View {
     private let defaults: UserDefaults
     @StateObject private var observer: TransferQueueViewModel
     @State private var connected = false
+    @State private var catalogReady = false
     @State private var trace = "[]"
     private let tracesHold = ProcessInfo.processInfo.arguments.contains("--photo-hold-trace")
 
@@ -66,6 +67,19 @@ struct PhotoListAdmissionHarness: View {
         _observer = StateObject(wrappedValue: TransferQueueViewModel(queue: transferQueue))
     }
     var body: some View {
+        Group {
+            if tracesHold || catalogReady { workspace }
+            else { Color.clear }
+        }
+        .onReceive(model.$hasCompletedFileScan) { catalogReady = $0 }
+        .task {
+            // The offline cases start from a retained catalog, as if the
+            // camera disconnected after the initial scan.
+            if !tracesHold { model.load() }
+        }
+    }
+
+    private var workspace: some View {
         PhotoListView(session: session, listModel: model, queue: queue, directory: directory,
             effectsStore: effects, isSessionConnected: connected)
             .defaultAppStorage(defaults)

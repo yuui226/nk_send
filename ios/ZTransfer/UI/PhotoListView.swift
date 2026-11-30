@@ -306,6 +306,11 @@ private struct PhotoListSessionTaskID: Equatable {
     @AppStorage("tap_to_preview") private var tapToPreview = false
     @State private var selectedFile: CameraFile?
     @State private var previewAnchor: PhotoPreviewAnchorBounds?
+    @State private var previewDeleteSlot: UInt32?
+    @State private var previewFilesAtOpen: [CameraFile] = []
+    @State private var previewBurstIDsAtOpen: [UInt32: String] = [:]
+    @State private var previewCanonicalRows: [UInt32: CameraFile] = [:]
+    @State private var previewOpenTask: Task<Void, Never>?
     @State private var previewExpandedBurstIDs: Set<String> = []
     @Environment(\.displayScale) private var displayScale
     @Environment(\.scenePhase) private var scenePhase
@@ -339,7 +344,7 @@ private struct PhotoListSessionTaskID: Equatable {
     @State private var queueScrollPosition = WorkspaceScrollPosition()
     @State private var queueControlActionNonce: UInt64 = 0
     @State private var queuePauseHint = PhotoListHintState()
-    @AppStorage("defer_transfer_start") private var deferTransferStart = false
+    @AppStorage("defer_transfer_start") private var deferTransferStart = true
     @AppStorage(TransferStorageMode.persistenceKey) private var storageModeRaw = ""
     @AppStorage("collapse_burst_photos") private var collapseBurstPhotos = true
     @AppStorage("thumbnail_columns") private var thumbnailColumns = 3
@@ -349,6 +354,7 @@ private struct PhotoListSessionTaskID: Equatable {
     @State private var previousBurstGroups: [BurstPhotoGroup] = []
     @State private var collapsedDays: Set<String> = []
     @State private var presentedSections: [PhotoDaySection] = []
+    @State private var appliedPreviewRemovalRevision: UInt64 = 0
     @State private var gridCache = PhotoListGridCache()
     @State private var thumbnailEntrance = PhotoThumbnailBatchEntrance()
     @State private var previewProjection = PhotoPreviewProjectionCache()
@@ -841,7 +847,7 @@ private struct PhotoListSessionTaskID: Equatable {
                 // Read at the new-file event, not when the page first appeared.
                 // Changing the wheel does not rescan or replay rejected files.
                 let mode = AutoTransferMode.load()
-                let deferStart = UserDefaults.standard.bool(forKey: "defer_transfer_start")
+                let deferStart = UserDefaults.standard.object(forKey: "defer_transfer_start") as? Bool ?? true
                 let destination = TransferSaveDestination.load()
                 let storage = destination == .photoLibrary ? TransferStorageMode.unified : TransferStorageMode.load()
                 Task { @MainActor in
@@ -884,6 +890,7 @@ private struct PhotoListSessionTaskID: Equatable {
         .onChange(of: showingRemote) { remote in
             if remote {
                 showingQueue = false
+                previewOpenTask?.cancel()
                 cancelListQueueFlights()
             }
             // MainActivity.shouldPreferHighThroughputTransfers: both files and
@@ -891,6 +898,7 @@ private struct PhotoListSessionTaskID: Equatable {
             Task { await session?.setPreferHighThroughputTransfers(!remote) }
         }
         .onDisappear {
+            previewOpenTask?.cancel()
             cancelListQueueFlights()
             thumbnailEntrance.update(hasItems: false)
             signalAttention.stop()
@@ -1080,11 +1088,10 @@ private struct PhotoListSessionTaskID: Equatable {
 
     @ViewBuilder private var previewOverlay: some View {
         if let session {
-        let files = model.previewFiles
-        PhotoPreviewView(session: session, queueModel: queueModel, files: files, projection: previewProjection,
+        PhotoPreviewView(session: session, queueModel: queueModel, files: previewFilesAtOpen, projection: previewProjection,
                          effectsStore: effectsStore, effectsDirectory: directoryStore,
                          isSessionConnected: isSessionConnected,
-                         burstIDByFile: model.burstIDByFile,
+                         burstIDByFile: previewBurstIDsAtOpen,
                          transferredFileIDs: model.transferredFileIDs, selectedFile: $selectedFile,
                          directory: indexedTransferDirectory,
                          storageMode: effectiveStorageMode,
@@ -1093,6 +1100,15 @@ private struct PhotoListSessionTaskID: Equatable {
                          initialVisibleAnchor: previewAnchor?.visible,
                          initialExpandedBurstIDs: previewExpandedBurstIDs,
                          collapseBursts: collapseBurstPhotos,
+                         deleteStorageBySlot: model.previewDeleteStorageBySlot, deleteSelectedSlot: previewDeleteSlot,
+                         previewCanonicalRows: previewCanonicalRows,
+                         onDeleteDismissHint: { admissionHint.show($0) },
+                         onDeleteTransportLost: { onTransportLost(session) },
+                         onDeleteCatalogChanged: { removed, surviving in
+                             let affected = Set(removed.map(PublishedPhotoIdentity.init))
+                             previewCanonicalRows = previewCanonicalRows.filter { !affected.contains(PublishedPhotoIdentity($0.value)) }
+                             await model.applyConfirmedPreviewDeletion(removed, survivingRows: surviving)
+                         },
                          onBurstChanged: { id, expanded in
                              if expanded { expandedBurstIDs.insert(id) }
                              else { expandedBurstIDs.remove(id) }
@@ -1123,6 +1139,9 @@ private struct PhotoListSessionTaskID: Equatable {
         } onDismiss: { returnFile in
             selectedFile = nil
             previewAnchor = nil
+            previewFilesAtOpen = []
+            previewBurstIDsAtOpen = [:]
+            previewCanonicalRows = [:]
             guard let returnFile else { return }
             previewReturnNonce &+= 1
             let nonce = previewReturnNonce
@@ -1546,7 +1565,9 @@ private struct PhotoListSessionTaskID: Equatable {
 
     private func updatePresentedSections(_ target: [PhotoDaySection]) {
         let currentCameraFiles = model.displayedFiles
-        let canAnimateRemoval = isSessionConnected && model.hasCompletedFileScan && !model.isLoadingFiles
+        let confirmed = model.confirmedPreviewRemovalRevision > appliedPreviewRemovalRevision
+        appliedPreviewRemovalRevision = model.confirmedPreviewRemovalRevision
+        let canAnimateRemoval = isSessionConnected && (confirmed || (model.hasCompletedFileScan && !model.isLoadingFiles))
         let removedDays = canAnimateRemoval
             ? publishedCameraRemovalDays(previous: presentedCameraFiles, current: currentCameraFiles)
             : []
@@ -1554,7 +1575,7 @@ private struct PhotoListSessionTaskID: Equatable {
 
         guard !removedDays.isEmpty else {
             presentedSections = target
-            if !canAnimateRemoval {
+            if !isSessionConnected || (!canAnimateRemoval && cameraRemovalTask == nil) {
                 cameraRemovalTask?.cancel()
                 cameraRemovalTask = nil
                 cameraRemovalAffectedDays.removeAll()
@@ -1567,7 +1588,10 @@ private struct PhotoListSessionTaskID: Equatable {
         cameraRemovalTask = Task { @MainActor in
             // Arm the existing cells first so their exit and placement nodes
             // observe the same starting frame as Android's LazyGrid.
-            await Task.yield()
+            do {
+                try await ZTransferNextDisplayFrame.wait()
+                try await ZTransferNextDisplayFrame.wait()
+            } catch { return }
             guard !Task.isCancelled else { return }
             withAnimation(.timingCurve(0.4, 0, 0.2, 1, duration: 0.28)) {
                 presentedSections = target
@@ -1833,12 +1857,43 @@ private struct PhotoListSessionTaskID: Equatable {
         #if DEBUG
         ButtonInteractionTrace.recordNow("preview-request")
         #endif
-        // FileListScreen.onPreviewBurst expands only the opening snapshot.
-        // The underlying grid is reconciled when returning to a member.
-        previewExpandedBurstIDs = expandedBurstIDs
-        if let expandingBurst { previewExpandedBurstIDs.insert(expandingBurst) }
-        previewAnchor = photoPreviewAnchorBounds(anchor, bounds: scrollGeometry.cellBounds, viewport: photoListVisibleViewport)
-        selectedFile = file
+        previewOpenTask?.cancel()
+        let files = model.previewFiles
+        let burstIDs = model.burstIDByFile
+        let filter = model.filter
+        let expanded = expandedBurstIDs
+        let bounds = photoPreviewAnchorBounds(anchor, bounds: scrollGeometry.cellBounds, viewport: photoListVisibleViewport)
+        func present(copies: [UInt32: CameraFile]) {
+            // FileListScreen expands the opening snapshot without changing the grid.
+            previewExpandedBurstIDs = expanded
+            if let expandingBurst { previewExpandedBurstIDs.insert(expandingBurst) }
+            previewDeleteSlot = filter.storageSlot
+            previewAnchor = bounds
+            previewFilesAtOpen = copies.isEmpty ? files : files.map { copies[$0.id] ?? $0 }
+            var projectedBurstIDs = burstIDs
+            var canonicalRows: [UInt32: CameraFile] = [:]
+            if !copies.isEmpty {
+                for row in files {
+                    guard let copy = copies[row.id] else { continue }
+                    projectedBurstIDs[copy.id] = burstIDs[row.id]
+                    if copy.id != row.id { canonicalRows[copy.id] = row }
+                }
+            }
+            previewBurstIDsAtOpen = projectedBurstIDs
+            previewCanonicalRows = canonicalRows
+            selectedFile = copies[file.id] ?? file
+        }
+        guard let session, files.contains(where: { !$0.backupCopies.isEmpty }) else {
+            present(copies: [:])
+            return
+        }
+        let storage = filter.storageSlot.flatMap { model.previewDeleteStorageBySlot[$0] }
+        previewOpenTask = Task { @MainActor in
+            let copies = await session.repository.previewBackupCopies(for: files, selectedStorage: storage)
+            guard !Task.isCancelled, filter == model.filter, files == model.previewFiles, expanded == expandedBurstIDs,
+                  burstIDs == model.burstIDByFile else { return }
+            present(copies: copies)
+        }
     }
 
     /// Measure both the ScrollView and the permanent top slot. Depending on the
@@ -3355,13 +3410,22 @@ struct TransferStatusBadge: View {
 }
 
 struct TransferredPhotoBadge: View {
+    var size: CGFloat = 24
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
-        Image(systemName: "checkmark")
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(ZTransferColors.statusConnected)
-            .frame(width: 24, height: 24)
-            .background(.regularMaterial, in: Circle())
-            .overlay(Circle().stroke(ZTransferColors.statusConnected.opacity(0.72), lineWidth: 1))
+        let green = ZTransferColors.statusConnected
+        return Image(systemName: "checkmark")
+            .font(.system(size: size * 0.625, weight: .semibold))
+            .foregroundStyle(green)
+            .frame(width: size, height: size)
+            .background {
+                let base: Color = scheme == .dark ? Color(white: 30 / 255).opacity(0.92) : .white.opacity(0.95)
+                Circle().inset(by: 0.5).fill(base)
+                    .overlay(Circle().inset(by: 0.5).fill(
+                        LinearGradient(colors: [green.opacity(0.30), green.opacity(0.12)], startPoint: .top, endPoint: .bottom)))
+                    .overlay(Circle().strokeBorder(green.opacity(0.72), lineWidth: 1))
+            }
     }
 }
 
@@ -3378,6 +3442,7 @@ private struct DebugPhotoProtectionPanel: View {
     @State private var sharePresented = false
     @State private var notice = "诊断日志已复制"
     @State private var open = false
+    @State private var showOtherReports = false
     @State private var busy = false
     @State private var diagnosticLines: [String] = []
     @State private var copyNotice = false
@@ -3394,7 +3459,7 @@ private struct DebugPhotoProtectionPanel: View {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("诊断日志").font(.headline)
+                                    Text(showOtherReports ? "其他照片诊断" : "删除照片诊断").font(.headline)
                                     Text("遇到问题后分享日志")
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
@@ -3411,7 +3476,11 @@ private struct DebugPhotoProtectionPanel: View {
                                 }
                                 .accessibilityLabel("复制 Debug 日志")
                                 Button {
-                                    PhotoRatingDiagnostics.clear(); STAConnectionDiagnostics.clear(); refreshDiagnosticLines()
+                                    if showOtherReports {
+                                        PhotoRatingDiagnostics.clear()
+                                        STAConnectionDiagnostics.clear()
+                                    } else { PreviewPhotoDeleteDiagnostics.clear() }
+                                    refreshDiagnosticLines()
                                 } label: {
                                     Image(systemName: "trash")
                                 }
@@ -3422,6 +3491,12 @@ private struct DebugPhotoProtectionPanel: View {
                                 .buttonStyle(ZTransferGlassButtonStyle.iconControl(cornerRadius: 12))
                                 .accessibilityLabel("关闭")
                             }
+                            Button(showOtherReports ? "返回删除诊断" : "其他诊断") {
+                                showOtherReports.toggle()
+                                refreshDiagnosticLines()
+                            }
+                            .font(.system(size: 11))
+                            if showOtherReports {
                             HStack(spacing: 8) {
                                 if !isSTA {
                                     Button(busy ? "RAW 探测中…" : "探测 RAW 评级") { runRawProbe() }
@@ -3432,6 +3507,7 @@ private struct DebugPhotoProtectionPanel: View {
                                     Button(busy ? "属性探测中…" : "探测保护属性") { runPropertyProbe() }
                                         .disabled(busy)
                                 }
+                            }
                             }
                             ScrollView {
                                 LazyVStack(alignment: .leading, spacing: 0) {
@@ -3468,6 +3544,7 @@ private struct DebugPhotoProtectionPanel: View {
                         }
                     } else {
                         Button {
+                            showOtherReports = false
                             refreshDiagnosticLines()
                             open = true
                         } label: {
@@ -3481,6 +3558,13 @@ private struct DebugPhotoProtectionPanel: View {
                 .frame(width: proxy.size.width, height: proxy.size.height, alignment: .bottom)
             }
             .sheet(isPresented: $sharePresented) { if let shareURL { FileShareSheet(url: shareURL) } }
+            .task(id: open && !showOtherReports) {
+                guard open && !showOtherReports else { return }
+                for await lines in PreviewPhotoDeleteDiagnostics.updates() {
+                    guard !Task.isCancelled, open, !showOtherReports else { break }
+                    diagnosticLines = PreviewPhotoDeleteDiagnostics.reportLines(lines)
+                }
+            }
             .onChange(of: open) { visible in if !visible { shareTask?.cancel() } }
             .onDisappear { shareTask?.cancel() }
     }
@@ -3494,19 +3578,22 @@ private struct DebugPhotoProtectionPanel: View {
         }
     }
     private func diagnosticReport() -> String {
-        STAConnectionDiagnostics.snapshot() + "\n\n" + PhotoRatingDiagnostics.snapshot()
+        showOtherReports
+            ? STAConnectionDiagnostics.snapshot() + "\n\n" + PhotoRatingDiagnostics.snapshot()
+            : PreviewPhotoDeleteDiagnostics.report()
     }
     private func shareReport() {
         guard !sharing else { return }
         sharing = true
         let report = diagnosticReport()
+        let prefix = showOtherReports ? "Shared-PhotoDiagnostics-" : "Shared-PhotoDeletion-"
         shareTask = Task { @MainActor in
             defer { sharing = false }
             do {
                 shareURL = try await Task.detached {
                     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("picture_control_reports", isDirectory: true)
                     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                    let file = directory.appendingPathComponent("Shared-PhotoDiagnostics-\(UUID().uuidString).txt")
+                    let file = directory.appendingPathComponent("\(prefix)\(UUID().uuidString).txt")
                     try report.write(to: file, atomically: true, encoding: .utf8)
                     return file
                 }.value

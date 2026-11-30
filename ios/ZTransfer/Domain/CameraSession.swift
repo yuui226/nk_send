@@ -506,7 +506,7 @@ actor CameraSession {
         try await repository.capturePhoto()
     }
 
-    func capturePhotoIfCurrent(_ permission: PTPCommandPermission) async throws -> Bool {
+    func capturePhotoIfCurrent(_ permission: PTPCommandPermission) async throws -> UInt16? {
         try await repository.capturePhotoIfCurrent(permission)
     }
 
@@ -578,7 +578,7 @@ protocol RemoteCameraControlling: Sendable {
     func probeLegacyVideoTime() async throws -> String
     func probeMovieFormat() async throws -> String
     func capturePhoto() async throws
-    func capturePhotoIfCurrent(_ permission: PTPCommandPermission) async throws -> Bool
+    func capturePhotoIfCurrent(_ permission: PTPCommandPermission) async throws -> UInt16?
     func remoteProperty(_ property: RemoteProperty) async throws -> RemotePropertyDescriptor?
     func setRemoteProperty(_ descriptor: RemotePropertyDescriptor, value: UInt64) async throws
     func focusAt(trackingX: UInt32, trackingY: UInt32,
@@ -603,12 +603,12 @@ protocol RemoteCameraControlling: Sendable {
 }
 
 extension RemoteCameraControlling {
-    func capturePhotoIfCurrent(_ permission: PTPCommandPermission) async throws -> Bool {
-        guard permission.isCurrent else { return false }
-        let request = Task {
-            guard permission.isCurrent else { return false }
-            try await capturePhoto()
-            return true
+    func capturePhotoIfCurrent(_ permission: PTPCommandPermission) async throws -> UInt16? {
+        guard permission.isCurrent else { return nil }
+        let request = Task { () async throws -> UInt16? in
+            guard permission.isCurrent else { return nil }
+            do { try await capturePhoto(); return PTPConstants.responseOK }
+            catch PTPSessionError.responseCode(let code) { return code }
         }
         return try await request.value
     }

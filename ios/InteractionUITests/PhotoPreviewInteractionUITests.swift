@@ -501,7 +501,10 @@ final class PhotoPreviewInteractionUITests: XCTestCase {
 
     func testPreviewUpwardDragAcceptsOnceAndKeepsPagerUsable() throws {
         continueAfterFailure = false
-        let app = launchHoldFixture(["--preview-admission", "--defer-admission", "--all-local-admission", "--preview-motion-fixture"])
+        // The straight-line trajectory below assumes an unrotated opening.
+        // Other UI tests exercise rotation and write its persisted preference.
+        let app = launchHoldFixture(["--preview-admission", "--defer-admission", "--all-local-admission", "--preview-motion-fixture",
+                                     "-preview_rotation_quarter_turns", "0", "-album_preview_match_orientation", "NO"])
         defer { app.terminate() }
         firstGridCenter(app).tap()
         XCTAssertTrue(app.staticTexts["preview-state"].waitForExistence(timeout: 5))
@@ -520,7 +523,10 @@ final class PhotoPreviewInteractionUITests: XCTestCase {
         let viewports = Set(trace.filter { $0.event.hasPrefix("preview-viewport:") }.map(\.event))
         XCTAssertEqual(viewports.count, 1, "Safe-area sizing must remain fixed through opening, FHD and throw: \(viewports)")
         let fhdTime = try XCTUnwrap(trace.first { $0.event.hasPrefix("preview-image:fhd:") }?.milliseconds)
-        let imageFrames = trace.filter { $0.milliseconds < fhdTime && $0.event.hasPrefix("preview-image:thumb:") }
+        let openingStart = try XCTUnwrap(trace.first { $0.event == "preview-opening-first-animation-frame" }?.milliseconds)
+        let imageFrames = trace.filter {
+            $0.milliseconds > openingStart && $0.milliseconds < fhdTime && $0.event.hasPrefix("preview-image:thumb:")
+        }
         XCTAssertGreaterThan(imageFrames.count, 3)
         let rects = imageFrames.map { $0.event.split(separator: ":").dropFirst(3).compactMap { Double($0) } }
         let first = try XCTUnwrap(rects.first), last = try XCTUnwrap(rects.last)
@@ -602,6 +608,31 @@ final class PhotoPreviewInteractionUITests: XCTestCase {
         let removed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: hint)
         XCTAssertEqual(XCTWaiter.wait(for: [removed], timeout: 5), .completed)
         XCTAssertTrue(app.staticTexts["preview-state"].exists)
+    }
+
+    func testAlbumAutoOrientationPersistsAndManualRotationTurnsItOff() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--photo-preview-ui-test", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        defer { app.terminate() }
+        let open = app.buttons["open-preview-0"]
+        let automatic = app.buttons["preview-auto-orientation"]
+        let manual = app.buttons["preview-manual-rotation"]
+        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        open.tap()
+        XCTAssertTrue(automatic.waitForExistence(timeout: 5))
+        if automatic.value as? String != "1" { automatic.tap() }
+        XCTAssertEqual(automatic.value as? String, "1")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap()
+        let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: automatic)
+        XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed)
+        open.tap()
+        XCTAssertTrue(automatic.waitForExistence(timeout: 5))
+        XCTAssertEqual(automatic.value as? String, "1")
+        XCTAssertTrue(manual.isHittable)
+        manual.tap()
+        XCTAssertEqual(automatic.value as? String, "0")
     }
 
     func testSingleTapClosesFromPhotoAndEmptyViewport() {

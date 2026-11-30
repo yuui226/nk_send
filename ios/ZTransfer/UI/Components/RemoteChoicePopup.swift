@@ -16,11 +16,13 @@ struct RemoteChoicePopup<Content: View>: View {
     var besideAnchor = false
     var usesFullAnchor = false
     var back: (() -> Void)? = nil
+    var minimumSpaceBelow: CGFloat? = nil
     @ViewBuilder var content: (RemoteCameraToolMenuPlacement) -> Content
 
     var body: some View {
         let placement = RemoteCameraToolMenuPlacement(host: hostSize, anchor: anchor,
-            landscape: landscape, width: width, contentHeight: contentHeight ?? hostSize.height, besideAnchor: besideAnchor)
+            landscape: landscape, width: width, contentHeight: contentHeight ?? hostSize.height, besideAnchor: besideAnchor,
+            minimumSpaceBelow: minimumSpaceBelow)
         let source = anchor ?? CGRect(x: placement.frame.minX, y: placement.frame.minY - 6, width: 29.2, height: 0)
         let above = usesFullAnchor ? placement.frame.maxY <= source.minY : placement.opensAbove
         let gap = above ? source.minY - placement.frame.maxY : placement.frame.minY - source.maxY

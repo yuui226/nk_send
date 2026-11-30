@@ -104,16 +104,20 @@ func photoPreviewPlacement(imageSize: CGSize?, viewportSize: CGSize,
     let radians = rotationDegrees * .pi / 180
     let width = baseWidth * abs(cos(radians)) + baseHeight * abs(sin(radians))
     let height = baseWidth * abs(sin(radians)) + baseHeight * abs(cos(radians))
-    let orientedAspect = abs(Int(((targetRotationDegrees ?? rotationDegrees) / 90).rounded())) % 2 == 1 ? 1 / aspect : aspect
-    let inset: CGFloat = infoBottom == nil ? 0 : (orientedAspect < 1 ? 40 : 24)
+    let turnSine = sin((targetRotationDegrees ?? rotationDegrees) * .pi / 180)
+    let quarterTurnWeight = turnSine * turnSine
+    let portraitWeight = aspect == 1 ? 0 : (aspect < 1 ? 1 - quarterTurnWeight : quarterTurnWeight)
+    let landscapeWeight = aspect == 1 ? 0 : 1 - portraitWeight
+    let inset: CGFloat = infoBottom == nil ? 0 : 24 + 16 * portraitWeight
     let fit = min(max(1, viewportSize.width - inset) / width, viewportSize.height / height)
     guard let infoBottom else {
         return PhotoPreviewPlacement(scale: fit, size: CGSize(width: width * fit, height: height * fit), center: center)
     }
     let layout = previewPhotoLayout(viewportHeight: viewportSize.height, imageHeight: height * fit,
-                                    infoBottom: infoBottom, cropTop: cropTop + (orientedAspect > 1 ? 60 : 0),
-                                    cropExtraBottom: 84, progress: cropProgress, cropTopAlignment: orientedAspect > 1 ? 0.5 : 1)
-    let lift: CGFloat = orientedAspect < 1 ? min(12 * (1 - cropProgress), max(0, layout.centerY - height * fit * layout.scale / 2 - infoBottom)) : 0
+                                    infoBottom: infoBottom, cropTop: cropTop + 60 * landscapeWeight,
+                                    cropExtraBottom: 84, progress: cropProgress, cropTopAlignment: 1 - 0.5 * landscapeWeight)
+    let lift = min(12 * (1 - cropProgress) * portraitWeight,
+                   max(0, layout.centerY - height * fit * layout.scale / 2 - infoBottom))
     let scale = fit * layout.scale
     return PhotoPreviewPlacement(scale: scale, size: CGSize(width: width * scale, height: height * scale),
                                  center: CGPoint(x: center.x, y: layout.centerY - lift))

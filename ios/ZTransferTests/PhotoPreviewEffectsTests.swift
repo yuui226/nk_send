@@ -9,7 +9,7 @@ final class PhotoPreviewToolPresentationTests: XCTestCase {
         @Published var review = false
         @Published var effects = true
         @Published var progress: CGFloat = 1
-        let feedback = PhotoPreviewPageFeedback()
+        let pager = PhotoPreviewPagerObservation()
         static func photo(_ id: UInt32, _ ext: String) -> CameraFile {
             .init(id: id, storageID: 1, format: 0x3801, size: 100,
                   fileName: "DSC_\(id).\(ext)", captureDate: nil, isProtected: false)
@@ -19,7 +19,7 @@ final class PhotoPreviewToolPresentationTests: XCTestCase {
         @ObservedObject var state: FixtureState
         var body: some View {
             PhotoPreviewTools(selection: state.selection, isReview: state.review, effectsAvailable: true,
-                effectsEnabled: state.effects, histogramMode: .off, feedback: state.feedback,
+                effectsEnabled: state.effects, histogramMode: .off, pager: state.pager,
                 inputsEnabled: true, editEnabled: true, collapseEnabled: true, rotationEnabled: true,
                 onCollapse: {}, onEffects: { _ in }, onCrop: { _ in }, onHistogram: {}, onRotate: {})
                 .compositingGroup().opacity(state.progress)

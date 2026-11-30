@@ -8,6 +8,7 @@ struct ZTransferPhysicalMaterialFinish: View, Animatable {
     let dark: Bool
     let panel: Bool
     let activeColor: Color
+    var showOutline = true
     var pressProgress: CGFloat
     var activeProgress: CGFloat
 
@@ -102,9 +103,11 @@ struct ZTransferPhysicalMaterialFinish: View, Animatable {
                            0.50, 0.42, longest * 0.78)
                 }
                 // Android Stroke is centered on the outline and then clipped.
-                linear([(0, rgb(0, 0.20)), (0.45, rgb(0, 0.10)), (1, rgb(0, 0.68))], stroke: 3.2)
-                linear([(0, rgb(cool, dark ? 0.22 : 0.16)), (0.34, rgb(cool, 0.050)),
-                        (0.68, rgb(0, 0.30)), (1, rgb(0, 0.82))], stroke: 1.05)
+                if showOutline {
+                    linear([(0, rgb(0, 0.20)), (0.45, rgb(0, 0.10)), (1, rgb(0, 0.68))], stroke: 3.2)
+                    linear([(0, rgb(cool, dark ? 0.22 : 0.16)), (0.34, rgb(cool, 0.050)),
+                            (0.68, rgb(0, 0.30)), (1, rgb(0, 0.82))], stroke: 1.05)
+                }
                 if press > 0.001 { context.fill(path, with: .color(rgb(0, 0.10 * press))) }
             case .cameraControls, .frostedGlass, .liquidGlass: break
             }

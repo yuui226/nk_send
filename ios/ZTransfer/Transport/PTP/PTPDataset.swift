@@ -131,20 +131,27 @@ struct CameraFile: Identifiable, Equatable, Sendable, Codable {
     let fileName: String
     let captureDate: String?
     let isProtected: Bool
+    var objectParentHandle: UInt32? = nil
     /// All physical cards containing this logical photo. `storageID` remains
     /// the primary card for compatibility with existing transfer paths.
     let storageIDs: Set<UInt32>
+    private let storedBackupCopies: [CameraFile]?
+    var backupCopies: [CameraFile] { storedBackupCopies ?? [] }
 
     init(id: UInt32, storageID: UInt32, format: UInt16, size: UInt64,
          fileName: String, captureDate: String?, isProtected: Bool,
-         storageIDs: Set<UInt32>? = nil) {
+         storageIDs: Set<UInt32>? = nil, objectParentHandle: UInt32? = nil,
+         backupCopies: [CameraFile] = []) {
         self.id = id; self.storageID = storageID; self.format = format; self.size = size
         self.fileName = fileName; self.captureDate = captureDate; self.isProtected = isProtected
+        self.objectParentHandle = objectParentHandle
         self.storageIDs = storageIDs?.isEmpty == false ? storageIDs! : [storageID]
+        storedBackupCopies = backupCopies.isEmpty ? nil : backupCopies
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, storageID, format, size, fileName, captureDate, isProtected, storageIDs
+        case id, storageID, format, size, fileName, captureDate, isProtected, storageIDs, objectParentHandle
+        case storedBackupCopies = "backupCopies"
     }
 
     init(from decoder: Decoder) throws {
@@ -157,7 +164,9 @@ struct CameraFile: Identifiable, Equatable, Sendable, Codable {
                   fileName: try values.decode(String.self, forKey: .fileName),
                   captureDate: try values.decodeIfPresent(String.self, forKey: .captureDate),
                   isProtected: try values.decode(Bool.self, forKey: .isProtected),
-                  storageIDs: try values.decodeIfPresent(Set<UInt32>.self, forKey: .storageIDs))
+                  storageIDs: try values.decodeIfPresent(Set<UInt32>.self, forKey: .storageIDs),
+                  objectParentHandle: try values.decodeIfPresent(UInt32.self, forKey: .objectParentHandle),
+                  backupCopies: try values.decodeIfPresent([CameraFile].self, forKey: .storedBackupCopies) ?? [])
     }
 
     var fileExtension: String {
@@ -211,7 +220,8 @@ extension PTPDatasetParser {
         guard format != 0x3001 else { return PTPObjectInfoResult(file: nil, successful: true) }
         // ObjectInfo's fixed prefix is 52 bytes. Filename starts at byte 52,
         // independent of any thumbnail, image dimensions or sequence values.
-        guard reader.skipBytes(count: 40) else { return PTPObjectInfoResult(file: nil, successful: false) }
+        guard reader.skipBytes(count: 26), let parentHandle = reader.readUInt32(),
+              reader.skipBytes(count: 10) else { return PTPObjectInfoResult(file: nil, successful: false) }
         let decodedName = reader.readPTPString(requireNullTerminator: true)
         let nameIsComplete = decodedName?.isEmpty == false
         let fallback = String(format: "DSC_%04u", handle & 0xFFFF) + CameraFile.defaultExtension(for: format)
@@ -227,7 +237,8 @@ extension PTPDatasetParser {
         let file = CameraFile(
             id: handle, storageID: storage, format: format, size: UInt64(compressedSize),
             fileName: nameIsComplete ? decodedName! : fallback,
-            captureDate: captureDate, isProtected: protectionAvailable && protection != 0
+            captureDate: captureDate, isProtected: protectionAvailable && protection != 0,
+            objectParentHandle: parentHandle
         )
         return PTPObjectInfoResult(file: file, successful: complete)
     }

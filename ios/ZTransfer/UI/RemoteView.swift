@@ -326,7 +326,7 @@ struct RemoteView: View {
             configureFrameAnalysis()
             model.setExposureMeterForeground(scenePhase == .active)
             model.setExposureMeterVisible(tools.meter)
-            model.configureSelfTimer(seconds: tools.selfTimerSeconds, visible: tools.layout(movie: false).visible(.selfTimer),
+            model.configureSelfTimer(settings: tools.selfTimer, visible: tools.layout(movie: false).visible(.selfTimer),
                                      editing: editingTools, foreground: scenePhase == .active, connected: isSessionConnected)
             model.start()
             model.setLevelVisible(tools.level)
@@ -414,7 +414,7 @@ struct RemoteView: View {
             selfTimerMenuPresented = false
             closePictureControl(); dismissLUTMenu(); monitorHelpPresented = false
         }
-        .onChange(of: tools.selfTimerSeconds) { model.configureSelfTimer(seconds: $0) }
+        .onChange(of: tools.selfTimer) { model.configureSelfTimer(settings: $0) }
         .onChange(of: layoutOrientation) { _ in
             selfTimerMenuPresented = false
             closePictureControl(); dismissLUTMenu(); monitorHelpPresented = false
@@ -562,7 +562,7 @@ struct RemoteView: View {
                     onTick: { ZTransferHaptics.shared.play(.navigation) }, applyHidden: { hidden in
                         for tool in hidden { setToolVisible(tool, false) }
                     }, rotate: AnyView(remoteRotateButton), back: AnyView(remoteBackButton),
-                    disp: AnyView(remoteDispButton), shutter: { AnyView(remoteShutter(diameter: $0)) },
+                    disp: AnyView(remoteDispButton), shutter: { AnyView(remoteShutter(diameter: $0, progressOutsideRing: false)) },
                     review: { AnyView(reviewButton(large: false, sizeScale: $0)) }, parameter: { index, height in
                         AnyView(exposureTile(exposureFields[index], height: height))
                     })
@@ -866,8 +866,8 @@ struct RemoteView: View {
                 tools.mirror.toggle()
             })
         case .selfTimer: return AnyView(configuredRemoteToolButton(.selfTimer, movie: movie,
-            active: tools.selfTimerSeconds > 0, accessibilityLabel: AppLocalized.resource("remote_tool_self_timer"),
-            label: { RemoteSelfTimerIcon(seconds: tools.selfTimerSeconds) }) {
+            active: tools.selfTimer.enabled, accessibilityLabel: AppLocalized.resource("remote_tool_self_timer"),
+            label: { RemoteSelfTimerIcon(seconds: tools.selfTimer.enabled ? tools.selfTimer.countdownSeconds : nil) }) {
                 model.dismissCameraTool(); selectedField = nil; developerPanelPresented = false
                 gridMenuPresented = false; closePictureControl(); dismissLUTMenu()
                 if selfTimerMenuPresented { selfTimerMenuClosing = true }
@@ -960,9 +960,9 @@ struct RemoteView: View {
                         dismiss: { gridMenuPresented = false })
                 }
                 if selfTimerMenuPresented && !model.movieMode {
-                    RemoteSelfTimerPanel(selected: tools.selfTimerSeconds, anchor: anchors[.remoteSelfTimer].map { proxy[$0] },
+                    RemoteSelfTimerPanel(settings: tools.selfTimer, anchor: anchors[.remoteSelfTimer].map { proxy[$0] },
                         hostSize: proxy.size, landscape: landscape, closing: selfTimerMenuClosing,
-                        select: { seconds in model.selfTimer.cancel(); tools.selfTimerSeconds = seconds },
+                        update: { settings in model.configureSelfTimer(settings: settings); tools.selfTimer = settings },
                         close: { selfTimerMenuClosing = true }, dismiss: { selfTimerMenuPresented = false })
                 }
                 if let panel = model.cameraToolPanel {
@@ -1117,7 +1117,7 @@ struct RemoteView: View {
         }
         tools.layout(movie: model.movieMode).setVisible(tool, visible)
         if tool == .selfTimer {
-            model.configureSelfTimer(seconds: tools.selfTimerSeconds, visible: visible)
+            model.configureSelfTimer(settings: tools.selfTimer, visible: visible)
             if !visible { selfTimerMenuPresented = false }
         }
     }
@@ -1257,7 +1257,7 @@ struct RemoteView: View {
 
     private func toolMark(_ tool: RemoteTool) -> some View {
         RemoteToolMark(tool: tool, histogramRGB: histogramMode == .rgb, waveformRGB: tools.waveform == .rgb,
-            falseColor: exposureMode == .falseColor, grid: tools.grid, desqueeze: effectiveDesqueeze, locked: tools.locked)
+            falseColor: exposureMode == .falseColor, grid: tools.grid, desqueeze: effectiveDesqueeze, locked: tools.locked, selfTimerSeconds: tools.selfTimer.enabled ? tools.selfTimer.countdownSeconds : nil)
     }
 
     private func remoteToolButton<Label: View>(
@@ -1289,14 +1289,15 @@ struct RemoteView: View {
         remoteShutter(diameter: 76)
     }
 
-    private func remoteShutter(diameter: CGFloat) -> some View {
+    private func remoteShutter(diameter: CGFloat, progressOutsideRing: Bool = true) -> some View {
         RemoteSelfTimerShutter(
             timer: model.selfTimer,
             capture: model.state.capture,
             movieMode: model.movieMode,
             enabled: isSessionConnected && !model.cameraToolWriting,
             focusing: model.halfPressVisualActive,
-            delaySeconds: tools.selfTimerSeconds,
+            delayEnabled: tools.selfTimer.enabled,
+            progressOutsideRing: progressOutsideRing,
             onQuickTap: {
                 if model.movieMode { model.toggleRecording() }
                 else if model.requestPhoto() {

@@ -5,6 +5,25 @@ import UIKit
 // Android 8a09e51b: regression coverage for the 2026-11-02 transfer audit.
 @MainActor
 final class TransferBusinessParityTests: XCTestCase {
+    func testPreviewDeletionUsesOnlyTargetHandlesAndCompletedSourceMetadata() {
+        let queued = CameraFile(id: 1, storageID: 0x10001, format: 0x3801, size: 42,
+                                fileName: "DSC_0001.JPG", captureDate: "20261130T120000", isProtected: false)
+        var task = TransferQueueItem(id: UUID(), file: queued)
+        func blocked(_ handle: UInt32) -> Bool {
+            TransferQueueSnapshot(items: [task], isTransferring: false, pauseAfterCurrent: false)
+                .blocksPreviewDeletion(handles: [handle])
+        }
+
+        XCTAssertTrue(blocked(1))
+        XCTAssertFalse(blocked(2), "A queued primary cannot block deletion of a different card's copy")
+        task.status = .completed
+        task.isGeneratingFrame = true
+        task.metadataSourceBound = true
+        XCTAssertTrue(blocked(1), "Binding the source does not finish reading its metadata")
+        task.sourceMetadataPrepared = true
+        XCTAssertFalse(blocked(1))
+    }
+
     private func fixture(free: Bool = false,
                          verifyOriginal: @escaping @Sendable (IndexedTransferOriginal) throws -> IndexedTransferOriginal? = readExistingTransferOriginal
     ) throws -> (TransferQueue, URL, FreeUsageStore) {

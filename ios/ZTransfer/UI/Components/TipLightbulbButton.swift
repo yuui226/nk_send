@@ -474,7 +474,7 @@ private struct TipGuideToolMark: View {
                 else if let tool {
                     RemoteToolMark(tool: tool, histogramRGB: tools?.histogram == .rgb,
                         waveformRGB: tools?.waveform == .rgb, falseColor: tools?.exposure == .falseColor,
-                        grid: tools?.grid ?? .off, desqueeze: tools?.desqueeze ?? 1, locked: tools?.locked ?? false)
+                        grid: tools?.grid ?? .off, desqueeze: tools?.desqueeze ?? 1, locked: tools?.locked ?? false, selfTimerSeconds: tools.flatMap { $0.selfTimer.enabled ? $0.selfTimer.countdownSeconds : nil })
                 } else if mark == "manage" { RemoteEditorIcon(kind: .settings).fill(ZTransferColors.secondaryText).frame(width: 19, height: 19) }
                 else { Text("DISP").font(.system(size: 8, weight: .bold)) }
             }, action: {}).allowsHitTesting(false).accessibilityHidden(true)

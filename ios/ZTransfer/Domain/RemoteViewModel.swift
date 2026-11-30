@@ -45,12 +45,12 @@ final class RemoteViewModel: @preconcurrency ObservableObject {
     let objectWillChange = ObservableObjectPublisher()
     let frameUpdates = RemoteFrameUpdates()
     let selfTimer = RemoteSelfTimer()
-    private var selfTimerSeconds = 0
+    private var selfTimerSettings = RemoteSelfTimerSettings()
     private var selfTimerToolVisible = true
     private var selfTimerEditing = false
     private var selfTimerForeground = true
     private var selfTimerConnected = true
-    private var idleTimerBeforeSelfTimer: Bool?
+    private var selfTimerAwakeHold: UUID?
     private(set) var state = RemoteState() {
         willSet {
             // All control/lifecycle changes still update the page. Only the
@@ -283,11 +283,10 @@ final class RemoteViewModel: @preconcurrency ObservableObject {
             guard let self else { return }
             objectWillChange.send()
             if active {
-                idleTimerBeforeSelfTimer = UIApplication.shared.isIdleTimerDisabled
-                UIApplication.shared.isIdleTimerDisabled = true
-            } else if let previous = idleTimerBeforeSelfTimer {
-                UIApplication.shared.isIdleTimerDisabled = previous
-                idleTimerBeforeSelfTimer = nil
+                selfTimerAwakeHold = ScreenAwakeCoordinator.shared.acquire()
+            } else if let hold = selfTimerAwakeHold {
+                ScreenAwakeCoordinator.shared.release(hold)
+                selfTimerAwakeHold = nil
             }
         }
         usageMeter.onExhausted = { [weak self] in
@@ -1718,48 +1717,49 @@ final class RemoteViewModel: @preconcurrency ObservableObject {
         else { requestPhoto(waitForFocus: pendingFocus) }
     }
 
-    func configureSelfTimer(seconds: Int? = nil, visible: Bool? = nil, editing: Bool? = nil,
+    func configureSelfTimer(settings: RemoteSelfTimerSettings? = nil, visible: Bool? = nil, editing: Bool? = nil,
                             foreground: Bool? = nil, connected: Bool? = nil) {
-        let nextSeconds = seconds ?? selfTimerSeconds
+        let nextSettings = settings ?? selfTimerSettings
         let nextVisible = visible ?? selfTimerToolVisible
         let nextEditing = editing ?? selfTimerEditing
         let nextForeground = foreground ?? selfTimerForeground
         let nextConnected = connected ?? selfTimerConnected
-        if nextSeconds != selfTimerSeconds || !nextVisible || nextEditing || !nextForeground || !nextConnected {
+        if nextSettings != selfTimerSettings || !nextVisible || nextEditing || !nextForeground || !nextConnected {
             selfTimer.cancel()
         }
-        selfTimerSeconds = nextSeconds; selfTimerToolVisible = nextVisible
+        selfTimerSettings = nextSettings; selfTimerToolVisible = nextVisible
         selfTimerEditing = nextEditing; selfTimerForeground = nextForeground; selfTimerConnected = nextConnected
     }
 
-    private func selfTimerValid(seconds: Int) -> Bool {
+    private func selfTimerValid(settings: RemoteSelfTimerSettings) -> Bool {
         !stopRequested && !transportLossNotified && selfTimerConnected && selfTimerForeground &&
         !movieMode && state.capture != .recording && state.capture != .stopping && !recordingBusy &&
         initialLoaded && state.liveViewStable && !photoReviewActive && !selfTimerEditing &&
-        !cameraToolWriting && !computerControlBusy && selfTimerSeconds == seconds && selfTimerToolVisible
+        !cameraToolWriting && !computerControlBusy && selfTimerSettings == settings && selfTimerToolVisible
     }
 
     /// Returns true only when a countdown starts, so the host closes its menus
     /// at that same edge. Regular quick/half-press shooting retains its path.
     @discardableResult
     func requestPhoto(waitForFocus pendingFocus: Task<Void, Never>? = nil) -> Bool {
-        if selfTimerSeconds == 0 { capture(waitForFocus: pendingFocus); return false }
+        if !selfTimerSettings.enabled { capture(waitForFocus: pendingFocus); return false }
         guard !selfTimer.active, state.capture == .idle, !cameraToolWriting, !computerControlBusy,
               !autoISOBusy, pendingSets.isEmpty, tapFocusTask == nil, halfPressTask == nil else { return false }
-        let seconds = selfTimerSeconds
-        guard selfTimerValid(seconds: seconds) else { return false }
+        let settings = selfTimerSettings
+        guard selfTimerValid(settings: settings) else { return false }
         dismissCameraTool()
         focusHideTask?.cancel(); confirmedFocusMarker = nil
         state.focus.phase = .idle; state.focus.point = nil
-        let started = selfTimer.start(seconds: seconds,
-            isValid: { [weak self] in self?.selfTimerValid(seconds: seconds) ?? false },
+        let started = selfTimer.start(seconds: settings.countdownSeconds, shotCount: settings.shotCount,
+            intervalSeconds: settings.intervalSeconds,
+            isValid: { [weak self] in self?.selfTimerValid(settings: settings) ?? false },
             focus: { [weak self] in
                 guard let self else { return false }
                 let actualMovie = try await camera.remoteMovieMode()
-                guard selfTimerValid(seconds: seconds), selfTimer.focusing else { return false }
+                guard selfTimerValid(settings: settings), selfTimer.focusing else { return false }
                 if actualMovie == true { await applyMovieMode(true); return false }
                 let descriptor = try await camera.remoteFocusMode()
-                guard selfTimerValid(seconds: seconds), selfTimer.focusing else { return false }
+                guard selfTimerValid(settings: settings), selfTimer.focusing else { return false }
                 if let descriptor {
                     focusModeDescriptor = descriptor
                     state.focus.manual = RemoteFocusMode.manual(property: descriptor.property, value: descriptor.current)
@@ -1768,9 +1768,14 @@ final class RemoteViewModel: @preconcurrency ObservableObject {
                 state.focus.tracking = false
                 let result = try await camera.halfPressFocus()
                 let focused = result.responseCode == PTPConstants.responseOK && !result.timedOut
-                if selfTimerValid(seconds: seconds), selfTimer.focusing {
+                if selfTimerValid(settings: settings), selfTimer.focusing {
                     if focused { setConfirmedFocusMarker(at: focusAreaPoint, subjectTracking: false) }
-                    else { showInteractionHint(AppLocalized.resource("remote_self_timer_focus_failed")) }
+                    else {
+                        confirmedFocusMarker = nil
+                        let key = RemoteSelfTimer.isSeries(settings.shotCount)
+                            ? "remote_self_timer_focus_skipped" : "remote_self_timer_focus_failed"
+                        showInteractionHint(AppLocalized.resource(key))
+                    }
                 }
                 return focused
             }, capture: { [weak self] permission in
@@ -1778,7 +1783,7 @@ final class RemoteViewModel: @preconcurrency ObservableObject {
                 let modeRead = Task { try await self.camera.remoteMovieMode() }
                 let currentMovie = try await modeRead.value
                 try Task.checkCancellation()
-                guard permission.isCurrent, selfTimerValid(seconds: seconds) else { return }
+                guard permission.isCurrent, selfTimerValid(settings: settings) else { return }
                 if currentMovie == true {
                     // Adoption cancels this worker; drain its mode transition
                     // with the same uncancelled ownership as the final read.
@@ -1786,13 +1791,13 @@ final class RemoteViewModel: @preconcurrency ObservableObject {
                     await adoption.value
                     return
                 }
-                state = state.applying(.captureRequested)
-                let accepted = await performCapture(permission: permission)
-                if !accepted, permission.isCurrent, selfTimerValid(seconds: seconds) {
-                    showInteractionHint(AppLocalized.resource("remote_self_timer_capture_failed"))
+                // The next interval starts when the shutter response returns.
+                // ObjectAdded remains on the normal review event path.
+                if try await camera.capturePhotoIfCurrent(permission) != nil {
+                    haptics.play(.shutter)
                 }
             }, onFailure: { [weak self] error in
-                guard let self, selfTimerValid(seconds: seconds) else { return }
+                guard let self, selfTimerValid(settings: settings) else { return }
                 if Self.isTransportFailure(error) { notifyTransportLost() }
                 showInteractionHint(AppLocalized.resource("remote_self_timer_capture_failed"))
             })
@@ -1813,21 +1818,18 @@ final class RemoteViewModel: @preconcurrency ObservableObject {
         }
     }
 
-    private func performCapture(waitForFocus pendingFocus: Task<Void, Never>? = nil,
-                                permission: PTPCommandPermission? = nil) async -> Bool {
+    private func performCapture(waitForFocus pendingFocus: Task<Void, Never>? = nil) async -> Bool {
         defer { if !stopRequested { state = state.applying(.captureConfirmed) } }
         await pendingFocus?.value
-        guard !Task.isCancelled, !stopRequested, permission?.isCurrent != false else { return false }
+        guard !Task.isCancelled, !stopRequested else { return false }
         // Register the ObjectAdded flag before sending the shutter. AF waiting
         // is outside this twelve-second confirmation window, as on Android.
         captureObjectAdded = false
         let deadline = ContinuousClock.now + .seconds(12)
         haptics.play(.shutter)
         do {
-            if let permission {
-                guard try await camera.capturePhotoIfCurrent(permission) else { return false }
-            } else { try await camera.capturePhoto() }
-            while !stopRequested && !Task.isCancelled && permission?.isCurrent != false &&
+            try await camera.capturePhoto()
+            while !stopRequested && !Task.isCancelled &&
                     !captureObjectAdded && ContinuousClock.now < deadline {
                 try? await Task.sleep(for: .milliseconds(20))
             }
@@ -2203,6 +2205,9 @@ final class RemoteViewModel: @preconcurrency ObservableObject {
     }
 
     deinit {
+        if let hold = selfTimerAwakeHold {
+            Task { @MainActor in ScreenAwakeCoordinator.shared.release(hold) }
+        }
         focusExpiryTask?.cancel()
         frameTask?.cancel()
         modeTask?.cancel()

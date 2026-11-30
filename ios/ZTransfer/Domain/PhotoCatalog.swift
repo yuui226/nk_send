@@ -100,6 +100,27 @@ enum PhotoPreviewEntry: Identifiable, Equatable, Sendable {
     }
 }
 
+/// Camera deletion retains the closest usable page, preferring the right.
+func photoPreviewRemovingPhoto(_ entries: [PhotoPreviewEntry], at deletedIndex: Int)
+    -> (entries: [PhotoPreviewEntry], nextPage: Int?) {
+    guard entries.indices.contains(deletedIndex), case .photo(let deleted, let groupID) = entries[deletedIndex] else {
+        return (entries, nil)
+    }
+    var indices: [Int] = []
+    let remaining = entries.enumerated().compactMap { index, entry -> PhotoPreviewEntry? in
+        guard entry.id != entries[deletedIndex].id else { return nil }
+        if case .burst(let group) = entry, group.id == groupID {
+            let members = group.files.filter { $0.id != deleted.id }
+            guard members.count >= 2 else { return nil }
+            indices.append(index)
+            return .burst(.init(id: group.id, files: members))
+        }
+        indices.append(index)
+        return entry
+    }
+    return (remaining, indices.first { $0 > deletedIndex } ?? indices.last { $0 < deletedIndex })
+}
+
 /// A review page represents a capture, while its preferred JPEG handle can
 /// arrive later. Keep the page/gesture identity separate from the I/O handle.
 struct PhotoPreviewPage: Identifiable {

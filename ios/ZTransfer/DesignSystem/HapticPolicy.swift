@@ -5,7 +5,7 @@ import Foundation
 enum HapticFeedback: CaseIterable, Hashable {
     case selection, toggle, navigation, preview, favorite, action, enqueue
     case focusStarted, focusLocked, shutter, contentReady
-    case connectionReady, transferComplete, failure, celebration, holdConfirmed
+    case connectionReady, transferComplete, failure, celebration, holdConfirmed, deleteThreshold, deleteDissolve
 
     enum Impact: Hashable { case light, medium, soft, rigid }
     enum Rendering: Equatable {
@@ -37,6 +37,11 @@ enum HapticFeedback: CaseIterable, Hashable {
             .init(time: 0.07, intensity: 0.45, sharpness: 0.50),
             .init(time: 0.16, intensity: 0.80, sharpness: 0.65),
         ])
+        case .deleteThreshold: return .impact(.rigid, 200 / 255)
+        case .deleteDissolve:
+            let times: [TimeInterval] = [0, 0.060, 0.122, 0.189, 0.262, 0.344, 0.438]
+            let amplitudes: [Float] = [54, 76, 98, 106, 84, 58, 34]
+            return .success(zip(times, amplitudes).map { .init(time: $0, intensity: $1 / 255, sharpness: 0.35) })
         case .failure: return .failure
         case .celebration: return .impact(.soft, 0.80)
         case .holdConfirmed: return .impact(.rigid, 0.85)
@@ -47,7 +52,7 @@ enum HapticFeedback: CaseIterable, Hashable {
     /// not success/failure. Asynchronous AF results are outside that scope.
     var isResult: Bool {
         switch self {
-        case .connectionReady, .transferComplete, .failure: return true
+        case .connectionReady, .transferComplete, .failure, .deleteDissolve: return true
         default: return false
         }
     }

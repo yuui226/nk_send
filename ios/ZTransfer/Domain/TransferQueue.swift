@@ -276,6 +276,12 @@ struct TransferQueueSnapshot: Equatable, Sendable {
     let pauseAfterCurrent: Bool
     var invalidatedDirectory: URL? = nil
 
+    func blocksPreviewDeletion(handles: Set<UInt32>) -> Bool {
+        isTransferring || items.contains {
+            handles.contains($0.file.id) && ($0.status != .completed || ($0.isGeneratingFrame && !$0.sourceMetadataPrepared))
+        }
+    }
+
     struct ActionVisibility: Equatable, Sendable {
         let hasRetryable: Bool
         let hasClearable: Bool
@@ -581,6 +587,8 @@ actor TransferQueue {
     private(set) var isTransferring = false
     private(set) var pauseAfterCurrent = false
     private var worker: Task<Void, Never>?
+    private var previewDeleteReservation: Set<UInt32> = []
+    private var startAfterPreviewDelete: URL?
     /// iOS has no Android-style foreground service. Wireless work may use one
     /// bounded background assertion to finish a short transition. USB opts out
     /// because ImageCaptureCore itself suspends device communication as soon as
@@ -816,11 +824,31 @@ actor TransferQueue {
         }
     }
 
+    func withPreviewDeleteReservation(handles: Set<UInt32>, targetCount: Int,
+                                      _ operation: @Sendable () async -> [PreviewPhotoDeleteResult]) async -> [PreviewPhotoDeleteResult] {
+        let busy = Array(repeating: PreviewPhotoDeleteResult.busy, count: targetCount)
+        guard !handles.isEmpty, previewDeleteReservation.isEmpty, worker == nil,
+              !TransferQueueSnapshot(items: items, isTransferring: isTransferring,
+                                     pauseAfterCurrent: pauseAfterCurrent).blocksPreviewDeletion(handles: handles) else { return busy }
+        previewDeleteReservation = handles
+        defer {
+            previewDeleteReservation = []
+            let requestedDirectory = startAfterPreviewDelete
+            startAfterPreviewDelete = nil
+            if let requestedDirectory, directory == requestedDirectory,
+               items.contains(where: { $0.status == .waiting }) {
+                startWorkerIfAllowed()
+            }
+        }
+        return await operation()
+    }
+
     private func removeProgressObserver(_ id: UUID) { progressContinuations[id] = nil }
 
     @discardableResult
     func enqueue(_ file: CameraFile, storageMode: TransferStorageMode,
                  effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil) -> UUID? {
+        guard !previewDeleteReservation.contains(file.id) else { return nil }
         let effects = queuedEffects(effects, enabled: photoEffectsEnabled)
         let item = TransferQueueItem(
             attemptOrder: allocateAttemptOrder(),
@@ -840,7 +868,7 @@ actor TransferQueue {
     @discardableResult
     func enqueueCrop(_ file: CameraFile, selection: JpegCropSelection,
                      storageMode: TransferStorageMode, effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil) -> UUID? {
-        guard !Task.isCancelled, Self.isJpegPhotoName(file.fileName) else { return nil }
+        guard !Task.isCancelled, !previewDeleteReservation.contains(file.id), Self.isJpegPhotoName(file.fileName) else { return nil }
         let effects = queuedEffects(effects, enabled: photoEffectsEnabled)
         let item = TransferQueueItem(attemptOrder: allocateAttemptOrder(), id: UUID(), file: file,
             destinationFolderName: transferStorageFolderName(file: file, mode: storageMode),
@@ -853,7 +881,7 @@ actor TransferQueue {
     func enqueueCrop(_ file: CameraFile, task: LosslessCropTask,
                      storageMode: TransferStorageMode,
                      effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil) -> UUID? {
-        guard !Task.isCancelled, Self.isJpegPhotoName(file.fileName) else { return nil }
+        guard !Task.isCancelled, !previewDeleteReservation.contains(file.id), Self.isJpegPhotoName(file.fileName) else { return nil }
         let effects = queuedEffects(effects, enabled: photoEffectsEnabled)
         let item = TransferQueueItem(attemptOrder: allocateAttemptOrder(), id: UUID(), file: file,
                                      destinationFolderName: transferStorageFolderName(file: file, mode: storageMode),
@@ -876,7 +904,7 @@ actor TransferQueue {
         let effects = queuedEffects(effects, enabled: photoEffectsEnabled)
         var seen: Set<UInt32> = []
         let queuedAt = Date()
-        let additions = files.filter { seen.insert($0.id).inserted }.map { file in
+        let additions = files.filter { !previewDeleteReservation.contains($0.id) && seen.insert($0.id).inserted }.map { file in
             TransferQueueItem(attemptOrder: allocateAttemptOrder(), id: UUID(), file: file,
                               destinationFolderName: transferStorageFolderName(
                                 file: file, mode: storageMode, fallback: queuedAt
@@ -961,6 +989,10 @@ actor TransferQueue {
 
     private func startWorkerIfAllowed() {
         guard worker == nil, !pauseAfterCurrent else { return }
+        guard previewDeleteReservation.isEmpty else {
+            startAfterPreviewDelete = directory
+            return
+        }
         // Publish before scheduling, as Android's lazy worker does. An enqueue
         // must not flash a paused state while its worker waits to run.
         isTransferring = true
@@ -1132,7 +1164,7 @@ actor TransferQueue {
         var replacementIDs: [UUID] = []
         var generationAttempts: [(item: TransferQueueItem, source: SavedGenerationSource)] = []
         var hasDownloads = false
-        for index in items.indices where includes(items[index]) && items[index].canRetry {
+        for index in items.indices where includes(items[index]) && items[index].canRetry && !previewDeleteReservation.contains(items[index].file.id) {
             let old = items[index]
             if old.frameError != nil, let saved = savedGenerationSources.removeValue(forKey: old.id) {
                 var replacement = old

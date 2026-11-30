@@ -28,6 +28,13 @@ enum RemoteGridMode: String, CaseIterable {
     case wide235 = "WIDE_235", wide169 = "WIDE_169", frame43 = "FRAME_43"
 }
 
+struct RemoteSelfTimerSettings: Equatable {
+    var enabled = false
+    var countdownSeconds = 3
+    var shotCount = 1
+    var intervalSeconds = 1
+}
+
 /// RemoteToolPreferences.kt: writes occur on mutation, never deferred to page
 /// disposal. Hiding an action does not reset the corresponding camera parameter.
 @MainActor
@@ -41,7 +48,15 @@ final class RemoteToolPreferences: ObservableObject {
     @Published var mirror: Bool { didSet { save(mirror, oldValue, "remote_mirror") } }
     @Published var focusFrame: Bool { didSet { save(focusFrame, oldValue, "remote_focus_frame") } }
     @Published var meter: Bool { didSet { save(meter, oldValue, "remote_exposure_meter") } }
-    @Published var selfTimerSeconds: Int { didSet { save(selfTimerSeconds, oldValue, "remote_self_timer_seconds") } }
+    @Published var selfTimer: RemoteSelfTimerSettings {
+        didSet {
+            guard selfTimer != oldValue else { return }
+            defaults.set(selfTimer.enabled, forKey: "remote_self_timer_enabled")
+            defaults.set(selfTimer.countdownSeconds, forKey: "remote_self_timer_seconds")
+            defaults.set(selfTimer.shotCount, forKey: "remote_self_timer_shots")
+            defaults.set(selfTimer.intervalSeconds, forKey: "remote_self_timer_interval")
+        }
+    }
     @Published var locked: Bool { didSet { save(locked, oldValue, "remote_layout_locked") } }
     @Published var lockedRotation: Int { didSet { save(lockedRotation, oldValue, "remote_locked_rotation") } }
     @Published var desqueeze: Double { didSet { save(desqueeze, oldValue, "remote_desqueeze_multiplier") } }
@@ -84,7 +99,22 @@ final class RemoteToolPreferences: ObservableObject {
         focusFrame = bool("remote_focus_frame", true)
         meter = bool("remote_exposure_meter")
         let timerSeconds = defaults.integer(forKey: "remote_self_timer_seconds")
-        selfTimerSeconds = RemoteSelfTimer.options.contains(timerSeconds) ? timerSeconds : 0
+        let hasEnabled = defaults.object(forKey: "remote_self_timer_enabled") != nil
+        let savedShots = defaults.object(forKey: "remote_self_timer_shots") as? Int ?? 1
+        let savedInterval = defaults.integer(forKey: "remote_self_timer_interval")
+        let shots: Int
+        if RemoteSelfTimer.shotCounts.contains(savedShots) {
+            shots = savedShots
+        } else if (2...9).contains(savedShots) {
+            shots = RemoteSelfTimer.shotCounts.dropLast().min { abs($0 - savedShots) < abs($1 - savedShots) } ?? 1
+        } else { shots = 1 }
+        selfTimer = .init(
+            enabled: bool("remote_self_timer_enabled", timerSeconds > 0),
+            countdownSeconds: RemoteSelfTimer.options.contains(timerSeconds) && (timerSeconds > 0 || hasEnabled)
+                ? timerSeconds : 3,
+            shotCount: shots,
+            intervalSeconds: RemoteSelfTimer.intervals.contains(savedInterval) ? savedInterval : 1
+        )
         locked = bool("remote_layout_locked")
         lockedRotation = min(2, max(0, defaults.integer(forKey: "remote_locked_rotation")))
         desqueeze = RemoteDisplayOptions.normalizedDesqueeze(defaults.object(forKey: "remote_desqueeze_multiplier") == nil ? 1 : defaults.double(forKey: "remote_desqueeze_multiplier"))
@@ -112,7 +142,7 @@ final class RemoteToolPreferences: ObservableObject {
         case .mirror: mirror = false
         case .focusFrame: focusFrame = false
         case .meter: meter = false
-        case .selfTimer: selfTimerSeconds = 0
+        case .selfTimer: selfTimer.enabled = false
         case .waveform: waveform = .off
         case .lock: locked = false
         case .computerControl: computerControl = false

@@ -1404,6 +1404,169 @@ final class ScanBatchPolicyTests: XCTestCase {
         await repository.setRemoteActive(false)
     }
 
+    func testPreviewDeletePartialDualCardKeepsSurvivingAliasAndChecksBothIdentities() async throws {
+        let firstStore: UInt32 = 0x10001, secondStore: UInt32 = 0x20001
+        let first = objectInfo(2, storage: firstStore, name: "same.JPG")
+        let second = objectInfo(3, storage: secondStore, name: "same.JPG")
+        let device = PTPDeviceInfo(standardVersion: 100, vendorExtensionID: 10,
+            vendorExtensionVersion: 100, vendorExtensionDescription: "Nikon", functionalMode: 0,
+            manufacturer: "Nikon", model: "Z", version: "1", serialNumber: "replay",
+            operations: [PreviewPhotoDelete.operation], events: [], properties: [], captureFormats: [], imageFormats: [])
+        let wire = STAScriptTransport([
+            .init(PTPConstants.getStorageIDs, payload: staU32Array([firstStore, secondStore])),
+            .init(PTPConstants.getObjectHandles, [firstStore, .max, 0], payload: staU32Array([2])),
+            .init(PTPConstants.getObjectHandles, [secondStore, .max, 0], payload: staU32Array([3])),
+            .init(PTPConstants.getObjectInfo, [2], payload: first),
+            .init(PTPConstants.getObjectInfo, [3], payload: second),
+            .init(PTPConstants.getObjectInfo, [2], payload: first),
+            .init(PreviewPhotoDelete.operation, [2, 0]),
+            .init(PTPConstants.getObjectInfo, [3], payload: second),
+            .init(PreviewPhotoDelete.operation, [3, 0], response: 0x200D),
+        ])
+        let repo = CameraRepository(session: PTPSession(transport: wire), deviceInfo: device)
+        let scan = try await repo.scanCatalog()
+        let file = try XCTUnwrap(scan.files.first)
+        let slots: [UInt32: Set<UInt32>] = [1: [firstStore], 2: [secondStore]]
+        let allCards = await repo.previewBackupCopies(for: scan.files, selectedStorage: nil)
+        XCTAssertEqual(allCards[file.id]?.id, file.id)
+        XCTAssertEqual(allCards[file.id]?.storageIDs, [firstStore])
+        let filtered = await repo.previewBackupCopies(for: scan.files, selectedStorage: [secondStore])
+        XCTAssertEqual(filtered[file.id]?.id, 3)
+        XCTAssertEqual(filtered[file.id]?.storageIDs, [secondStore])
+        let unresolved = await repo.previewBackupCopies(for: scan.files, selectedStorage: [firstStore, secondStore])
+        XCTAssertTrue(unresolved.isEmpty)
+        let primary = try XCTUnwrap(allCards[file.id])
+        let secondary = try XCTUnwrap(filtered[file.id])
+        let unresolvedSelection = await repo.previewDeleteSelection(file: file, selectedSlot: 2, storageBySlot: slots)
+        XCTAssertTrue(unresolvedSelection.targets.isEmpty)
+        let wrongCard = await repo.previewDeleteSelection(file: primary, selectedSlot: 2, storageBySlot: slots)
+        XCTAssertTrue(wrongCard.targets.isEmpty)
+        let secondOnly = await repo.previewDeleteSelection(file: secondary, selectedSlot: 2, storageBySlot: slots)
+        XCTAssertEqual(secondOnly.targets.map(\.file.id), [3])
+        let both = await repo.previewDeleteSelection(file: primary, selectedSlot: nil, storageBySlot: slots)
+        XCTAssertTrue(both.supported)
+        XCTAssertEqual(both.targets.map(\.slot), [1, 2])
+        XCTAssertEqual(both.targets.map(\.file.id), [2, 3])
+
+        let defaultsName = "PreviewDeleteQueue-" + UUID().uuidString
+        defer { UserDefaults(suiteName: defaultsName)?.removePersistentDomain(forName: defaultsName) }
+        let queue = TransferQueue(defaults: try XCTUnwrap(UserDefaults(suiteName: defaultsName)))
+        let results = await queue.withPreviewDeleteReservation(handles: [2, 3], targetCount: 2) {
+            await repo.deletePreviewPhotos(both.targets, permission: PTPCommandPermission(),
+                onCatalogUpdated: { removed, surviving in
+                    XCTAssertEqual(removed.map(\.id), [2])
+                    XCTAssertEqual(surviving.map(\.id), [3])
+                    let scansAllowed = await repo.backgroundThumbnailFillAllowed()
+                    XCTAssertFalse(scansAllowed)
+                    let queued = await queue.enqueue(primary, storageMode: .unified)
+                    XCTAssertNil(queued)
+                }) { true }
+        }
+        XCTAssertEqual(results, [.deleted, .rejected])
+        let surviving = await repo.publishedRowsAfterPreviewDeletion(of: [file])
+        XCTAssertEqual(surviving.map(\.id), [3])
+        XCTAssertEqual(surviving.first?.storageIDs, [secondStore])
+        let remaining = await wire.remaining
+        XCTAssertEqual(remaining, 0)
+    }
+
+    func testPreviewDeleteDoesNotDispatchWhenSelectionIsInvalidatedDuringPreflight() async throws {
+        let storage: UInt32 = 0x10001
+        let photo = objectInfo(1, storage: storage)
+        let device = PTPDeviceInfo(standardVersion: 100, vendorExtensionID: 10,
+            vendorExtensionVersion: 100, vendorExtensionDescription: "Nikon", functionalMode: 0,
+            manufacturer: "Nikon", model: "Z", version: "1", serialNumber: "replay",
+            operations: [PreviewPhotoDelete.operation], events: [], properties: [], captureFormats: [], imageFormats: [])
+        let wire = STAScriptTransport([
+            .init(PTPConstants.getStorageIDs, payload: staU32Array([storage])),
+            .init(PTPConstants.getObjectHandles, [storage, .max, 0], payload: staU32Array([1])),
+            .init(PTPConstants.getObjectInfo, [1], payload: photo),
+            .init(PTPConstants.getObjectInfo, [1], payload: photo),
+        ])
+        let repo = CameraRepository(session: PTPSession(transport: wire), deviceInfo: device)
+        let scan = try await repo.scanCatalog()
+        let file = try XCTUnwrap(scan.files.first)
+        let selection = await repo.previewDeleteSelection(file: file, selectedSlot: nil, storageBySlot: [1: [storage]])
+        XCTAssertTrue(selection.supported)
+        var staleFile = file
+        staleFile.objectParentHandle = 9
+        let staleSelection = await repo.previewDeleteSelection(file: staleFile, selectedSlot: nil,
+                                                                storageBySlot: [1: [storage]])
+        XCTAssertTrue(staleSelection.targets.isEmpty)
+        let permission = PTPCommandPermission()
+        await wire.beforeNextReply(PTPConstants.getObjectInfo) { permission.invalidate() }
+        let result = await repo.deletePreviewPhotos(selection.targets, permission: permission) { true }
+        XCTAssertEqual(result, [.changed])
+        let commands = await wire.commands
+        XCTAssertEqual(commands.map(\.code), [0x1004, 0x1007, 0x1008, 0x1008])
+        await repo.receiveEvent(STAEvent(code: 0x4005, handle: storage))
+        let stale = await repo.previewDeleteSelection(file: file, selectedSlot: nil, storageBySlot: [1: [storage]])
+        XCTAssertFalse(stale.supported)
+    }
+
+    func testPreviewDeleteDoesNotReturnWhenAPausedScanResumes() async throws {
+        let storage: UInt32 = 0x10001
+        let photo = objectInfo(1, storage: storage)
+        let device = PTPDeviceInfo(standardVersion: 100, vendorExtensionID: 10,
+            vendorExtensionVersion: 100, vendorExtensionDescription: "Nikon", functionalMode: 0,
+            manufacturer: "Nikon", model: "Z", version: "1", serialNumber: "replay",
+            operations: [PreviewPhotoDelete.operation], events: [], properties: [], captureFormats: [], imageFormats: [])
+        let wire = STAScriptTransport([
+            .init(PTPConstants.getStorageIDs, payload: staU32Array([storage])),
+            .init(PTPConstants.getObjectHandles, [storage, .max, 0], payload: staU32Array([1])),
+            .init(PTPConstants.getObjectInfo, [1], payload: photo),
+            .init(PTPConstants.getObjectInfo, [1], payload: photo),
+            .init(PreviewPhotoDelete.operation, [1, 0]),
+            .init(PTPConstants.getObjectInfo, [2], payload: objectInfo(2, storage: storage)),
+        ])
+        let repo = CameraRepository(session: PTPSession(transport: wire), deviceInfo: device)
+        let initial = try await repo.scanCatalog()
+        let file = try XCTUnwrap(initial.files.first)
+        let resume = PhotoScanSnapshot(sessionID: repo.catalogSessionID, storageIDs: [storage],
+            handleOrders: [(storage, [1, 2])], processedHandles: [1], handleQueriesSucceeded: true,
+            filterStorageIDs: [storage], directStorageIDsByHandle: [:])
+        let paused = GateTestLatch(), continueScan = GateTestLatch()
+        let pending = Task {
+            try await repo.scanCatalog(preserveExisting: true, resumeSnapshot: resume, nextBatchSize: {
+                await paused.signal()
+                await continueScan.wait()
+                return 12
+            })
+        }
+        await paused.wait()
+        let selection = await repo.previewDeleteSelection(file: file, selectedSlot: nil, storageBySlot: [1: [storage]])
+        let results = await repo.deletePreviewPhotos(selection.targets, permission: PTPCommandPermission()) { true }
+        await continueScan.signal()
+        let refreshed = try await pending.value
+        XCTAssertEqual(results, [.deleted])
+        XCTAssertEqual(refreshed.files.map(\.id), [2])
+        XCTAssertEqual(refreshed.removedHandles, [1])
+    }
+
+    func testPreviewDeleteUsesAndroidFormatMappingForJPEGAndHEIF() {
+        func photo(_ name: String) -> CameraFile {
+            CameraFile(id: 1, storageID: 0x10001, format: 0x3808, size: 42,
+                       fileName: name, captureDate: "20261130T120000", isProtected: false, objectParentHandle: 7)
+        }
+        XCTAssertTrue(PreviewPhotoDelete.isValid(photo("DSC_0001.JPG"), directSTA: false))
+        XCTAssertFalse(PreviewPhotoDelete.isValid(photo("DSC_0001.HEIF"), directSTA: false))
+    }
+
+    func testPreviewDeleteRemovalPrefersRightAndDropsSingleMemberBurstCover() {
+        let first = CameraFile(id: 1, storageID: 1, format: 0x3801, size: 100,
+                               fileName: "1.JPG", captureDate: "20261001T120000", isProtected: false)
+        let second = CameraFile(id: 2, storageID: 1, format: 0x3801, size: 100,
+                                fileName: "2.JPG", captureDate: "20261001T120000", isProtected: false)
+        let items: [PhotoPreviewEntry] = [.burst(.init(id: "burst", files: [first, second])),
+                                          .photo(first, burstID: "burst"), .photo(second, burstID: "burst")]
+        let firstRemoved = photoPreviewRemovingPhoto(items, at: 1)
+        XCTAssertEqual(firstRemoved.nextPage, 2)
+        XCTAssertEqual(firstRemoved.entries.map(\.id), ["photo_2"])
+        let secondRemoved = photoPreviewRemovingPhoto(items, at: 2)
+        XCTAssertEqual(secondRemoved.nextPage, 1)
+        XCTAssertEqual(secondRemoved.entries.map(\.id), ["photo_1"])
+    }
+
     private func objectInfo(_ handle: UInt32, storage: UInt32 = 1, date: String = "20261001T120000", name: String? = nil) -> Data {
         var bytes = Data(repeating: 0, count: 52)
         bytes.replaceSubrange(0..<4, with: staInteger(storage))

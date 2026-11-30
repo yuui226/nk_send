@@ -8,10 +8,11 @@ struct RemoteCameraToolMenuPlacement {
     let opensAbove: Bool
     let frame: CGRect
 
-    init(host: CGSize, anchor: CGRect?, landscape: Bool, width: CGFloat, contentHeight: CGFloat, besideAnchor: Bool = false) {
+    init(host: CGSize, anchor: CGRect?, landscape: Bool, width: CGFloat, contentHeight: CGFloat, besideAnchor: Bool = false,
+         minimumSpaceBelow: CGFloat? = nil) {
         let above = max(0, min(host.height, max(0, anchor?.minY ?? 0)) - 14)
         let below = max(0, host.height - min(host.height, max(0, anchor?.maxY ?? 0)) - 14)
-        opensAbove = landscape && anchor != nil && above > below
+        opensAbove = anchor != nil && above > below && (minimumSpaceBelow.map { below < $0 } ?? landscape)
         availableHeight = max(1, besideAnchor ? host.height - 16 : (opensAbove ? above : below))
         self.width = min(width, max(1, host.width - 16))
         let height = min(max(1, contentHeight), availableHeight)

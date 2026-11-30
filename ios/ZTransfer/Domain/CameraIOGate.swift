@@ -202,6 +202,27 @@ actor CameraIOGate {
         }
     }
 
+    /// Bound queue admission only. A dispatched delete still owns the wire
+    /// until its response drains, even when the admission deadline expires.
+    func withPriorityAdmission<T: Sendable>(owner: String, wait: Duration, busy: T,
+                                           _ operation: @Sendable () async -> T) async -> T {
+        guard CameraTransactionContext.scheduler != ObjectIdentifier(self), !shuttingDown,
+              !Task.isCancelled, activeDownloads == 0 else { return busy }
+        let ticket = Ticket(sequence: sequence, kind: .interactive, owner: owner, allowDuringShutdown: false)
+        sequence &+= 1
+        let deadline = Task { [self] in
+            do { try await Task.sleep(for: wait) } catch { return }
+            cancelWaiting(ticket)
+        }
+        defer { deadline.cancel(); finish(ticket) }
+        do { try await waitForAdmission(ticket) } catch { return busy }
+        deadline.cancel()
+        guard activeDownloads == 0, !shuttingDown else { return busy }
+        return await CameraTransactionContext.$scheduler.withValue(ObjectIdentifier(self)) {
+            await operation()
+        }
+    }
+
     private func downloadIsActive() -> Bool { activeDownloads > 0 }
 
     private func waitForAdmission(_ ticket: Ticket) async throws {

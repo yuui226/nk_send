@@ -2324,13 +2324,21 @@ final class DomainModelTests: XCTestCase {
         let secondID: UInt32 = 0x0002_0001
         let primary = CameraFile(id: 10, storageID: firstID, format: 0x3801, size: 100,
                                  fileName: "same.JPG", captureDate: "20260917T120000",
-                                 isProtected: false, storageIDs: [firstID, secondID])
+                                 isProtected: false)
         let alias = CameraFile(id: 20, storageID: secondID, format: 0x3801, size: 100,
                                fileName: "same.JPG", captureDate: "20260917T120000",
                                isProtected: false, storageIDs: [secondID])
-        let reconciled = reconcilePublishedCameraFiles([primary], currentHandles: [20], indexedByHandle: [20: alias])
+        let sameCard = CameraFile(id: 3, storageID: secondID, format: 0x3801, size: 100,
+                                  fileName: "same.JPG", captureDate: "20260917T120000", isProtected: false)
+        let indexed = [primary.id: primary, alias.id: alias, sameCard.id: sameCard]
+        let merged = reconcilePublishedCameraFiles([primary], currentHandles: Set(indexed.keys),
+            indexedByHandle: indexed, indexedOrder: [10, 20, 3])
+        XCTAssertEqual(merged.first?.backupCopies.map(\.id), [10, 20])
+        let reconciled = reconcilePublishedCameraFiles(merged, currentHandles: [20, 3],
+            indexedByHandle: indexed, indexedOrder: [10, 20, 3])
         XCTAssertEqual(reconciled.map(\.id), [20])
         XCTAssertEqual(reconciled.first?.storageIDs, [secondID])
+        XCTAssertEqual(reconciled.first?.backupCopies, [])
         XCTAssertEqual(PublishedPhotoIdentity(primary), PublishedPhotoIdentity(alias))
     }
 
@@ -11413,6 +11421,46 @@ final class QueuePillReadoutTests: XCTestCase {
 private final class GestureAuditTouch: UITouch {
     var point = CGPoint.zero
     override func location(in view: UIView?) -> CGPoint { point }
+}
+
+@MainActor
+final class PreviewDeleteTouchInputTests: XCTestCase {
+    func testReleaseAfterWindowRegainsFocusCannotCommitThePreviousPull() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let controller = UIViewController()
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; previous?.makeKey() }
+
+        let input = PreviewDeleteTouchInput.Input(frame: CGRect(x: 0, y: 0, width: 80, height: 36))
+        controller.view.addSubview(input)
+        XCTAssertTrue(window.isKeyWindow)
+        var releases: [CGSize] = []
+        var cancellations = 0
+        input.release = { releases.append($0) }
+        input.cancel = { cancellations += 1 }
+
+        let finger = GestureAuditTouch()
+        finger.point = CGPoint(x: 10, y: 10)
+        input.touchesBegan([finger], with: nil)
+        finger.point.y = 110
+        input.touchesMoved([finger], with: nil)
+        // Deliver the real interruption notification before UIKit reports
+        // the next touch event, when this window can already be key again.
+        NotificationCenter.default.post(name: UIWindow.didResignKeyNotification, object: window)
+        XCTAssertEqual(cancellations, 1)
+        input.touchesEnded([finger], with: nil)
+        XCTAssertTrue(releases.isEmpty)
+
+        finger.point.y = 10
+        input.touchesBegan([finger], with: nil)
+        finger.point.y = 110
+        input.touchesMoved([finger], with: nil)
+        input.touchesEnded([finger], with: nil)
+        XCTAssertEqual(releases, [CGSize(width: 0, height: 100)])
+    }
 }
 
 @MainActor

@@ -171,6 +171,7 @@ struct ZTransferGlassButtonStyle: PrimitiveButtonStyle {
     var disabledAlpha: CGFloat
     var prominentPressFeedback: Bool
     var showSheen: Bool
+    var showOutline: Bool
     var frostedOpacityBoost: Double
     var shadowElevation: CGFloat?
     var textureSeed: Int32
@@ -194,6 +195,7 @@ struct ZTransferGlassButtonStyle: PrimitiveButtonStyle {
         disabledAlpha: CGFloat = 0.45,
         prominentPressFeedback: Bool = false,
         showSheen: Bool = true,
+        showOutline: Bool = true,
         frostedOpacityBoost: Double = 0,
         shadowElevation: CGFloat? = nil,
         textureSeed: Int32? = nil,
@@ -214,6 +216,7 @@ struct ZTransferGlassButtonStyle: PrimitiveButtonStyle {
         self.disabledAlpha = disabledAlpha
         self.prominentPressFeedback = prominentPressFeedback
         self.showSheen = showSheen
+        self.showOutline = showOutline
         self.frostedOpacityBoost = frostedOpacityBoost
         self.shadowElevation = shadowElevation
         self.textureSeed = textureSeed ?? ZTransferTextureKey.stableSeed("\(sourceFile):\(sourceLine)")
@@ -253,7 +256,7 @@ struct ZTransferGlassButtonStyle: PrimitiveButtonStyle {
                     active: active, activeColor: activeColor, activeOutline: activeOutline,
                     liquidGlassBoundary: liquidGlassBoundary,
                     pressed: nativePressed && isEnabled,
-                    showSheen: showSheen, frostedOpacityBoost: frostedOpacityBoost,
+                    showSheen: showSheen, showOutline: showOutline, frostedOpacityBoost: frostedOpacityBoost,
                     shadowElevation: shadowElevation, textureSeed: textureSeed,
                     pressProgress: CGFloat(frame.light), activeProgress: CGFloat(frame.active)
                 )
@@ -390,6 +393,7 @@ struct ZTransferButtonMaterialSurface: View, Animatable {
     var liquidGlassBoundary = false
     var pressed = false
     var showSheen = true
+    var showOutline = true
     var frostedOpacityBoost: Double = 0
     var shadowElevation: CGFloat?
     var textureSeed: Int32 = 0
@@ -472,7 +476,7 @@ struct ZTransferButtonMaterialSurface: View, Animatable {
                 .overlay(shape.fill(physicalHighlight))
                 .overlay {
                     ZTransferPhysicalMaterialFinish(skin: skin, cornerRadius: cornerRadius,
-                        dark: dark, panel: panel, activeColor: activeColor,
+                        dark: dark, panel: panel, activeColor: activeColor, showOutline: showOutline,
                         pressProgress: pressAmount, activeProgress: activeAmount)
                 }
         }
@@ -497,7 +501,7 @@ struct ZTransferButtonMaterialSurface: View, Animatable {
         ZTransferFrostedButtonSurface(cornerRadius: cornerRadius, dark: dark, panel: panel,
                                      showSheen: showSheen, opacityBoost: frostedOpacityBoost,
                                      activeColor: activeColor, active: active && !panel, pressed: pressed,
-                                     surfaceColor: surfaceColor,
+                                     surfaceColor: surfaceColor, showOutline: showOutline,
                                      pressProgress: pressAmount, activeProgress: activeAmount)
     }
 

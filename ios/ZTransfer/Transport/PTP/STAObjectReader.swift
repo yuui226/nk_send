@@ -97,6 +97,41 @@ actor STAObjectReader {
         return try await readHeader(handle: handle, storage: storage)
     }
 
+    /// Direct STA denies ObjectInfo. Verify against fresh length and the
+    /// exact prefix already read from this object, or use its fresh EXIF date.
+    func verifiesPreviewDeletion(_ file: CameraFile) async throws -> Bool {
+        let handle = file.id
+        let size = try await session.executeResponse(operation: PTPConstants.getObjectSize,
+            parameters: [handle], timeoutNanoseconds: PreviewPhotoDelete.timeout)
+        if size.code != PTPConstants.responseOK, !size.data.isEmpty { throw PTPSessionError.invalidResponse }
+        var reader = PTPDataReader(size.data)
+        guard size.code == PTPConstants.responseOK, size.data.count == 8, reader.readUInt64() == file.size else { return false }
+
+        func freshPrefix(_ length: Int) async throws -> Data? {
+            let reply = try await session.executeResponse(operation: PTPConstants.getPartialObjectEx,
+                parameters: [handle, 0, 0, UInt32(length), 0], timeoutNanoseconds: PreviewPhotoDelete.timeout)
+            if reply.code != PTPConstants.responseOK, !reply.data.isEmpty { throw PTPSessionError.invalidResponse }
+            return reply.code == PTPConstants.responseOK && !reply.data.isEmpty ? reply.data : nil
+        }
+
+        let expected = PreviewPhotoDelete.canonicalExtension(file.fileExtension)
+        if let cached = prefixes[handle], cached.count >= 256 {
+            guard let fresh = try await freshPrefix(min(Int(file.size), cached.count, 4096)) else { return false }
+            return STAMediaMetadata.detectedExtension(fresh) == expected && PreviewPhotoDelete.samePrefix(cached, fresh)
+        }
+
+        guard var fresh = try await freshPrefix(min(Int(file.size), 68 * 1024)),
+              STAMediaMetadata.detectedExtension(fresh) == expected else { return false }
+        var date = STAMediaMetadata.tiffHeader(fresh).captureDate
+        let expanded = min(Int(file.size), 128 * 1024)
+        if date == nil, expected == ".nef", expanded > fresh.count {
+            guard let expanded = try await freshPrefix(expanded) else { return false }
+            fresh = expanded
+            date = STAMediaMetadata.tiffHeader(fresh).captureDate
+        }
+        return PreviewPhotoDelete.matchesSTADate(file.captureDate, date, indexed: dates[handle] == file.captureDate)
+    }
+
     func thumbnail(handle: UInt32) async throws -> Data {
         if (files[handle]?.fileExtension ?? STAMediaMetadata.extensionFromHandle(handle)) == ".jpg" {
             return try await jpegThumbnail(handle)

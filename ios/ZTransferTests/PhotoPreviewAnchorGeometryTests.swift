@@ -11,6 +11,112 @@ import UIKit
 /// cover the first SwiftUI layout pass, not just the independent anchor math.
 @MainActor
 final class PhotoPreviewOpeningRenderingTests: XCTestCase {
+    func testNarrowHeaderTruncatesFilenameWithoutShrinkingCardBadge() throws {
+        let title = PreviewHUDTitle(text: String(repeating: "LONG_FILENAME_", count: 8),
+            slots: [1], protected: true, burst: true, video: false, compact: true, motion: PreviewDeletePull())
+        func cardBadgeWidth(at width: CGFloat) throws -> Int {
+            let renderer = ImageRenderer(content: title.frame(width: width, height: 36, alignment: .leading)
+                .background(.black))
+            renderer.scale = 1
+            let image = try XCTUnwrap(renderer.cgImage)
+            let pixelWidth = image.width, pixelHeight = image.height
+            var rgba = [UInt8](repeating: 0, count: pixelWidth * pixelHeight * 4)
+            let context = try XCTUnwrap(CGContext(data: &rgba, width: pixelWidth, height: pixelHeight,
+                bitsPerComponent: 8, bytesPerRow: pixelWidth * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
+            let coloredColumns = (0..<pixelWidth).filter { x in
+                (0..<pixelHeight).contains { y in
+                    let i = (y * pixelWidth + x) * 4
+                    return Int(rgba[i + 2]) - Int(rgba[i]) > 80
+                }
+            }
+            return coloredColumns.count
+        }
+        let full = try cardBadgeWidth(at: 420)
+        XCTAssertGreaterThan(full, 10)
+        XCTAssertLessThanOrEqual(abs(try cardBadgeWidth(at: 170) - full), 1)
+    }
+
+    func testFHDWaitsForInterruptedRotationAndOnlyReportsTheCurrentPage() async throws {
+        let thumb = try XCTUnwrap(UIImage(data: fixture(width: 120, fhd: false)))
+        let fhd = try XCTUnwrap(UIImage(data: fixture(width: 1200, fhd: true)))
+        let replacement = try XCTUnwrap(UIImage(data: fixture(width: 1080, fhd: true)))
+        let file = try XCTUnwrap(DebugCameraData.shared.files.first)
+        let session = CameraSession(repository: CameraRepository(debugData: .shared))
+        let input = RotationRevealInput()
+        var displayed: [UIImage] = []
+        var placement: PhotoPreviewImagePlacement?
+        let harness = RotationRevealHarness(input: input, session: session, file: file, thumb: thumb,
+            onDisplay: { if let image = $0 { displayed.append(image) } },
+            onPlacement: { placement = $0 })
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: harness)
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+
+        try await waitForPreview { displayed.last === thumb && placement != nil }
+        input.state.angle = -90
+        try await waitForPreview {
+            guard let angle = placement?.rotation else { return false }
+            return angle < -1 && angle > -89
+        }
+        input.state = .init(angle: -180, fhd: fhd)
+        try await waitForPreview {
+            guard let angle = placement?.rotation else { return false }
+            return angle < -92 && angle > -176
+        }
+        XCTAssertTrue(displayed.last === thumb)
+        try await waitForPreview { displayed.last === fhd }
+        XCTAssertEqual(try XCTUnwrap(placement).rotation, -180, accuracy: 0.1)
+
+        let reports = displayed.count
+        input.state = .init(angle: -180, fhd: replacement, current: false)
+        try await Task.sleep(for: .milliseconds(420))
+        XCTAssertEqual(displayed.count, reports)
+        input.state.current = true
+        try await waitForPreview { displayed.last === replacement }
+        XCTAssertEqual(try XCTUnwrap(placement).rotation, -180, accuracy: 0.1)
+    }
+
+    private func waitForPreview(_ ready: () -> Bool) async throws {
+        let start = ContinuousClock.now
+        while !ready() && start.duration(to: .now) < .seconds(2) {
+            try await Task.sleep(for: .milliseconds(8))
+        }
+        XCTAssertTrue(ready())
+    }
+
+    private final class RotationRevealInput: ObservableObject {
+        struct State {
+            var angle: Double = 0
+            var fhd: UIImage?
+            var current = true
+        }
+        @Published var state = State()
+    }
+
+    private struct RotationRevealHarness: View {
+        @ObservedObject var input: RotationRevealInput
+        let session: CameraSession
+        let file: CameraFile
+        let thumb: UIImage
+        let onDisplay: (UIImage?) -> Void
+        let onPlacement: (PhotoPreviewImagePlacement?) -> Void
+        @State private var editor = PhotoCropEditingState()
+
+        var body: some View {
+            PreviewImage(session: session, file: file, highResolutionImage: input.state.fhd,
+                initialThumbnail: thumb, rotationDegrees: input.state.angle, separatesThumbnailTransform: true,
+                infoBottom: 100, interactive: false, pinchEnabled: false, cropActive: false, cropTop: 90,
+                cropEditor: editor, zoomEnabled: true, loadEnabled: false, allowRemoteThumbnailFallback: false,
+                onDisplayImage: onDisplay, onTap: {}, onZoomedChange: { _ in }, onViewportChange: { _ in },
+                onPlacementChange: onPlacement, onMagnificationChange: { _ in }, isCurrent: input.state.current)
+        }
+    }
+
     func testActualPagerOpensClippedThumbnailAndHandsOffToFHDWithoutMovingAgain() async throws {
         let previousRotation = UserDefaults.standard.object(forKey: "preview_rotation_quarter_turns")
         let previousTrace = ButtonInteractionTrace.enabled
@@ -124,6 +230,15 @@ final class PhotoPreviewAnchorGeometryTests: XCTestCase, @unchecked Sendable {
     private let anchor = CGRect(x: 12, y: 312, width: 336, height: 336)
     private let image = CGRect(x: 90, y: 850, width: 900, height: 600)
     private let directions: [Double] = [0, 90, 180, 270, -90, -180, -270]
+
+    func testRenderedRotationBlendsPortraitAndLandscapeInsets() {
+        let source = CGSize(width: 400, height: 600)
+        let viewport = CGSize(width: 400, height: 800)
+        let midway = photoPreviewPlacement(imageSize: source, viewportSize: viewport,
+                                          rotationDegrees: -45, infoBottom: 80)
+        XCTAssertEqual(midway.size.width, 368, accuracy: 0.01)
+        XCTAssertEqual(midway.center.y, 434, accuracy: 0.01)
+    }
 
     func testOpeningRejectsFirstPassBeforeSafeInsetsAndBottomToolsReachTheImage() throws {
         let page = CGSize(width: 400, height: 800)

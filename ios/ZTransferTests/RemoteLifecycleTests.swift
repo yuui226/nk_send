@@ -284,7 +284,7 @@ final class RemoteLifecycleTests: XCTestCase {
         let camera = RemoteLifecycleCamera()
         await camera.setProperty(.init(property: .stillFocusMode, dataType: 2, writable: true, current: 4, values: [0, 4]))
         let model = makeModel(camera: camera)
-        model.configureSelfTimer(seconds: 2)
+        model.configureSelfTimer(settings: .init(enabled: true, countdownSeconds: 2))
         model.start()
         try await waitFor { model.state.liveViewStable }
         let priorIdle = UIApplication.shared.isIdleTimerDisabled
@@ -305,7 +305,7 @@ final class RemoteLifecycleTests: XCTestCase {
         let camera = RemoteLifecycleCamera()
         await camera.delayFocus(milliseconds: 400)
         let model = makeModel(camera: camera)
-        model.configureSelfTimer(seconds: 2)
+        model.configureSelfTimer(settings: .init(enabled: true, countdownSeconds: 2))
         model.start()
         try await waitFor { model.state.liveViewStable }
         XCTAssertTrue(model.requestPhoto())
@@ -326,7 +326,7 @@ final class RemoteLifecycleTests: XCTestCase {
         let camera = RemoteLifecycleCamera()
         await camera.delayFocus(milliseconds: 400)
         let model = makeModel(camera: camera)
-        model.configureSelfTimer(seconds: 2)
+        model.configureSelfTimer(settings: .init(enabled: true, countdownSeconds: 2))
         model.start()
         try await waitFor { model.state.liveViewStable }
         XCTAssertTrue(model.requestPhoto())
@@ -344,7 +344,7 @@ final class RemoteLifecycleTests: XCTestCase {
         let camera = RemoteLifecycleCamera()
         await camera.queueFocusResults([.init(trackingStarted: false, polls: 1, timedOut: true)])
         let model = makeModel(camera: camera)
-        model.configureSelfTimer(seconds: 2)
+        model.configureSelfTimer(settings: .init(enabled: true, countdownSeconds: 2))
         model.start()
         try await waitFor { model.state.liveViewStable }
         XCTAssertTrue(model.requestPhoto())
@@ -357,7 +357,7 @@ final class RemoteLifecycleTests: XCTestCase {
     func testSelfTimerAllContextInvalidationsCancelBeforeFocus() async throws {
         for context in 0..<6 {
             let camera = RemoteLifecycleCamera(), model = makeModel(camera: camera)
-            model.configureSelfTimer(seconds: 2)
+            model.configureSelfTimer(settings: .init(enabled: true, countdownSeconds: 2))
             model.start()
             try await waitFor { model.state.liveViewStable }
             XCTAssertTrue(model.requestPhoto())
@@ -366,7 +366,7 @@ final class RemoteLifecycleTests: XCTestCase {
             case 1: model.configureSelfTimer(connected: false)
             case 2: model.configureSelfTimer(editing: true)
             case 3: model.configureSelfTimer(visible: false)
-            case 4: model.configureSelfTimer(seconds: 5)
+            case 4: model.configureSelfTimer(settings: .init(enabled: true, countdownSeconds: 5))
             default: model.setPhotoReviewActive(true)
             }
             try await waitFor { !model.selfTimer.active }
@@ -379,7 +379,7 @@ final class RemoteLifecycleTests: XCTestCase {
 
     func testSelfTimerBlocksCameraWritesReviewAndManualShutterPaths() async throws {
         let camera = RemoteLifecycleCamera(), model = makeModel(camera: camera)
-        model.configureSelfTimer(seconds: 20)
+        model.configureSelfTimer(settings: .init(enabled: true, countdownSeconds: 20))
         model.start()
         try await waitFor { model.state.liveViewStable }
         XCTAssertTrue(model.requestPhoto())

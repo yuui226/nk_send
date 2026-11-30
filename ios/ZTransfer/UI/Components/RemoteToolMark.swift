@@ -21,6 +21,7 @@ struct RemoteToolMark: View {
     var grid: RemoteGridMode = .off
     var desqueeze: Double = 1
     var locked = false
+    var selfTimerSeconds: Int?
     @Environment(\.remoteToolTint) private var tint
 
     @ViewBuilder var body: some View {
@@ -30,7 +31,7 @@ struct RemoteToolMark: View {
         case .fps: text("FPS", 10.5)
         case .lut: text("LUT", 10)
         case .meter: text("±EV", 10)
-        case .selfTimer: RemoteSelfTimerIcon().foregroundStyle(tint)
+        case .selfTimer: RemoteSelfTimerIcon(seconds: selfTimerSeconds).foregroundStyle(tint)
         case .mirror: Canvas { context, size in drawMirror(in: &context, size: size) }.frame(width: 19, height: 19)
         case .computerControl: text("PC", 11)
         case .whiteBalance: text("WB", 11)

@@ -28,23 +28,18 @@ final class RemoteSelfTimerTests: XCTestCase {
                 attachment.lifetime = .keepAlways
                 add(attachment)
                 XCTAssertEqual(image.size, size)
-                let placement = RemoteCameraToolMenuPlacement(host: size,
-                    anchor: CGRect(x: size.width - 60, y: landscape ? size.height - 60 : 60, width: 30, height: 36),
-                    landscape: landscape, width: 80, contentHeight: CGFloat(RemoteSelfTimer.options.count) * 36)
-                let selectedIndex = try XCTUnwrap(RemoteSelfTimer.options.firstIndex(of: 10))
-                let top = placement.frame.minY + CGFloat(selectedIndex) * 36
-                func pixel(_ point: CGPoint) throws -> [UInt8] {
-                    let crop = try XCTUnwrap(image.cgImage?.cropping(to: CGRect(x: point.x * image.scale,
-                        y: point.y * image.scale, width: 1, height: 1)))
-                    var bytes = [UInt8](repeating: 0, count: 4)
-                    let context = try XCTUnwrap(CGContext(data: &bytes, width: 1, height: 1, bitsPerComponent: 8,
-                        bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-                    context.draw(crop, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-                    return bytes
-                }
-                let corner = try pixel(CGPoint(x: placement.frame.minX + 1, y: top + 1))
-                let edge = try pixel(CGPoint(x: placement.frame.minX + 1, y: top + 18))
-                XCTAssertEqual(corner, edge, "Interior selection is a full-width rectangle, not a rounded button")
+                let anchor = CGRect(x: size.width - 60, y: landscape ? size.height - 60 : 60, width: 30, height: 36)
+                let single = RemoteCameraToolMenuPlacement(host: size, anchor: anchor, landscape: landscape,
+                    width: 200, contentHeight: 150, minimumSpaceBelow: 152)
+                let series = RemoteCameraToolMenuPlacement(host: size, anchor: anchor, landscape: landscape,
+                    width: 200, contentHeight: 196, minimumSpaceBelow: 152)
+                XCTAssertEqual(single.opensAbove, landscape)
+                XCTAssertEqual(single.frame.minX, series.frame.minX)
+                XCTAssertEqual(series.frame.height - single.frame.height, 46)
+                if landscape { XCTAssertEqual(single.frame.maxY, series.frame.maxY) }
+                else { XCTAssertEqual(single.frame.minY, series.frame.minY) }
+                state.settings.shotCount = 5
+                try await Task.sleep(for: .milliseconds(300))
                 state.closing = true
                 try await Task.sleep(for: .milliseconds(650))
                 XCTAssertEqual(state.dismissals, 1, "Closing must reach the shared popup's reverse-animation endpoint")
@@ -155,31 +150,46 @@ final class RemoteSelfTimerTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: name) }
         defaults.set(7, forKey: "remote_self_timer_seconds")
         let prefs = RemoteToolPreferences(defaults: defaults)
-        XCTAssertEqual(prefs.selfTimerSeconds, 0)
+        XCTAssertEqual(prefs.selfTimer, .init(enabled: true, countdownSeconds: 3))
         XCTAssertTrue(prefs.layout(movie: false).visible(.selfTimer))
         XCTAssertFalse(prefs.layout(movie: true).available.contains(.selfTimer))
-        prefs.selfTimerSeconds = 10
-        XCTAssertEqual(RemoteToolPreferences(defaults: defaults).selfTimerSeconds, 10)
+        prefs.selfTimer = .init(enabled: true, countdownSeconds: 10, shotCount: 5, intervalSeconds: 2)
         prefs.layout(movie: false).setVisible(.selfTimer, false)
-        XCTAssertEqual(defaults.integer(forKey: "remote_self_timer_seconds"), 0)
         prefs.layout(movie: false).setVisible(.selfTimer, true)
-        XCTAssertEqual(prefs.selfTimerSeconds, 0)
-        XCTAssertEqual(RemoteSelfTimer.options, [0, 2, 3, 5, 10, 30])
+        XCTAssertEqual(RemoteToolPreferences(defaults: defaults).selfTimer,
+                       .init(enabled: false, countdownSeconds: 10, shotCount: 5, intervalSeconds: 2))
     }
 
-    func testNewTimerChoicesPersistAndRemovedTwentySecondsRestoresOff() throws {
+    func testTimerMigratesLegacyZeroAndPreservesExplicitZeroAndUnlimited() throws {
         let name = "RemoteSelfTimerTests." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
-        defaults.set(20, forKey: "remote_self_timer_seconds")
+        defaults.set(0, forKey: "remote_self_timer_seconds")
+        defaults.set(4, forKey: "remote_self_timer_shots")
         let prefs = RemoteToolPreferences(defaults: defaults)
-        XCTAssertEqual(prefs.selfTimerSeconds, 0)
-        for seconds in [3, 30] {
-            prefs.selfTimerSeconds = seconds
-            XCTAssertEqual(RemoteToolPreferences(defaults: defaults).selfTimerSeconds, seconds)
-        }
-        prefs.layout(movie: false).setVisible(.selfTimer, false)
-        XCTAssertEqual(RemoteToolPreferences(defaults: defaults).selfTimerSeconds, 0)
+        XCTAssertEqual(prefs.selfTimer, .init(shotCount: 3))
+        prefs.selfTimer = .init(enabled: true, countdownSeconds: 0, shotCount: -1, intervalSeconds: 60)
+        XCTAssertEqual(RemoteToolPreferences(defaults: defaults).selfTimer, prefs.selfTimer)
+    }
+
+    func testSeriesSkipsFailedFocusAndStartsIntervalAfterCapture() async throws {
+        let clock = TimerClock()
+        var focuses = 0
+        var captures: [ContinuousClock.Instant] = []
+        let start = clock.now
+        let timer = RemoteSelfTimer(now: { clock.now }, sleep: { clock.now += $0 })
+        timer.start(seconds: 0, shotCount: 3, intervalSeconds: 2, isValid: { true }, focus: {
+            focuses += 1
+            return focuses != 2
+        }, capture: { _ in
+            captures.append(clock.now)
+            clock.now += .seconds(1)
+        }, onFailure: { _ in XCTFail() })
+        await settle { !timer.active }
+        XCTAssertEqual(focuses, 3)
+        XCTAssertEqual(captures, [start, start + .seconds(5)])
+        XCTAssertEqual(timer.totalShots, 0)
+        XCTAssertEqual(timer.processedShots, 0)
     }
 
     func testNewTimerChoicesKeepDeadlineAndFireExactlyOnce() async throws {
@@ -243,6 +253,7 @@ private final class TimerGate {
 @MainActor
 private final class TimerPanelRenderState: ObservableObject {
     @Published var closing = false
+    @Published var settings = RemoteSelfTimerSettings(enabled: true, countdownSeconds: 10)
     var dismissals = 0
 }
 
@@ -258,11 +269,11 @@ private struct TimerPanelRenderHarness: View {
                 RemoteSelfTimerIcon(seconds: 10)
                 RemoteShutterButton(capture: .idle, movieMode: false, enabled: true, focusing: false,
                     onQuickTap: {}, onFocusStart: {}, onRelease: { _ in }, diameter: landscape ? 70 : 76,
-                    delaySeconds: 10, timerActive: true, remainingSeconds: 10, timerFocusing: false, onCancel: {})
+                    delayEnabled: true, timerActive: true, remainingSeconds: 10, timerFocusing: false, onCancel: {})
             }.foregroundStyle(ZTransferColors.accentBlue).offset(x: 24, y: 60)
-            RemoteSelfTimerPanel(selected: 10,
+            RemoteSelfTimerPanel(settings: state.settings,
                 anchor: CGRect(x: size.width - 60, y: landscape ? size.height - 60 : 60, width: 30, height: 36),
-                hostSize: size, landscape: landscape, closing: state.closing, select: { _ in },
+                hostSize: size, landscape: landscape, closing: state.closing, update: { state.settings = $0 },
                 close: { state.closing = true }, dismiss: { state.dismissals += 1 })
         }.frame(width: size.width, height: size.height).ignoresSafeArea()
     }

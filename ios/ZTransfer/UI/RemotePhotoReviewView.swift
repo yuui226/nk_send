@@ -236,21 +236,29 @@ struct RemoteReviewRetryButton: View {
     }
 }
 
-/// Android ReviewPhotoOrientationMark: 200° start, -292° arc, centered auto.
+/// Android ReviewPhotoOrientationMark: solid right arc, dashed left arc, centered auto.
 struct ReviewPhotoOrientationMark: View {
     var body: some View {
         GeometryReader { proxy in
             let side = min(proxy.size.width, proxy.size.height)
             ZStack {
                 Canvas { context, size in
-                    let stroke = side * 0.078, radius = side * 0.40
+                    let stroke = side * 0.062, radius = side * 0.41
                     let center = CGPoint(x: size.width / 2, y: size.height / 2)
                     var arc = Path()
-                    arc.addArc(center: center, radius: radius, startAngle: .degrees(200), endAngle: .degrees(-92), clockwise: true)
+                    arc.addArc(center: center, radius: radius, startAngle: .degrees(-90), endAngle: .degrees(78), clockwise: false)
+                    let cap = Double(stroke / (2 * radius)) * 180 / .pi
+                    for dash in 0..<3 {
+                        let start = 96 + Double(dash) * 48
+                        arc.move(to: CGPoint(x: center.x + radius * cos((start + cap) * .pi / 180),
+                                             y: center.y + radius * sin((start + cap) * .pi / 180)))
+                        arc.addArc(center: center, radius: radius, startAngle: .degrees(start + cap),
+                                   endAngle: .degrees(start + 30 - cap), clockwise: false)
+                    }
                     context.stroke(arc, with: .foreground, style: StrokeStyle(lineWidth: stroke, lineCap: .round))
-                    let angle = -92.0 * Double.pi / 180
+                    let angle = -Double.pi / 2
                     let tip = CGPoint(x: center.x + radius * cos(angle), y: center.y + radius * sin(angle))
-                    let dx = sin(angle), dy = -cos(angle), head = stroke * 2.2
+                    let dx = sin(angle), dy = -cos(angle), head = side * 0.16
                     var arrow = Path()
                     arrow.move(to: CGPoint(x: tip.x + dx * head * 0.72, y: tip.y + dy * head * 0.72))
                     arrow.addLine(to: CGPoint(x: tip.x - dx * head * 0.22 - dy * head * 0.78, y: tip.y - dy * head * 0.22 + dx * head * 0.78))
@@ -258,7 +266,7 @@ struct ReviewPhotoOrientationMark: View {
                     arrow.closeSubpath()
                     context.fill(arrow, with: .foreground)
                 }
-                Text(verbatim: "auto").font(.system(size: side * 0.30, weight: .bold)).tracking(-0.2).lineLimit(1)
+                Text(verbatim: "auto").font(.system(size: side * 0.29, weight: .semibold)).tracking(-0.2).lineLimit(1)
             }
         }
     }

@@ -55,9 +55,30 @@ final class TransferQueueViewModel: ObservableObject {
 
     deinit { observation?.cancel(); progressObservation?.cancel() }
 
-    func task(for fileID: UInt32) -> TransferQueueItem? {
-        guard let index = latestTaskIndices[fileID] else { return nil }
-        return snapshot.items[index]
+    func task(for fileID: UInt32, canonicalFileID: UInt32? = nil) -> TransferQueueItem? {
+        let direct = latestTaskIndices[fileID]
+        let canonical = canonicalFileID.flatMap { latestTaskIndices[$0] }
+        switch (direct, canonical) {
+        case let (direct?, canonical?): return snapshot.items[max(direct, canonical)]
+        case let (direct?, nil): return snapshot.items[direct]
+        case let (nil, canonical?): return snapshot.items[canonical]
+        case (nil, nil): return nil
+        }
+    }
+
+    func deletePreviewPhotos(_ targets: [PreviewPhotoDeleteTarget],
+                             session: CameraSession, permission: PTPCommandPermission,
+                             onCatalogUpdated: @escaping @MainActor @Sendable ([CameraFile], [CameraFile]) async -> Void,
+                             stillSelected: @escaping @MainActor @Sendable () -> Bool) async -> [PreviewPhotoDeleteResult] {
+        let handles = Set(targets.map { $0.file.id })
+        let queue = self.queue
+        return await queue.withPreviewDeleteReservation(handles: handles, targetCount: targets.count) {
+            await session.repository.deletePreviewPhotos(targets, permission: permission,
+                                                         onCatalogUpdated: onCatalogUpdated) {
+                guard !(await queue.snapshot()).blocksPreviewDeletion(handles: handles) else { return false }
+                return await stillSelected()
+            }
+        }
     }
 
     func enqueue(_ file: CameraFile, storageMode: TransferStorageMode, effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil) { Task { _ = await queue.enqueue(file, storageMode: storageMode, effects: effects, photoEffectsEnabled: photoEffectsEnabled) } }

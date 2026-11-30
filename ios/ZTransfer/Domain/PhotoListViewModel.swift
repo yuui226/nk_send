@@ -75,6 +75,7 @@ final class PhotoListViewModel: ObservableObject {
     private var albumOriginals: [String: Set<UInt64>] = [:]
     private var albumIndexTask: Task<Void, Never>?
     private var storageIDsBySlot: [UInt32: Set<UInt32>] = [:]
+    var previewDeleteStorageBySlot: [UInt32: Set<UInt32>] { storageIDsBySlot }
     var availableFiles: [CameraFile] { allFiles }
     var transferredFileIDs: Set<UInt32> { transferredIDs }
     private let scanCatalog: (@Sendable (Bool, PhotoScanSnapshot?, Bool, @escaping @Sendable () async -> Int, @escaping @Sendable ([CameraFile]) async throws -> Void) async throws -> PhotoScanResult)?
@@ -259,6 +260,28 @@ final class PhotoListViewModel: ObservableObject {
             self?.receiveRatingScan(value)
         }
     }
+    private(set) var confirmedPreviewRemovalRevision: UInt64 = 0
+
+    func applyConfirmedPreviewDeletion(_ removed: [CameraFile], survivingRows: [CameraFile]) async {
+        guard transportAvailable, !removed.isEmpty else { return }
+        let removedIDs = Set(removed.map(\.id))
+        let affected = Set(removed.map(PublishedPhotoIdentity.init))
+        let survivors = Dictionary(survivingRows.map { (PublishedPhotoIdentity($0), $0) },
+                                   uniquingKeysWith: { first, _ in first })
+        let revised = allFiles.compactMap { file -> CameraFile? in
+            let identity = PublishedPhotoIdentity(file)
+            guard affected.contains(identity) else { return file }
+            return survivors[identity]
+        }
+        if revised != allFiles {
+            confirmedPreviewRemovalRevision &+= 1
+            catalog.replaceAll(revised)
+            publishSections()
+        }
+        await thumbnailFillQueue.remove(removedIDs)
+        await invalidateThumbnailState(removed)
+    }
+
     func applyCatalogUpdate(_ files: [CameraFile]) async {
         guard transportAvailable, loadState == .loaded else { return }
         let generation = loadGeneration

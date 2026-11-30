@@ -153,11 +153,11 @@ actor PTPSession {
     /// The final preflight also runs in the transport's dispatch context.
     /// An unsent shutter leaves this session usable and needs no PTP Cancel.
     func executeResponseIfCurrent(operation: UInt16, parameters: [UInt32],
-                                  permission: PTPCommandPermission) async throws -> PTPResponse? {
+                                  permission: PTPCommandPermission, timeoutNanoseconds: UInt64? = nil) async throws -> PTPResponse? {
         guard permission.isCurrent else { return nil }
         do {
             return try await PTPCommandContext.$permission.withValue(permission) {
-                try await executeResponse(operation: operation, parameters: parameters)
+                try await executeResponse(operation: operation, parameters: parameters, timeoutNanoseconds: timeoutNanoseconds)
             }
         } catch is PTPCommandNotSent { return nil }
     }

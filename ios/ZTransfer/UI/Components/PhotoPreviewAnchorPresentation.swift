@@ -78,6 +78,13 @@ struct PhotoPreviewAnchorPresentation: ViewModifier {
                 progress: p))
             .projectionEffect(ProjectionTransform(transform))
             .opacity(anchored ? (closing ? min(p * 1.6, 1) : openingReady ? 1 : 0) : p)
+#if DEBUG
+            .onChange(of: p > 0) { animated in
+                if animated && !closing {
+                    ButtonInteractionTrace.recordNow("preview-opening-first-animation-frame")
+                }
+            }
+#endif
     }
 
     private func layerTransform(frame: PhotoPreviewAnchorFrame?, anchor: CGRect?, progress: CGFloat) -> CGAffineTransform {
