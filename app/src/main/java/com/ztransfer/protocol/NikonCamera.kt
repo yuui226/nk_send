@@ -20,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -333,6 +334,31 @@ internal class CameraIoGate(
             withContext(TransactionMarker(this)) { block() }
         } finally {
             if (acquired) release(ticket)
+        }
+    }
+
+    /** A destructive request either takes the idle channel now or submits nothing. */
+    suspend fun <T : Any> tryIdleCameraTransaction(owner: String, block: suspend () -> T): T? {
+        check(coroutineContext[TransactionMarker]?.scheduler !== this)
+        coroutineContext.ensureActive()
+        if (!state.tryLock()) return null
+        val ticket = try {
+            if (shuttingDown || activeTicket != null || pending.isNotEmpty() ||
+                activeDownloadCount > 0 || interactiveReservations > 0 || ratingPhaseActive ||
+                !mutex.tryLock()
+            ) return null
+            Ticket(sequence++, CameraRequestKind.INTERACTIVE, owner).also {
+                activeTicket = it
+                activeOwner = it.owner
+                activeKind = it.kind
+            }
+        } finally {
+            state.unlock()
+        }
+        return try {
+            withContext(TransactionMarker(this)) { block() }
+        } finally {
+            release(ticket)
         }
     }
 
@@ -2224,6 +2250,10 @@ class NikonCamera(private val context: Context) {
             cachedDeviceInfo = info
             deviceManufacturer = info.manufacturer.trim().takeIf(String::isNotEmpty)
             deviceModel = info.model.trim().takeIf(String::isNotEmpty)
+            log {
+                "PREVIEW_DELETE capability available=${supportsPreviewPhotoDeletion()} " +
+                    "advertised=${PtpConstants.DELETE_OBJECT in info.operations} transport=$connectionType sta=$staSession"
+            }
         }
 
     companion object {
@@ -2946,6 +2976,324 @@ class NikonCamera(private val context: Context) {
         }
     }
 
+    data class PhotoObjectStamp internal constructor(
+        val session: String,
+        val epoch: Long,
+        val storageId: Int?,
+        val parentHandle: Int?,
+        val format: Int?,
+        val directContentVerified: Boolean = false,
+    )
+
+    private val photoDeleteEpoch = java.util.concurrent.atomic.AtomicLong()
+    @Volatile private var submittedPreviewDeleteHandles: Set<Int> = emptySet()
+
+    internal fun invalidatePhotoDeleteTargets() {
+        photoDeleteEpoch.incrementAndGet()
+    }
+
+    private fun previewPhotoDeleteCapabilityIssue(): String? = when {
+        !sessionOpen -> "camera-session-closed"
+        staSession && !staAlbumAccessValidated -> "sta-album-access-unverified"
+        cachedDeviceInfo?.operations?.contains(PtpConstants.DELETE_OBJECT) != true -> "delete-operation-not-advertised"
+        else -> null
+    }
+
+    private fun supportsPreviewPhotoDeletion(): Boolean = previewPhotoDeleteCapabilityIssue() == null
+
+    /** Destructive instrumentation must only use the in-process loopback camera. */
+    internal fun isPreviewDeleteTestSimulator(): Boolean =
+        supportsPreviewPhotoDeletion() && CameraEndpointOverride.hostOrNull() != null &&
+            cmdSocket?.inetAddress?.isLoopbackAddress == true &&
+            cachedDeviceInfo?.let { it.model == "Z SIM" && it.serial == "ZSIM0001" } == true
+
+    internal fun isPreviewDeleteInFlight(handle: Int): Boolean = handle in submittedPreviewDeleteHandles
+
+    internal fun finishPreviewDelete() {
+        submittedPreviewDeleteHandles = emptySet()
+    }
+
+    internal fun previewPhotoDeleteIssue(file: FileInfo): String? = previewPhotoDeleteCapabilityIssue() ?: when {
+        file.photoObjectStamp == null -> "missing-object-stamp"
+        file.photoObjectStamp.session != metadataSessionIdentity -> "camera-session-changed"
+        file.photoObjectStamp.epoch != photoDeleteEpoch.get() -> "catalog-epoch-changed"
+        else -> previewPhotoDeleteTargetIssue(file)
+    }
+
+    internal fun previewPhotoDeleteContext(): String {
+        val mode = if (connectionType == CameraConnectionType.USB) "USB" else if (staSession) "STA" else "AP"
+        return "mode=$mode model=${cachedDeviceInfo?.model ?: "unknown"} " +
+            "deleteAdvertised=${cachedDeviceInfo?.operations?.contains(PtpConstants.DELETE_OBJECT) == true}"
+    }
+
+    internal suspend fun deletePreviewPhotos(
+        files: List<FileInfo>,
+        trace: (String) -> Unit,
+        stillCurrent: () -> Boolean,
+    ): List<PreviewPhotoDeleteResult> {
+        fun canProceed(): Boolean {
+            val issue = files.firstNotNullOfOrNull(::previewPhotoDeleteIssue)
+            if (issue != null) trace("blocked: $issue")
+            return issue == null && stillCurrent()
+        }
+        if (!canProceed()) return List(files.size) { PreviewPhotoDeleteResult.Changed }
+        return ioGate.tryIdleCameraTransaction("PREVIEW_PHOTO_DELETE") {
+            withContext(Dispatchers.IO) {
+                trace("camera transaction acquired")
+                val request = coroutineContext[Job]
+                withContext(NonCancellable) operation@{
+                    val timeout = try {
+                        setCommandReadTimeout(5_000)
+                    } catch (error: java.io.IOException) {
+                        trace("transport error=${error.javaClass.simpleName} deleteSendStarted=false")
+                        abortProtocolTransport()
+                        return@operation List(files.size) { PreviewPhotoDeleteResult.TransportLost }
+                    }
+                    try {
+                        val expectedByHandle = files.associateBy { it.handle }
+                        verifyAndDeletePreviewObjects(
+                            files = files,
+                            stillCurrent = {
+                                if (request?.isActive != true) trace("blocked: request-cancelled")
+                                request?.isActive == true && canProceed()
+                            },
+                            readObject = { handle ->
+                                if (staSession && staDirectObjectReadValidated) {
+                                    readStaDirectPreviewDeleteIdentity(
+                                        expected = expectedByHandle.getValue(handle),
+                                        trace = trace,
+                                    )
+                                } else {
+                                    val info = readPreviewDeleteObjectInfo(handle, trace)
+                                    if (staSession && !info.successful &&
+                                        info.responseCode != PtpConstants.INVALID_OBJECT_HANDLE
+                                    ) {
+                                        readStaPreviewDeleteIdentity(handle, metadataSessionIdentity, photoDeleteEpoch.get(), trace) {
+                                            readStaPreviewDeleteProperty(handle, it, trace)
+                                        }
+                                    } else {
+                                        info
+                                    }
+                                }
+                            },
+                            deleteObject = { handle ->
+                                submittedPreviewDeleteHandles = submittedPreviewDeleteHandles + handle
+                                trace("DeleteObject (0x100B) send started")
+                                sendCmd(PtpConstants.DELETE_OBJECT, handle, 0)
+                                val (response, payload) = recvRespWithPayload(strictTransaction = true)
+                                trace("DeleteObject response=${hexResponse(response)}")
+                                if (payload != null) throw java.io.IOException("Unexpected DeleteObject payload")
+                                response
+                            },
+                            onTransportFailure = { handle, error ->
+                                val sent = isPreviewDeleteInFlight(handle)
+                                trace("transport error=${error.javaClass.simpleName} deleteSendStarted=$sent")
+                                abortProtocolTransport()
+                                if (sent) PreviewPhotoDeleteResult.UnconfirmedTransportLost
+                                else PreviewPhotoDeleteResult.TransportLost
+                            },
+                            trace = trace,
+                        )
+                    } finally {
+                        runCatching { restoreCommandReadTimeout(timeout) }
+                            .onFailure { trace("restore timeout failed=${it.javaClass.simpleName}") }
+                    }
+                }
+            }
+        } ?: run {
+            trace("blocked: camera transaction busy owner=${ioGate.currentOwner()}")
+            List(files.size) { PreviewPhotoDeleteResult.Busy }
+        }
+    }
+
+    /**
+     * Nikon STA direct sessions deny both GetObjectInfo (0x1008) and GetObjectPropValue (0x9803).
+     * Re-read the live object size and file header directly from the camera to verify identity
+     * without trusting cached bytes.
+     */
+    private fun readStaDirectPreviewDeleteIdentity(
+        expected: FileInfo,
+        trace: (String) -> Unit,
+    ): ObjectInfoResult {
+        val handle = expected.handle
+        val epoch = photoDeleteEpoch.get()
+        sendCmd(PtpConstants.NK_GET_OBJECT_SIZE, handle)
+        val (sizeResp, sizeData) = recvRespWithPayload(strictTransaction = true)
+        trace("GetObjectSize (0x9421) response=${hexResponse(sizeResp)} bytes=${sizeData?.size ?: 0}")
+        if (sizeResp != PtpConstants.RESPONSE_OK && sizeData != null) {
+            throw java.io.IOException("Unexpected GetObjectSize error payload")
+        }
+        if (sizeResp != PtpConstants.RESPONSE_OK || sizeData == null || sizeData.size != 8) {
+            return ObjectInfoResult(null, false, sizeResp)
+        }
+        val size = sizeData.getLongLE(0)
+        if (size <= 0L) return ObjectInfoResult(null, false, sizeResp)
+        if (size != expected.size) {
+            return ObjectInfoResult(
+                file = expected.copy(
+                    size = size,
+                    photoObjectStamp = PhotoObjectStamp(
+                        session = metadataSessionIdentity,
+                        epoch = epoch,
+                        storageId = expected.storageIds.singleOrNull(),
+                        parentHandle = null,
+                        format = staDirectDeleteFormatCode(expected.extension),
+                        directContentVerified = true,
+                    ),
+                ),
+                successful = true,
+                responseCode = sizeResp,
+            )
+        }
+
+        val expectedFormat = staDirectDeleteFormatCode(expected.extension)
+        val cachedPrefix = staDirectRecentHeaders[handle]
+        if (cachedPrefix != null && cachedPrefix.size >= 256) {
+            val probeBytes = minOf(size, 4096L, cachedPrefix.size.toLong()).toInt()
+            val freshPrefix = readStaDirectPartialStrict(handle, probeBytes, trace)
+                ?: return ObjectInfoResult(null, false)
+            val detectedExtension = staDirectObjectExtension(freshPrefix)
+            val freshFormat = staDirectDeleteFormatCode(detectedExtension)
+            val prefixMatched = staDirectPrefixMatches(cachedPrefix, freshPrefix)
+            trace(
+                "sta-direct preflight prefixMatch=$prefixMatched bytes=${freshPrefix.size} " +
+                    "ext=$detectedExtension format=${freshFormat?.let(::hexResponse)}",
+            )
+            if (!prefixMatched || freshFormat == null) {
+                return ObjectInfoResult(null, false)
+            }
+            val verifiedName = if (expectedFormat == freshFormat) expected.fileName else "MISMATCH$detectedExtension"
+            return ObjectInfoResult(
+                file = FileInfo(
+                    handle = handle,
+                    size = size,
+                    fileName = verifiedName,
+                    captureDate = expected.captureDate,
+                    storageIds = expected.storageIds,
+                    photoObjectStamp = PhotoObjectStamp(
+                        session = metadataSessionIdentity,
+                        epoch = epoch,
+                        storageId = expected.storageIds.singleOrNull(),
+                        parentHandle = null,
+                        format = freshFormat,
+                        directContentVerified = true,
+                    ),
+                ),
+                successful = true,
+                responseCode = PtpConstants.RESPONSE_OK,
+            )
+        }
+
+        val initialBytes = minOf(size, STA_DIRECT_JPEG_THUMBNAIL_PREFIX_BYTES.toLong()).toInt()
+        var header = readStaDirectPartialStrict(handle, initialBytes, trace)
+            ?: return ObjectInfoResult(null, false)
+        val detectedExtension = staDirectObjectExtension(header)
+        var freshDate = parseStaDirectDeleteCaptureDate(header, detectedExtension)
+        if (freshDate == null && detectedExtension == ".nef") {
+            val expandedBytes = minOf(size, STA_DIRECT_CATALOG_HEADER_BYTES.toLong()).toInt()
+            if (expandedBytes > header.size) {
+                header = readStaDirectPartialStrict(handle, expandedBytes, trace)
+                    ?: return ObjectInfoResult(null, false)
+                freshDate = parseStaDirectDeleteCaptureDate(header, detectedExtension)
+            }
+        }
+        val freshFormat = staDirectDeleteFormatCode(detectedExtension)
+        val fromIndex = staDirectCaptureDates[handle] == expected.captureDate
+        val dateMatched = staDirectCaptureDateMatches(expected.captureDate, freshDate, fromIndex)
+        trace(
+            "sta-direct preflight ext=$detectedExtension expectedDate=${expected.captureDate} " +
+                "freshDate=${freshDate ?: "<none>"} dateMatch=$dateMatched fromIndex=$fromIndex " +
+                "headerBytes=${header.size} format=${freshFormat?.let(::hexResponse)}",
+        )
+        if (freshFormat == null || freshDate.isNullOrBlank()) {
+            return ObjectInfoResult(null, false)
+        }
+        val verifiedName = if (expectedFormat == freshFormat) expected.fileName else "MISMATCH$detectedExtension"
+        return ObjectInfoResult(
+            file = FileInfo(
+                handle = handle,
+                size = size,
+                fileName = verifiedName,
+                captureDate = if (dateMatched) expected.captureDate else freshDate,
+                storageIds = expected.storageIds,
+                photoObjectStamp = PhotoObjectStamp(
+                    session = metadataSessionIdentity,
+                    epoch = epoch,
+                    storageId = expected.storageIds.singleOrNull(),
+                    parentHandle = null,
+                    format = freshFormat,
+                    directContentVerified = true,
+                ),
+            ),
+            successful = true,
+            responseCode = PtpConstants.RESPONSE_OK,
+        )
+    }
+
+    private fun readStaDirectPartialStrict(
+        handle: Int,
+        maxSize: Int,
+        trace: (String) -> Unit,
+    ): ByteArray? {
+        if (maxSize <= 0) return null
+        sendCmd(PtpConstants.NK_GET_PARTIAL_OBJECT_EX, handle, 0, 0, maxSize, 0)
+        val (response, data) = recvRespWithPayload(strictTransaction = true)
+        trace("GetPartialObjectEx (0x9431) response=${hexResponse(response)} bytes=${data?.size ?: 0}")
+        if (response != PtpConstants.RESPONSE_OK && data != null) {
+            throw java.io.IOException("Unexpected GetPartialObjectEx error payload")
+        }
+        return data?.takeIf { response == PtpConstants.RESPONSE_OK && it.isNotEmpty() }
+    }
+
+    private fun parseStaDirectDeleteCaptureDate(header: ByteArray, extension: String): String? = when (extension) {
+        ".jpg" -> parseStaDirectExif(jpegExifEnvelope(header) ?: header, isRaw = false).captureDate
+        ".nef" -> parseNefHeaderMetadata(header).captureDate
+            ?: parseStaDirectExif(header, isRaw = true).captureDate
+        else -> parseStaDirectExif(header, isRaw = false).captureDate
+    }
+
+    private fun staPreviewDeleteCatalogStamp(epoch: Long): PhotoObjectStamp? =
+        if (supportsPreviewPhotoDeletion()) PhotoObjectStamp(metadataSessionIdentity, epoch, null, null, null)
+        else null
+
+    private fun readPreviewDeleteObjectInfo(handle: Int, trace: (String) -> Unit): ObjectInfoResult {
+        val info = getObjectInfoInternal(handle, strict = true)
+        trace(
+            "GetObjectInfo (0x1008) response=${info.responseCode?.let(::hexResponse)} " +
+                "decoded=${info.successful} hasPhoto=${info.file != null}",
+        )
+        return info
+    }
+
+    private fun readStaPreviewDeleteProperty(
+        handle: Int,
+        property: Int,
+        trace: (String) -> Unit,
+    ): Pair<Int, ByteArray?> {
+        sendCmd(PtpConstants.GET_OBJECT_PROP_VALUE, handle, property)
+        val (response, data) = recvRespWithPayload(strictTransaction = true)
+        trace(
+            "GetObjectPropValue (0x9803) property=${hexResponse(property)} " +
+                "response=${hexResponse(response)} bytes=${data?.size ?: 0}",
+        )
+        if (response != PtpConstants.RESPONSE_OK &&
+            response != PtpConstants.INVALID_OBJECT_HANDLE &&
+            cachedDeviceInfo?.operations?.contains(PtpConstants.GET_OBJECT_PROP_LIST) == true
+        ) {
+            sendCmd(PtpConstants.GET_OBJECT_PROP_LIST, handle, 0, property, 0, 0)
+            val (listResponse, payload) = recvRespWithPayload(strictTransaction = true)
+            val value = if (listResponse == PtpConstants.RESPONSE_OK) {
+                readSingleStaDeleteProperty(payload, handle, property)
+            } else payload
+            trace(
+                "GetObjectPropList (0x9805) property=${hexResponse(property)} " +
+                    "response=${hexResponse(listResponse)} bytes=${payload?.size ?: 0} decoded=${value != null}",
+            )
+            return listResponse to value
+        }
+        return response to data
+    }
+
     data class FileInfo(
         val handle: Int,
         val size: Long,
@@ -2956,6 +3304,9 @@ class NikonCamera(private val context: Context) {
         val isProtected: Boolean = false,
         /** 文件所在的 PTP StorageID；备份模式去重后可能同时属于两张卡。 */
         val storageIds: Set<Int> = emptySet(),
+        val photoObjectStamp: PhotoObjectStamp? = null,
+        /** 只在双卡备份合并行保留每份副本的原始记录。 */
+        val backupCopies: List<FileInfo> = emptyList(),
     ) {
         /** 归一化扩展名：小写且带前导点（如 ".jpg"）；无扩展名返回 ""。UI 按此比较颜色/图标。 */
         val extension: String = fileName.lastIndexOf('.').let { dot ->
@@ -3645,6 +3996,7 @@ class NikonCamera(private val context: Context) {
                 thumbnailChecked = handle in staDirectThumbnails || handle in staDirectNoThumbnail,
             )
         }
+        val epoch = photoDeleteEpoch.get()
         val extension = staDirectExtensionFromHandle(handle)
             ?: return readStaDirectObjectHeaderInternal(handle)
         val captureDate = staDirectCaptureDates[handle]
@@ -3668,6 +4020,7 @@ class NikonCamera(private val context: Context) {
                 size = size,
                 fileName = fileName,
                 captureDate = captureDate,
+                photoObjectStamp = staPreviewDeleteCatalogStamp(epoch),
             ),
             thumbnail = null,
             successful = true,
@@ -3823,6 +4176,7 @@ class NikonCamera(private val context: Context) {
         allowSessionFileNumberAnchor: Boolean = true,
         requireJpegPreviewIndex: Boolean = false,
     ): StaDirectObjectHeader {
+        val epoch = photoDeleteEpoch.get()
         val protocolFileName = readStaDirectOriginalFileNameInternal(handle)
         val size = staDirectFiles[handle]?.size?.takeIf { it > 0L }
             ?: getObjectSizeInternal(handle)
@@ -4036,6 +4390,7 @@ class NikonCamera(private val context: Context) {
                 size = size,
                 fileName = fileName,
                 captureDate = captureDate,
+                photoObjectStamp = staPreviewDeleteCatalogStamp(epoch),
             ),
             thumbnail = thumbnail,
             successful = true,
@@ -4818,13 +5173,18 @@ class NikonCamera(private val context: Context) {
         val file: FileInfo?,
         /** false 只表示 PTP/载荷失败；成功返回的文件夹等非媒体对象仍为 true。 */
         val successful: Boolean,
+        val responseCode: Int? = null,
     )
 
-    internal fun getObjectInfoInternal(handle: Int): ObjectInfoResult {
+    internal fun getObjectInfoInternal(handle: Int, strict: Boolean = false): ObjectInfoResult {
+        val epoch = photoDeleteEpoch.get()
         sendCmd(PtpConstants.GET_OBJECT_INFO, handle)
-        val (respCode, data) = recvRespWithPayload()
+        val (respCode, data) = recvRespWithPayload(strictTransaction = strict)
+        if (strict && respCode != PtpConstants.RESPONSE_OK && data != null) {
+            throw java.io.IOException("Unexpected GetObjectInfo error payload")
+        }
         if (respCode != PtpConstants.RESPONSE_OK || data == null || data.size < 53) {
-            return ObjectInfoResult(null, false)
+            return ObjectInfoResult(null, false, respCode)
         }
 
         val storageId = data.getIntLE(0)
@@ -4857,8 +5217,12 @@ class NikonCamera(private val context: Context) {
                 captureDate = cacheIdentity.captureDate,
                 isProtected = isProtected,
                 storageIds = if (storageId == 0 || storageId == -1) emptySet() else setOf(storageId),
+                photoObjectStamp = if (cacheIdentity.complete && supportsPreviewPhotoDeletion()) {
+                    PhotoObjectStamp(metadataSessionIdentity, epoch, storageId, data.getIntLE(38), format)
+                } else null,
             ),
             successful = cacheIdentity.complete,
+            responseCode = respCode,
         )
     }
 
@@ -5261,6 +5625,7 @@ class NikonCamera(private val context: Context) {
 
     private fun closeQuietly() {
         sessionOpen = false
+        invalidatePhotoDeleteTargets()
         pictureControlProtocol = null
         try { usbPtp?.close() } catch (_: Exception) {}
         usbPtp = null
@@ -5760,6 +6125,7 @@ class NikonCamera(private val context: Context) {
     }
 
     internal fun sendCmd(code: Int, vararg params: Int) {
+        if (code == PtpConstants.OPEN_SESSION || code == PtpConstants.CLOSE_SESSION) invalidatePhotoDeleteTargets()
         usbPtp?.let { usb ->
             usb.sendCommand(code, nextTid(), params)
             return
@@ -5886,23 +6252,33 @@ class NikonCamera(private val context: Context) {
         }
     }
 
-    internal fun recvRespWithPayload(handshakeTimeoutMs: Int? = null): Pair<Int, ByteArray?> {
+    internal fun recvRespWithPayload(
+        handshakeTimeoutMs: Int? = null,
+        strictTransaction: Boolean = false,
+    ): Pair<Int, ByteArray?> {
         usbPtp?.let { return it.receiveResponseWithPayload(tid) }
-        return withStaResponseDeadline(handshakeTimeoutMs) { recvRespWithPayload(it) }
+        return withStaResponseDeadline(handshakeTimeoutMs) { recvRespWithPayload(it, tid.takeIf { strictTransaction }) }
     }
 
-    private fun recvRespWithPayload(input: java.io.InputStream): Pair<Int, ByteArray?> {
+    private fun recvRespWithPayload(input: java.io.InputStream, expectedTid: Int? = null): Pair<Int, ByteArray?> {
         // 用 ByteArrayOutputStream 累积多包数据，避免 responseData + data 的 O(n²) 复制。
         var buffer: java.io.ByteArrayOutputStream? = null
         while (true) {
             val packet = cmdReader.readPacket(input)
             when (packet.type) {
                 PtpConstants.CMD_RESPONSE -> {
-                    val respCode = packet.payload?.getUShortLE(0) ?: 0
+                    val data = packet.payload
+                    if (expectedTid != null && (data == null || data.size < 6 || data.getIntLE(2) != expectedTid)) {
+                        throw java.io.IOException("Mismatched PTP response transaction")
+                    }
+                    val respCode = data?.getUShortLE(0) ?: 0
                     return respCode to buffer?.toByteArray()
                 }
                 PtpConstants.DATA_PACKET, PtpConstants.END_DATA_PACKET -> {
                     val p = packet.payload
+                    if (expectedTid != null && (p == null || p.size < 4 || p.getIntLE(0) != expectedTid)) {
+                        throw java.io.IOException("Mismatched PTP data transaction")
+                    }
                     if (p != null && p.size > 4) {
                         val out = buffer ?: java.io.ByteArrayOutputStream().also { buffer = it }
                         out.write(p, 4, p.size - 4)

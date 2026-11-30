@@ -34,23 +34,33 @@ internal class PhotoCatalogPresentation(initialFiles: List<NikonCamera.FileInfo>
         internal set
 }
 
-private data class CatalogInput(val files: List<NikonCamera.FileInfo>, val ready: Boolean)
+private data class CatalogInput(
+    val files: List<NikonCamera.FileInfo>,
+    val connected: Boolean,
+    val ready: Boolean,
+    val removalRevision: Long,
+)
 
 /** A short UI snapshot only: authoritative camera data and transfer bookkeeping never wait. */
 @Composable
 internal fun rememberPhotoCatalogPresentation(
     files: List<NikonCamera.FileInfo>,
+    connected: Boolean,
     catalogReady: Boolean,
+    removalRevision: Long,
 ): PhotoCatalogPresentation {
     val presentation = remember { PhotoCatalogPresentation(files) }
-    val latest by rememberUpdatedState(CatalogInput(files, catalogReady))
+    val latest by rememberUpdatedState(CatalogInput(files, connected, catalogReady, removalRevision))
     LaunchedEffect(presentation) {
         var previousReady = false
         var scanRevision = 0L
+        var appliedRemoval = latest.removalRevision
+        var removalMotion = false
         var endJob: Job? = null
         fun resetMotion() {
             endJob?.cancel()
             endJob = null
+            removalMotion = false
             presentation.motionActive = false
             presentation.affectedDates = emptySet()
         }
@@ -65,19 +75,26 @@ internal fun rememberPhotoCatalogPresentation(
                     scanRevision++
                 }
             }.conflate().collect { input ->
-                if (!input.ready || !latest.ready) {
+                val newest = latest
+                // A confirmed removal can arrive as the preview closes and the scan resumes.
+                // It belongs to the normal catalog animation even across that scan boundary.
+                val confirmedRemoval = newest.connected && newest.removalRevision > appliedRemoval
+                val target = if (confirmedRemoval || input.removalRevision < appliedRemoval) newest else input
+                appliedRemoval = target.removalRevision
+                if (!newest.connected || (!confirmedRemoval && (!target.ready || !newest.ready))) {
                     previousReady = false
-                    resetMotion()
-                    presentation.files = latest.files
+                    if (!newest.connected || !removalMotion) resetMotion()
+                    presentation.files = newest.files
                     return@collect
                 }
-                val animateChanges = previousReady
+                val animateChanges = previousReady || confirmedRemoval
                 val inputRevision = scanRevision
-                previousReady = true
+                previousReady = target.ready
                 val previous = presentation.files
-                val changes = if (animateChanges && previous !== input.files) {
+                val changes = if (animateChanges && previous !== target.files) {
                     withContext(Dispatchers.Default) {
-                        publishedCameraChanges(previous, input.files).affectedDates
+                        val delta = publishedCameraChanges(previous, target.files)
+                        if (confirmedRemoval && !target.ready) delta.removedDates else delta.affectedDates
                     }
                 } else emptySet()
                 if (changes.isNotEmpty()) {
@@ -89,21 +106,23 @@ internal fun rememberPhotoCatalogPresentation(
                     // their animation specs for a complete frame before changing the model.
                     withFrameNanos { }
                     withFrameNanos { }
-                    if (!latest.ready || inputRevision != scanRevision) {
+                    if (!latest.connected || (!confirmedRemoval && (!latest.ready || inputRevision != scanRevision))) {
                         previousReady = false
                         resetMotion()
                         presentation.files = latest.files
                         return@collect
                     }
-                    presentation.files = input.files
+                    presentation.files = target.files
+                    removalMotion = removalMotion || confirmedRemoval
                     endJob = launch {
                         delay((CAMERA_CATALOG_REFLOW_DURATION_MS + 48).toLong())
                         presentation.motionActive = false
                         presentation.affectedDates = emptySet()
+                        removalMotion = false
                         endJob = null
                     }
                 } else {
-                    presentation.files = input.files
+                    presentation.files = target.files
                     // Keep an existing exit animation alive for metadata-only updates.
                     if (endJob == null) resetMotion()
                 }

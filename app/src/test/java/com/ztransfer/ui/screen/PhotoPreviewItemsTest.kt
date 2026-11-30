@@ -1,7 +1,13 @@
 package com.ztransfer.ui.screen
 
+import com.ztransfer.R
 import com.ztransfer.protocol.NikonCamera
+import com.ztransfer.protocol.PreviewDeleteTarget
+import com.ztransfer.protocol.PreviewPhotoDeleteResult
 import com.ztransfer.protocol.PtpConstants
+import com.ztransfer.viewmodel.TransferStatus
+import com.ztransfer.viewmodel.TransferTask
+import com.ztransfer.viewmodel.mergeStorageMembership
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -15,6 +21,47 @@ class PhotoPreviewItemsTest {
         fileName = "DSC_${number.toString().padStart(4, '0')}.JPG",
         captureDate = "20260724T1200${number.toString().takeLast(2)}"
     )
+
+    @Test
+    fun confirmedRemovalSelectsTheRightHandPageThenFallsBackToTheLeft() {
+        val first = PhotoPreviewItem.Photo(file(1))
+        val deleted = PhotoPreviewItem.Photo(file(2))
+        val next = PhotoPreviewItem.Photo(file(3))
+        val items = listOf(first, deleted, next)
+
+        assertEquals(PreviewPhotoRemoval(listOf(first, next), 2), removePreviewPhoto(items, 1))
+        assertEquals(PreviewPhotoRemoval(listOf(first, deleted), 1), removePreviewPhoto(items, 2))
+        assertEquals(PreviewPhotoRemoval(emptyList(), null), removePreviewPhoto(listOf(first), 0))
+    }
+
+    @Test
+    fun confirmedRemovalDropsTheMemberFromItsBurstCover() {
+        val deleted = file(1)
+        val other = file(2)
+        val last = file(3)
+        val collection = PhotoPreviewItem.BurstCollection("burst-a", listOf(deleted, other, last))
+        val member = PhotoPreviewItem.Photo(deleted, burstId = collection.id)
+        val next = PhotoPreviewItem.Photo(other, burstId = collection.id)
+        val lastMember = PhotoPreviewItem.Photo(last, burstId = collection.id)
+
+        assertEquals(
+            PreviewPhotoRemoval(listOf(collection.copy(files = listOf(other, last)), next, lastMember), 2),
+            removePreviewPhoto(listOf(collection, member, next, lastMember), 1),
+        )
+        assertEquals(
+            PreviewPhotoRemoval(listOf(next), 2),
+            removePreviewPhoto(listOf(collection.copy(files = listOf(deleted, other)), member, next), 1),
+        )
+        val following = PhotoPreviewItem.Photo(file(4))
+        assertEquals(
+            PreviewPhotoRemoval(listOf(following), 2),
+            removePreviewPhoto(listOf(collection.copy(files = listOf(deleted)), member, following), 1),
+        )
+        assertEquals(
+            PreviewPhotoRemoval(emptyList(), null),
+            removePreviewPhoto(listOf(collection.copy(files = listOf(deleted)), member), 1),
+        )
+    }
 
     @Test
     fun expansionInsertsMembersImmediatelyAfterPersistentCollectionPage() {
@@ -132,5 +179,83 @@ class PhotoPreviewItemsTest {
     fun malformedCaptureTimeFallsBackToTheValidDate() {
         assertEquals("2026-07-24", formatPreviewCaptureDate("20260724T996099"))
         assertEquals(null, formatPreviewCaptureDate("20261340T120000"))
+    }
+
+    @Test
+    fun dualCardDeleteOutcomesHandleBusyTransportLossAndSurvivingCopy() {
+        val copy1 = file(15).copy(storageIds = setOf(0x10001))
+        val copy2 = copy1.copy(handle = 27, storageIds = setOf(0x20001))
+        val targets = listOf(PreviewDeleteTarget(copy1, 1), PreviewDeleteTarget(copy2, 2))
+
+        assertEquals(
+            PreviewDeleteOutcome.AllDeleted,
+            resolvePreviewDeleteOutcome(copy1, targets, listOf(PreviewPhotoDeleteResult.Deleted, PreviewPhotoDeleteResult.Deleted)),
+        )
+        assertEquals(
+            PreviewDeleteOutcome.KeepOpen(messageRes = R.string.preview_delete_busy),
+            resolvePreviewDeleteOutcome(copy1, targets, listOf(PreviewPhotoDeleteResult.Busy, PreviewPhotoDeleteResult.Busy)),
+        )
+        assertEquals(
+            PreviewDeleteOutcome.KeepOpen(messageRes = R.string.preview_delete_failed),
+            resolvePreviewDeleteOutcome(copy1, targets, listOf(PreviewPhotoDeleteResult.TransportLost, PreviewPhotoDeleteResult.Changed)),
+        )
+        assertEquals(
+            PreviewDeleteOutcome.DismissWithHint(
+                copyStatuses = listOf(1 to R.string.preview_delete_copy_deleted, 2 to R.string.preview_delete_copy_unknown),
+            ),
+            resolvePreviewDeleteOutcome(
+                copy1,
+                targets,
+                listOf(PreviewPhotoDeleteResult.Deleted, PreviewPhotoDeleteResult.UnconfirmedTransportLost),
+            ),
+        )
+        assertEquals(
+            PreviewDeleteOutcome.KeepOpen(
+                survivingCopy = copy2,
+                copyStatuses = listOf(1 to R.string.preview_delete_copy_deleted, 2 to R.string.preview_delete_copy_failed),
+            ),
+            resolvePreviewDeleteOutcome(
+                copy1,
+                targets,
+                listOf(PreviewPhotoDeleteResult.Deleted, PreviewPhotoDeleteResult.Rejected),
+            ),
+        )
+        assertEquals(
+            PreviewDeleteOutcome.KeepOpen(
+                survivingCopy = null,
+                copyStatuses = listOf(1 to R.string.preview_delete_copy_failed, 2 to R.string.preview_delete_copy_deleted),
+            ),
+            resolvePreviewDeleteOutcome(
+                copy1,
+                targets,
+                listOf(PreviewPhotoDeleteResult.Rejected, PreviewPhotoDeleteResult.Deleted),
+            ),
+        )
+    }
+
+    @Test
+    fun secondaryBackupCopyResolvesCanonicalRowAndLatestQueueTask() {
+        val copy1 = file(15).copy(storageIds = setOf(0x10001))
+        val copy2 = copy1.copy(handle = 27, storageIds = setOf(0x20001))
+        val merged = mergeStorageMembership(copy1, copy2)
+        val solo = file(30).copy(storageIds = setOf(0x10001))
+
+        assertTrue(buildBackupRowByHandle(listOf(solo)).isEmpty())
+        val map = buildBackupRowByHandle(listOf(merged, solo))
+        assertEquals(merged, map[copy2.handle])
+        assertNull(map[copy1.handle])
+
+        val gridTask = TransferTask(merged, status = TransferStatus.WAITING)
+        val tasks = listOf(gridTask)
+        val taskIndex = buildLatestTaskIndexByHandle(tasks)
+        assertEquals(gridTask, latestQueueTaskForPreviewFile(copy2, map, taskIndex, tasks))
+        assertEquals(gridTask, latestQueueTaskForPreviewFile(copy1, map, taskIndex, tasks))
+
+        val laterCopyTask = TransferTask(copy2, status = TransferStatus.COMPLETED)
+        val twoTasks = listOf(gridTask, laterCopyTask)
+        assertEquals(
+            laterCopyTask,
+            latestQueueTaskForPreviewFile(copy2, map, buildLatestTaskIndexByHandle(twoTasks), twoTasks),
+        )
     }
 }

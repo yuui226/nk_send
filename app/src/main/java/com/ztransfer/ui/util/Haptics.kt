@@ -125,6 +125,43 @@ class Haptics(private val view: View, private val enabled: Boolean) {
             }, FAILURE_SECOND_TICK_DELAY_MS)
         }
     }
+
+    /** 下拉删除越过松手阈值：干脆利落的机械卡扣重击，与普通轻点明确区分。 */
+    fun deleteThreshold() {
+        if (!progressiveFeedbackEnabled()) return
+        val device = vibrator?.takeIf { it.hasVibrator() }
+        if (device == null) {
+            tick()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            device.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK))
+        } else {
+            device.vibrate(
+                VibrationEffect.createOneShot(
+                    DELETE_THRESHOLD_DURATION_MS,
+                    DELETE_THRESHOLD_AMPLITUDE,
+                )
+            )
+        }
+    }
+
+    /** 照片通过碎纸缝隙时的细密机械触感，末尾补一次清脆落定。 */
+    fun shredDelete() {
+        if (!enabled) return
+        val device = if (progressiveFeedbackEnabled()) vibrator?.takeIf { it.hasVibrator() } else null
+        if (device == null) {
+            success()
+            return
+        }
+        device.vibrate(
+            VibrationEffect.createWaveform(
+                SHRED_DELETE_TIMINGS_MS,
+                SHRED_DELETE_AMPLITUDES,
+                -1,
+            )
+        )
+    }
 }
 
 @Composable
@@ -136,6 +173,30 @@ fun rememberHaptics(enabled: Boolean): Haptics {
 }
 
 private const val FAILURE_SECOND_TICK_DELAY_MS = 65L
+private const val DELETE_THRESHOLD_DURATION_MS = 16L
+private const val DELETE_THRESHOLD_AMPLITUDE = 200
+
+// Delicate breeze-dissolve cadence: swells across the center of the photo, then tapers to a whisper.
+private val SHRED_DELETE_TIMINGS_MS = longArrayOf(
+    0L,
+    8L, 34L,
+    8L, 34L,
+    9L, 36L,
+    9L, 40L,
+    8L, 46L,
+    8L, 54L,
+    7L, 28L,
+)
+private val SHRED_DELETE_AMPLITUDES = intArrayOf(
+    0,
+    54, 0,
+    76, 0,
+    98, 0,
+    106, 0,
+    84, 0,
+    58, 0,
+    34, 0,
+)
 
 const val PROGRESSIVE_HOLD_HAPTIC_DURATION_MS = 800
 private const val PROGRESSIVE_HOLD_CONFIRM_DURATION_MS = 18L

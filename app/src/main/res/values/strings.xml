@@ -744,4 +744,18 @@
     <string name="remote_review_follow_on">Automatically show new photos</string>
     <string name="remote_review_match_orientation">Match photo orientation</string>
     <string name="remote_review_match_orientation_on">Show photos in their own orientation</string>
+    <string name="preview_delete_camera_photo">Delete photo from camera</string>
+    <string name="preview_delete_pull">Pull down to delete</string>
+    <string name="preview_delete_release">Release to delete</string>
+    <string name="preview_delete_confirm">Confirm deletion</string>
+    <string name="preview_delete_transfer_active">Wait for transfers to finish</string>
+    <string name="preview_delete_queued">Remove this photo from the queue first</string>
+    <string name="preview_delete_in_progress">Deleting photo</string>
+    <string name="preview_delete_busy">Camera busy, try again</string>
+    <string name="preview_delete_failed">Photo could not be deleted</string>
+    <string name="preview_delete_unconfirmed">Could not confirm deletion</string>
+    <string name="preview_delete_copy_deleted">deleted</string>
+    <string name="preview_delete_copy_failed">failed</string>
+    <string name="preview_delete_copy_unknown">unconfirmed</string>
+    <string name="preview_delete_copy_not_sent">not attempted</string>
 </resources>

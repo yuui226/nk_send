@@ -737,4 +737,18 @@
     <string name="remote_review_follow_on">自動顯示新照片</string>
     <string name="remote_review_match_orientation">按照片方向顯示</string>
     <string name="remote_review_match_orientation_on">將按照片方向顯示照片</string>
+    <string name="preview_delete_camera_photo">從相機刪除照片</string>
+    <string name="preview_delete_pull">下拉刪除</string>
+    <string name="preview_delete_release">放手刪除</string>
+    <string name="preview_delete_confirm">確認刪除</string>
+    <string name="preview_delete_transfer_active">請等待傳輸結束</string>
+    <string name="preview_delete_queued">請先將這張照片移出佇列</string>
+    <string name="preview_delete_in_progress">正在刪除照片</string>
+    <string name="preview_delete_busy">相機忙碌請重試</string>
+    <string name="preview_delete_failed">未能刪除照片</string>
+    <string name="preview_delete_unconfirmed">無法確認是否已刪除</string>
+    <string name="preview_delete_copy_deleted">已刪除</string>
+    <string name="preview_delete_copy_failed">刪除失敗</string>
+    <string name="preview_delete_copy_unknown">結果未確認</string>
+    <string name="preview_delete_copy_not_sent">未送出刪除命令</string>
 </resources>

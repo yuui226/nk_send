@@ -30,6 +30,8 @@ import com.ztransfer.diagnostics.FileOrderProbe
 import com.ztransfer.diagnostics.PhotoGenerationProbe
 import com.ztransfer.diagnostics.StaConnectionDiagnostics
 import com.ztransfer.diagnostics.ThumbnailDiagnostics
+import com.ztransfer.protocol.PreviewPhotoDeleteResult
+import com.ztransfer.protocol.matchesPublishedPreviewPhotoDeleteTarget
 import com.ztransfer.protocol.CameraConnectionType
 import com.ztransfer.protocol.CameraEndpointOverride
 import com.ztransfer.protocol.CameraRefusedException
@@ -335,7 +337,10 @@ internal fun mergeStorageMembership(
     duplicate: NikonCamera.FileInfo,
 ): NikonCamera.FileInfo {
     if (duplicate.storageIds.all { it in existing.storageIds }) return existing
-    return existing.copy(storageIds = existing.storageIds + duplicate.storageIds)
+    val copies = if (existing.handle == duplicate.handle) existing.backupCopies else
+        (existing.backupCopies.ifEmpty { listOf(existing) } +
+            duplicate.backupCopies.ifEmpty { listOf(duplicate) }).distinctBy { it.handle }
+    return existing.copy(storageIds = existing.storageIds + duplicate.storageIds, backupCopies = copies)
 }
 
 /**
@@ -375,13 +380,8 @@ internal fun storageIdsBySlot(storageIds: List<Int>): Map<Int, Set<Int>> {
     val result = sortedMapOf<Int, MutableSet<Int>>()
     val unassignedGroups = linkedMapOf<Int, MutableSet<Int>>()
     storageIds.distinct().sorted().forEach { storageId ->
-        val physical = storageId ushr 16 and 0xFFFF
-        val logical = storageId and 0xFFFF
-        val slot = when {
-            physical in 1..2 -> physical
-            physical == 0 && logical in 1..2 -> logical
-            else -> null
-        }
+        val physical = storageId ushr 16
+        val slot = PtpConstants.reportedStorageSlot(storageId)
         if (slot != null) {
             result.getOrPut(slot) { linkedSetOf() } += storageId
         } else {
@@ -548,6 +548,7 @@ data class CameraState(
     val usbConnectionError: String? = null,
     val wifiConnectionStatus: WifiConnectionStatus = WifiConnectionStatus.IDLE,
     val files: List<NikonCamera.FileInfo> = emptyList(),
+    val fileRemovalRevision: Long = 0,
     /** 当前相机已插卡的 PTP StorageID；卡槽映射由 [storageIdsBySlot] 统一解释。 */
     val storageIds: List<Int> = emptyList(),
     val isLoadingFiles: Boolean = false,
@@ -640,7 +641,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** User feedback event for the shared STA signal button; automatic retries do not emit it. */
     val staReconnectRequests: SharedFlow<Unit> = _staReconnectRequests.asSharedFlow()
 
-    private var camera: NikonCamera? = null
+    @Volatile private var camera: NikonCamera? = null
     private var keepaliveJob: Job? = null
     private var watcherJob: Job? = null
     private var eventPollJob: Job? = null
@@ -672,6 +673,20 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     // Contains every successfully decoded raw handle, including the hidden second copy in backup
     // mode. It is session-bound and lets a deletion switch aliases without re-reading metadata.
     private val indexedCameraFiles = LinkedHashMap<Int, NikonCamera.FileInfo>()
+    // Maps a secondary backup copy handle to the published primary handle that owns its thumbnail.
+    private val backupThumbnailPrimaryByHandle = java.util.concurrent.ConcurrentHashMap<Int, Int>()
+
+    private fun recordBackupThumbnailAliases(file: NikonCamera.FileInfo) {
+        if (file.backupCopies.isEmpty()) return
+        file.backupCopies.forEach { copy ->
+            if (copy.handle != file.handle) backupThumbnailPrimaryByHandle[copy.handle] = file.handle
+        }
+    }
+
+    private fun rebuildBackupThumbnailAliases(files: List<NikonCamera.FileInfo>) {
+        backupThumbnailPrimaryByHandle.clear()
+        files.forEach(::recordBackupThumbnailAliases)
+    }
     private var usbPermissionJob: Job? = null
     private var usbConnectJob: Job? = null
     private var staDiscoveryJob: Job? = null
@@ -1403,6 +1418,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     // 持续填充的 GetThumb 排队会把 FHD 请求憋在 相机事务调度器 队列后面、用户感知加载慢。
     // 与 remoteActive 同机制——前台交互独占通道；退出预览自动恢复。
     private val fhdActiveFlow = MutableStateFlow(false)
+    private val previewActivity = RemoteActivityTracker(::setFhdActive)
+
+    internal fun acquirePreviewActivity(): java.io.Closeable = previewActivity.acquire()
 
     // Separate from interactive FHD preview: while this one-shot request runs, the thumbnail
     // sweep yields the PTP channel, but opening/closing the full-screen preview cannot clobber it.
@@ -1411,7 +1429,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var effectPreviewAttemptKey: String? = null
     private var effectPreviewLoadingKey: String? = null
 
-    fun setFhdActive(active: Boolean) {
+    private fun setFhdActive(active: Boolean) {
         val wasActive = fhdActiveFlow.value
         fhdActiveFlow.value = active
         if (active) {
@@ -2727,6 +2745,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 effectPreviewExif = null,
             )
         }
+        backupThumbnailPrimaryByHandle.clear()
         CameraSessionService.start(getApplication())
         startKeepalive()
         try {
@@ -3066,8 +3085,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun handleCameraObjectEvent(cam: NikonCamera, event: Pair<Int, Long>) {
         when (event.first) {
+            0x4004, 0x4005 -> cam.invalidatePhotoDeleteTargets() // StoreAdded, StoreRemoved
             Lab.EVT_OBJECT_ADDED -> enqueueNewCameraObject(cam, event.second.toInt())
-            Lab.EVT_OBJECT_REMOVED -> requestHandleCatalogSync(cam, event.second.toInt())
+            Lab.EVT_OBJECT_REMOVED -> {
+                val handle = event.second.toInt()
+                if (!cam.isPreviewDeleteInFlight(handle)) requestHandleCatalogSync(cam, handle)
+            }
             PtpConstants.EVENT_OBJECT_INFO_CHANGED,
             PtpConstants.EVENT_MTP_OBJECT_PROP_CHANGED -> {
                 // Keep the rating snapshot stable for this connection. Nikon emits the same
@@ -3141,10 +3164,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         removedHandles: Set<Int>,
         currentHandles: Set<Int>,
     ): List<NikonCamera.FileInfo> {
+        val previousFiles = _state.value.files
         removedHandles.forEach { handle ->
             newObjectThumbnailRetries.remove(handle)
             indexedCameraFiles.remove(handle)
-            thumbnailCache.remove(handle)
             noThumbHandles.remove(handle)
             inflightThumbs.remove(handle)?.deferred?.cancel()
             inflightPrefetches.remove(handle)?.cancel()
@@ -3153,12 +3176,30 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         scheduleNewObjectThumbnailRetryWake()
         thumbnailFillQueue.removeHandles(removedHandles)
         val reconciled = reconcilePublishedCameraFiles(
-            publishedFiles = _state.value.files,
+            publishedFiles = previousFiles,
             currentHandles = currentHandles,
             indexedFilesByHandle = indexedCameraFiles,
         )
+        previousFiles.forEach { previous ->
+            if (previous.handle in removedHandles && previous.backupCopies.isNotEmpty()) {
+                val survivor = previous.backupCopies.firstOrNull {
+                    it.handle !in removedHandles && it.handle in currentHandles
+                }
+                if (survivor != null && thumbnailCache.get(survivor.handle) == null) {
+                    thumbnailCache.get(previous.handle)?.let {
+                        thumbnailCache.put(survivor.handle, it)
+                        publishThumbnailReady(survivor.handle)
+                    }
+                }
+            }
+        }
+        removedHandles.forEach { thumbnailCache.remove(it) }
+        rebuildBackupThumbnailAliases(reconciled)
         _state.update { current ->
-            if (reconciled == current.files) current else current.copy(files = reconciled)
+            if (reconciled == current.files) current else current.copy(
+                files = reconciled,
+                fileRemovalRevision = current.fileRemovalRevision + 1,
+            )
         }
         return reconciled
     }
@@ -3376,9 +3417,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 val existing = state.files[duplicateIndex]
                 val merged = mergeStorageMembership(existing, info)
-                if (merged === existing) state else state.copy(
-                    files = state.files.toMutableList().apply { this[duplicateIndex] = merged },
-                )
+                if (merged === existing) state else {
+                    recordBackupThumbnailAliases(merged)
+                    state.copy(
+                        files = state.files.toMutableList().apply { this[duplicateIndex] = merged },
+                    )
+                }
             }
         }
         val added = previousState.files.none {
@@ -3448,6 +3492,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             knownHandlesCamera = null
             knownHandles.clear()
             indexedCameraFiles.clear()
+            backupThumbnailPrimaryByHandle.clear()
             handleCatalogStorageCamera = null
             handleCatalogStorageIds = emptyList()
             handleCatalogRequestedCamera = null
@@ -3872,6 +3917,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                             // published. Keep the snapshot marker in this same accepted section.
                             activeSnapshot.markProcessed(acceptedBatch.map { it.handle })
                             acceptedBatch.forEach { file -> indexedCameraFiles[file.handle] = file }
+                            replacements.values.forEach(::recordBackupThumbnailAliases)
+                            additions.forEach(::recordBackupThumbnailAliases)
                             _state.update {
                                 it.copy(files = snapshot, isLoadingFiles = loaded < total)
                             }
@@ -4094,6 +4141,39 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (readyDays >= requiredDays) _recentThumbnailReady.value = true
     }
 
+    internal fun onPreviewPhotoDeleteResult(
+        cam: NikonCamera,
+        files: List<NikonCamera.FileInfo>,
+        results: List<PreviewPhotoDeleteResult>,
+    ) {
+        if (camera !== cam) return
+        val publishedFiles = _state.value.files
+        val removed = files.zip(results).mapNotNullTo(HashSet()) { (file, result) ->
+            if (result != PreviewPhotoDeleteResult.Deleted) return@mapNotNullTo null
+            val row = publishedFiles.firstOrNull { published ->
+                published.handle == file.handle || published.backupCopies.any { it.handle == file.handle }
+            }
+            file.handle.takeIf { row == null || matchesPublishedPreviewPhotoDeleteTarget(file, row) }
+        }
+        if (removed.isNotEmpty()) {
+            // Reuse the original scan and skip only handles the camera confirmed absent.
+            fileScanHandleSnapshot?.takeIf { it.belongsTo(cam) }?.markProcessed(removed)
+            if (knownHandlesCamera === cam && knownHandles.containsAll(removed)) {
+                applyIdleHandleCatalog(cam, knownHandles - removed)
+            } else {
+                val remaining = if (knownHandlesCamera === cam) knownHandles.toMutableSet() else HashSet()
+                remaining.addAll(indexedCameraFiles.keys)
+                publishedFiles.forEach { remaining += it.handle }
+                remaining.removeAll(removed)
+                removeMissingCameraHandles(removed, remaining)
+                if (knownHandlesCamera === cam) knownHandles.removeAll(removed)
+            }
+        }
+        if (results.any { it == PreviewPhotoDeleteResult.TransportLost ||
+                it == PreviewPhotoDeleteResult.UnconfirmedTransportLost
+            }) onCameraTransportLost(cam)
+    }
+
     fun getCamera(): NikonCamera? = camera
 
     /**
@@ -4127,7 +4207,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /** 内存缓存的同步只读引用（未缓存返回 null,绝不发起取图）。仅主线程,与缓存同约束。 */
-    fun cachedThumbnail(handle: Int): ImageBitmap? = thumbnailCache.get(handle)
+    fun cachedThumbnail(handle: Int): ImageBitmap? =
+        thumbnailCache.get(handle)
+            ?: backupThumbnailPrimaryByHandle[handle]?.let(thumbnailCache::get)
 
     /**
      * 加载指定文件的缩略图（用于可见格子/预览/队列小图）。三级查找：
@@ -4146,7 +4228,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         allowRemote: Boolean = true,
     ): ImageBitmap? {
         val handle = file.handle
-        thumbnailCache.get(handle)?.let { return it }
+        cachedThumbnail(handle)?.let { return it }
         if (handle in noThumbHandles) {
             thumbnailDiagnostic(file) { "visible skipped: negative-cache hit" }
             return null
@@ -4826,7 +4908,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      *
      * 不复用设置页的效果演示图：该图会按 EXIF 校正方向，而全屏预览保留相机返回
      * 的像素方向，继续由既有手动旋转功能负责。
-     * 调用方应先通过 [setFhdActive] 暂停后台缩略图填充，再调用本方法。
+     * 调用方应先通过 [acquirePreviewActivity] 暂停后台缩略图填充，再调用本方法。
      */
     suspend fun loadFhdPreview(
         file: NikonCamera.FileInfo,

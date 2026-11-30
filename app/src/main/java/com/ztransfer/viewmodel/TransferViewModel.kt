@@ -93,6 +93,7 @@ import com.ztransfer.filter.isCustomPhotoFilterCatalogKey
 import com.ztransfer.filter.normalizePhotoFilterIntensity
 import com.ztransfer.filter.photoFilterCatalogKey
 import com.ztransfer.license.LicenseManager
+import com.ztransfer.protocol.PreviewPhotoDeleteResult
 import com.ztransfer.protocol.supportsVideoResume
 import com.ztransfer.protocol.CameraConnectionType
 import com.ztransfer.protocol.NikonCamera
@@ -610,6 +611,17 @@ enum class TransferStorageMode { UNIFIED, BY_DAY, BY_TYPE }
 
 /** 缩略图加载范围：按最新的实际拍摄日计数，0 表示全部。 */
 enum class PhotoLoadingRange(val days: Int) { ONE(1), THREE(3), FIVE(5), TEN(10), ALL(0) }
+
+internal fun blocksPreviewCameraDelete(
+    file: NikonCamera.FileInfo,
+    isTransferring: Boolean,
+    tasks: List<TransferTask>,
+): Boolean = isTransferring || tasks.any { task ->
+        task.file.handle == file.handle && (
+            task.status != TransferStatus.COMPLETED ||
+                (task.isGeneratingFrame && !task.sourceMetadataPrepared)
+            )
+    }
 
 data class TransferState(
     val tasks: List<TransferTask> = emptyList(),
@@ -2499,13 +2511,73 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    // Queue entry points and reservations are owned by the main thread. The volatile reservation
+    // is also checked immediately before sending the command on the camera IO dispatcher.
+    @Volatile private var previewDeleteReservation: Set<Int> = emptySet()
+    private var startQueueAfterPreviewDelete: (() -> Unit)? = null
+
+    private fun isPreviewDeleteBlocked(files: List<NikonCamera.FileInfo>): Boolean {
+        val state = _state.value
+        return files.any { blocksPreviewCameraDelete(it, state.isTransferring, state.tasks) }
+    }
+
+    @androidx.annotation.MainThread
+    internal fun submitPreviewCameraDelete(
+        camera: NikonCamera,
+        files: List<NikonCamera.FileInfo>,
+        trace: (String) -> Unit,
+        holdPreviewActivity: () -> java.io.Closeable,
+        stillCurrent: () -> Boolean,
+        onResult: (List<PreviewPhotoDeleteResult>) -> Unit,
+    ) {
+        val blocked = when {
+            previewDeleteReservation.isNotEmpty() -> "another-delete-reserved"
+            isPreviewDeleteBlocked(files) -> "transfer-active-or-photo-queued"
+            transferJob?.isCompleted == false -> "transfer-job-draining"
+            else -> null
+        }
+        if (blocked != null) {
+            trace("blocked: $blocked")
+            onResult(List(files.size) { PreviewPhotoDeleteResult.Busy })
+            return
+        }
+        val reserved = files.mapTo(HashSet()) { it.handle }
+        previewDeleteReservation = reserved
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                // Keep the catalog paused through the result even if the overlay leaves.
+                holdPreviewActivity().use {
+                    onResult(camera.deletePreviewPhotos(files, trace) {
+                        when {
+                            previewDeleteReservation !== reserved -> {
+                                trace("blocked: delete-reservation-changed")
+                                false
+                            }
+                            isPreviewDeleteBlocked(files) -> {
+                                trace("blocked: transfer-active-or-photo-queued")
+                                false
+                            }
+                            else -> stillCurrent()
+                        }
+                    })
+                }
+            } finally {
+                camera.finishPreviewDelete()
+                previewDeleteReservation = emptySet()
+                val start = startQueueAfterPreviewDelete
+                startQueueAfterPreviewDelete = null
+                start?.invoke()
+            }
+        }
+    }
+
     fun addToQueue(files: List<NikonCamera.FileInfo>, cameraProvider: () -> NikonCamera?,
         cropRecipe: com.ztransfer.crop.JpegCropSelection? = null) {
         require(cropRecipe == null || (files.size == 1 && isJpegPhotoName(files.single().fileName)))
         val snapshot = _state.value
         val dirUri = snapshot.transferDirUri ?: return
         val newTasks = createQueueTasks(
-            files = files,
+            files = files.filterNot { it.handle in previewDeleteReservation },
             photoFrameEnabled = snapshot.photoFrameEnabled,
             photoFrameBorderEnabled = snapshot.photoFrameBorderEnabled,
             photoFramePreset = snapshot.photoFramePreset,
@@ -2548,7 +2620,7 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
         val queued = snapshot.tasks.asSequence().filter { it.cropRecipe == null }
             .mapTo(HashSet()) { it.file.autoTransferIdentity() }
         val candidates = files.asSequence()
-            .filter { snapshot.autoTransferMode.accepts(it.fileName) }
+            .filter { snapshot.autoTransferMode.accepts(it.fileName) && it.handle !in previewDeleteReservation }
             .distinctBy { it.autoTransferIdentity() }
             .filterNot { it.autoTransferIdentity() in queued }
             .toList()
@@ -2585,6 +2657,14 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun processQueue(dirUri: String, cameraProvider: () -> NikonCamera?) {
+        if (previewDeleteReservation.isNotEmpty()) {
+            startQueueAfterPreviewDelete = {
+                if (_state.value.transferDirUri == dirUri &&
+                    _state.value.tasks.any { it.status == TransferStatus.WAITING }
+                ) processQueue(dirUri, cameraProvider)
+            }
+            return
+        }
         log {
             "QUEUE_REQUEST waiting=${_state.value.tasks.count { it.status == TransferStatus.WAITING }} " +
                 "transferring=${_state.value.isTransferring} activeJob=${transferJob?.isActive == true}"
@@ -4490,7 +4570,10 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
         val excludedForMissingDirectory = if (dirUri != null) emptySet() else snapshot.tasks
             .filter { it.frameGenerationError == null || it.savedOriginalOutput == null }
             .mapTo(HashSet()) { it.taskId }
-        val retryIds = retryableTransferTaskIds(snapshot.tasks, excludedTaskIds + excludedForMissingDirectory)
+        val reservedTaskIds = snapshot.tasks.filter { it.file.handle in previewDeleteReservation }.map { it.taskId }
+        val retryIds = retryableTransferTaskIds(
+            snapshot.tasks, excludedTaskIds + excludedForMissingDirectory + reservedTaskIds,
+        )
         if (retryIds.isEmpty()) return
         val attemptsByOldTaskId = snapshot.tasks.asSequence()
             .filter { it.taskId in retryIds }
@@ -4525,7 +4608,7 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
     fun retrySingleTask(taskId: Long, cameraProvider: () -> NikonCamera?) {
         val snapshot = _state.value
         val task = snapshot.tasks.firstOrNull { it.taskId == taskId } ?: return
-        if (!task.canRetry) return
+        if (!task.canRetry || task.file.handle in previewDeleteReservation) return
         val dirUri = snapshot.transferDirUri
         if (dirUri == null && (task.frameGenerationError == null || task.savedOriginalOutput == null)) return
         val attempt = task.newAttempt()

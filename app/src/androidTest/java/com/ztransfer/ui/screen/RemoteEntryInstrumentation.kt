@@ -158,7 +158,7 @@ class RemoteEntryInstrumentation : Instrumentation() {
         // No transport exists. The unconfirmed-PC guard stops the eventual scan before IO;
         // this also verifies that a failed recovery preserves the published album.
         val camera = NikonCamera(targetContext).apply { remoteControlModeSet = true }
-        viewModel.setFhdActive(true)
+        val preview = viewModel.acquirePreviewActivity()
         val monitor = viewModel.acquireRemoteActivity()
         try {
             cameraField.set(viewModel, camera)
@@ -172,14 +172,14 @@ class RemoteEntryInstrumentation : Instrumentation() {
             check(pending.getBoolean(viewModel)) { "Refresh was not retained for preview close" }
             check(!state.value.isLoadingFiles) { "Scan started before preview released the camera" }
             check(state.value.files == listOf(existing)) { "Deferred refresh discarded the album" }
-            viewModel.setFhdActive(false)
+            preview.close()
             check(generation.getLong(viewModel) == before + 2) { "Preview close did not resume the pending refresh" }
             check(state.value.files == listOf(existing)) { "Unconfirmed mode release discarded the album" }
         } finally {
             state.value = originalState
             cameraField.set(viewModel, null)
             monitor.close()
-            viewModel.setFhdActive(false)
+            preview.close()
         }
     }
 

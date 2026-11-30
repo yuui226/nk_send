@@ -37,6 +37,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.ztransfer.diagnostics.PhotoLocationDiagnostics
+import com.ztransfer.diagnostics.PreviewPhotoDeleteDiagnostics
 import com.ztransfer.diagnostics.RatingDiagnostics
 import com.ztransfer.diagnostics.StaConnectionDiagnostics
 import com.ztransfer.diagnostics.ThumbnailDiagnostics
@@ -64,7 +66,7 @@ import kotlinx.coroutines.withContext
 import com.ztransfer.ui.theme.AppTheme
 import java.io.File
 
-/** Debug 照片页的 STA、缩略图、评级、保护与位置诊断窗口；Release 有同名空实现。 */
+/** Debug 照片页默认显示删除诊断，其他诊断可按需切换。 */
 @Composable
 internal fun DebugPhotoGenerationProbePanel(
     modifier: Modifier = Modifier,
@@ -76,6 +78,7 @@ internal fun DebugPhotoGenerationProbePanel(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var open by remember { mutableStateOf(false) }
+    var showOtherReports by remember { mutableStateOf(false) }
     var rawProbeRunning by remember { mutableStateOf(false) }
     var sharing by remember { mutableStateOf(false) }
     var logVersion by remember { mutableStateOf(0) }
@@ -85,6 +88,7 @@ internal fun DebugPhotoGenerationProbePanel(
         if (!open) {
             GlassButton(
                 onClick = {
+                    showOtherReports = false
                     open = true
                 },
                 modifier = Modifier
@@ -111,8 +115,13 @@ internal fun DebugPhotoGenerationProbePanel(
                 )
             }
         } else {
-            val lines = remember(logVersion) {
-                photoDiagnosticReport().split('\n')
+            fun currentReport(): String = if (showOtherReports) photoDiagnosticReport()
+                else PreviewPhotoDeleteDiagnostics.report()
+            val lines = if (showOtherReports) {
+                remember(logVersion) { photoDiagnosticReport().split('\n') }
+            } else {
+                val deleteLines by PreviewPhotoDeleteDiagnostics.lines.collectAsState()
+                deleteLines.ifEmpty { listOf(PreviewPhotoDeleteDiagnostics.report()) }
             }
             BackHandler { open = false }
             Box(
@@ -145,7 +154,7 @@ internal fun DebugPhotoGenerationProbePanel(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                "照片诊断",
+                                if (showOtherReports) "其他照片诊断" else "删除照片诊断",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = colors.onBackground,
@@ -159,11 +168,12 @@ internal fun DebugPhotoGenerationProbePanel(
                         GlassButton(
                             enabled = !sharing,
                             onClick = {
-                                val report = photoDiagnosticReport()
+                                val report = currentReport()
+                                val prefix = if (showOtherReports) "Shared-PhotoDiagnostics-" else "Shared-PhotoDeletion-"
                                 sharing = true
                                 scope.launch {
                                     try {
-                                        shareDebugDiagnosticReport(context, report)
+                                        shareDebugDiagnosticReport(context, report, prefix)
                                     } catch (error: CancellationException) {
                                         throw error
                                     } catch (_: Exception) {
@@ -184,7 +194,7 @@ internal fun DebugPhotoGenerationProbePanel(
                         }
                         GlassButton(
                             onClick = {
-                                clipboard.setText(AnnotatedString(photoDiagnosticReport()))
+                                clipboard.setText(AnnotatedString(currentReport()))
                                 Toast.makeText(context, "诊断日志已复制", Toast.LENGTH_SHORT).show()
                             },
                             contentPadding = PaddingValues(8.dp),
@@ -198,11 +208,15 @@ internal fun DebugPhotoGenerationProbePanel(
                         }
                         GlassButton(
                             onClick = {
-                                RatingDiagnostics.clear()
-                                ThumbnailDiagnostics.clear()
-                                PhotoLocationDiagnostics.clear()
-                                StaConnectionDiagnostics.clear()
-                                logVersion++
+                                if (showOtherReports) {
+                                    RatingDiagnostics.clear()
+                                    ThumbnailDiagnostics.clear()
+                                    PhotoLocationDiagnostics.clear()
+                                    StaConnectionDiagnostics.clear()
+                                    logVersion++
+                                } else {
+                                    PreviewPhotoDeleteDiagnostics.clear()
+                                }
                             },
                             contentPadding = PaddingValues(8.dp),
                         ) {
@@ -225,7 +239,20 @@ internal fun DebugPhotoGenerationProbePanel(
                             )
                         }
                     }
-                    if (onProbeRawRating != null || onProbeProtectionHeader != null || onProbeProtectionProperty != null) {
+                    Spacer(Modifier.height(8.dp))
+                    GlassButton(
+                        onClick = { showOtherReports = !showOtherReports },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            if (showOtherReports) "返回删除诊断" else "其他诊断",
+                            color = colors.accentBlue,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    if (showOtherReports &&
+                        (onProbeRawRating != null || onProbeProtectionHeader != null || onProbeProtectionProperty != null)
+                    ) {
                         Spacer(Modifier.height(8.dp))
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -314,8 +341,8 @@ internal fun DebugPhotoGenerationProbePanel(
                             Text(
                                 text = line,
                                 color = when {
-                                    "failed" in line || "error" in line -> colors.accentOrange
-                                    "saved" in line -> colors.statusConnected
+                                    "failed" in line || "error" in line || "blocked" in line -> colors.accentOrange
+                                    "saved" in line || "result=Deleted" in line -> colors.statusConnected
                                     else -> Color.White.copy(alpha = 0.82f)
                                 },
                                 fontFamily = FontFamily.Monospace,

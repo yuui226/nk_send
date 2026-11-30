@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material3.IconButton
@@ -58,6 +59,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
@@ -79,6 +81,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorProducer
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.Path
@@ -87,6 +90,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.layout.ContentScale
@@ -96,6 +100,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -118,6 +123,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.random.Random
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -129,6 +135,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Dispatchers
 import androidx.compose.ui.unit.dp
 import com.ztransfer.R
+import com.ztransfer.protocol.PreviewPhotoDeleteResult
+import com.ztransfer.protocol.PreviewDeleteTarget
 import com.ztransfer.protocol.NikonCamera
 import com.ztransfer.protocol.PtpConstants
 import com.ztransfer.ui.theme.*
@@ -159,6 +167,8 @@ private const val PREVIEW_QUEUE_SWIPE_TRIGGER_DP = 96f
 private const val PREVIEW_QUEUE_DIRECTION_RATIO = 1.15f
 private const val PREVIEW_QUEUE_FLIGHT_DURATION_MS = 560
 private const val PREVIEW_QUEUE_GHOST_PREROLL_MS = 32L
+private const val PREVIEW_DELETE_SHRED_MS = 740
+private const val PREVIEW_DELETE_PAGE_START_MS = 460L
 private const val PREVIEW_QUEUE_ANIMATION_TIMEOUT_MS = 1_000L
 
 private data class PreviewPhotoActions(
@@ -273,6 +283,42 @@ internal sealed interface PhotoPreviewItem {
     }
 }
 
+internal data class PreviewPhotoRemoval(
+    val items: List<PhotoPreviewItem>,
+    val nextOriginalPage: Int?,
+)
+
+private data class PreviewShred(
+    val file: NikonCamera.FileInfo,
+    val source: PreviewShredSource?,
+    val closesPreview: Boolean,
+)
+
+internal fun removePreviewPhoto(items: List<PhotoPreviewItem>, deletedPage: Int): PreviewPhotoRemoval {
+    val deleted = items[deletedPage] as PhotoPreviewItem.Photo
+    var leftPage: Int? = null
+    var rightPage: Int? = null
+    val remaining = items.mapIndexedNotNull { index, item ->
+        val retained = when (item) {
+            is PhotoPreviewItem.Photo -> item.takeUnless { it.key == deleted.key }
+            is PhotoPreviewItem.BurstCollection -> {
+                if (item.id != deleted.burstId) item
+                else {
+                    val members = item.files.filterNot { it.handle == deleted.file.handle }
+                    // Deletion is available on expanded members. A lone survivor is already a photo page.
+                    if (members.size >= 2) item.copy(files = members) else null
+                }
+            }
+        }
+        if (retained != null) {
+            if (index < deletedPage) leftPage = index
+            else if (rightPage == null) rightPage = index
+        }
+        retained
+    }
+    return PreviewPhotoRemoval(remaining, rightPage ?: leftPage)
+}
+
 internal fun isPreviewBurstExpanded(
     items: List<PhotoPreviewItem>,
     collectionPage: Int,
@@ -378,7 +424,11 @@ internal fun PhotoPreviewOverlay(
     // 关闭前让底层列表把当前照片准备到可见位置，并返回它最新的根坐标。
     prepareDismissTarget: suspend (NikonCamera.FileInfo) -> PreviewAnchorBounds? = { null },
     // 非空表示当前照片已在底层列表找到，可在预览消失后播放定位脉冲。
-    onDismiss: (NikonCamera.FileInfo?) -> Unit
+    onDismiss: (NikonCamera.FileInfo?) -> Unit,
+    deleteTargets: ((NikonCamera.FileInfo) -> List<PreviewDeleteTarget>)? = null,
+    deletePhotoBlockReason: ((List<PreviewDeleteTarget>) -> PreviewDeleteBlock?)? = null,
+    onDeleteBlocked: ((NikonCamera.FileInfo, String) -> Unit)? = null,
+    onDeletePhoto: ((List<PreviewDeleteTarget>, () -> String?, (List<PreviewPhotoDeleteResult>) -> Unit) -> Unit)? = null,
 ) {
     // 会话内固定持有自己的分页快照；后台增量加载/筛选不会让正在看的页突然换内容。
     // 只有用户在合集页主动展开/收起时，才在当前页后插入/移除该组成员。
@@ -403,12 +453,38 @@ internal fun PhotoPreviewOverlay(
     val currentItem = previewItems.getOrNull(pagerState.currentPage)
     val currentFile = (currentItem as? PhotoPreviewItem.Photo)?.file
     val currentHandle = currentFile?.handle
+    val availableDeleteTargets = remember(currentFile, deleteTargets) {
+        currentFile?.takeUnless { it.extension in VIDEO_EXTENSIONS }?.let { deleteTargets?.invoke(it) }.orEmpty()
+    }
+    var deleteControlExpanded by remember { mutableStateOf(false) }
+    val deletePullDistancePx = remember(currentFile) { mutableFloatStateOf(0f) }
+    var armedDeleteTargets by remember(currentFile) { mutableStateOf<List<PreviewDeleteTarget>?>(null) }
+    val displayedDeleteTargets = armedDeleteTargets ?: availableDeleteTargets
     var effectsRequest by remember { mutableStateOf<PreviewEffectsRequest?>(null) }
     var cropFile by remember { mutableStateOf<NikonCamera.FileInfo?>(null) }
     var cropPreview by remember { mutableStateOf<com.ztransfer.crop.CropPreview?>(null) }
     var cropFailed by remember { mutableStateOf(false) }
     var cropFailure by remember { mutableStateOf<com.ztransfer.crop.CropPreparationException?>(null) }
     var cropRetry by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    var deletingPhoto by remember { mutableStateOf(false) }
+    var shreddingPhoto by remember { mutableStateOf<PreviewShred?>(null) }
+    val shredProgress = remember { Animatable(0f) }
+    val context = LocalContext.current
+    var deleteHintText by remember { mutableStateOf("") }
+    var deleteHintVisible by remember { mutableStateOf(false) }
+    var deleteHintRevision by remember { mutableStateOf(0) }
+    fun showDeleteHint(message: String) {
+        deleteHintText = message
+        deleteHintVisible = true
+        deleteHintRevision++
+    }
+    fun showDeleteHint(message: Int) = showDeleteHint(context.getString(message))
+    LaunchedEffect(deleteHintRevision) {
+        if (deleteHintVisible) {
+            delay(2_400)
+            deleteHintVisible = false
+        }
+    }
 
     val previewScope = rememberCoroutineScope()
     val cameraState by remember(cameraViewModel) {
@@ -417,6 +493,9 @@ internal fun PhotoPreviewOverlay(
         initialValue = cameraViewModel.state.value.toPreviewCameraUiState(),
     )
     val currentTransfersBusy by rememberUpdatedState(transfersBusy)
+    val hasDeleteControl = review == null && onDeletePhoto != null && deletePhotoBlockReason != null
+    fun showsDeleteControl(file: NikonCamera.FileInfo): Boolean =
+        hasDeleteControl && file.extension !in VIDEO_EXTENSIONS
     var overlayBounds by remember { mutableStateOf<Rect?>(null) }
     // Opening owns a fixed source rectangle. Background catalog/filter updates may invalidate
     // the caller's live anchor, but must not switch an in-flight image to full size mid-animation.
@@ -501,7 +580,6 @@ internal fun PhotoPreviewOverlay(
     var rotationDegrees by remember {
         mutableFloatStateOf(-90f * Math.floorMod(initialRotationQuarterTurns, 4))
     }
-    val context = LocalContext.current
     val orientationPreferences = remember(context) {
         context.getSharedPreferences("ztransfer", android.content.Context.MODE_PRIVATE)
     }
@@ -571,9 +649,15 @@ internal fun PhotoPreviewOverlay(
     val previewImageBottomInset = if (landscapeReview) 0.dp else with(LocalDensity.current) {
         (if (review == null) WindowInsets.navigationBars.getBottom(this).toDp() else 0.dp) + 32.dp + 44.dp + 12.dp
     }
-    val previewInfoBottom = with(LocalDensity.current) {
-        (if (review == null) WindowInsets.statusBars.getTop(this).toDp() else 0.dp) +
-            if (currentFile != null && (currentFile.handle in burstHandles || currentFile.isProtected)) 112.dp else 70.dp
+    val previewTopInset = with(LocalDensity.current) {
+        if (review == null) WindowInsets.statusBars.getTop(this).toDp() else 0.dp
+    }
+    fun isBurstPhoto(photo: PhotoPreviewItem.Photo): Boolean = photo.burstId != null || photo.file.handle in burstHandles
+    fun previewInfoBottom(photo: PhotoPreviewItem.Photo): Dp {
+        val file = photo.file
+        val hasBadges = isBurstPhoto(photo) || file.isProtected
+        return previewTopInset + (if (hasBadges) 112.dp else 70.dp) +
+            (if (showsDeleteControl(file)) 50.dp else 0.dp)
     }
     val previewImageTop = if (landscapeReview) null else with(androidx.compose.ui.platform.LocalDensity.current) {
         val ob = overlayBounds
@@ -638,7 +722,7 @@ internal fun PhotoPreviewOverlay(
     val startClose: () -> Unit = {
         if (effectsRequest == null) {
             if (cropFile != null) closeCrop()
-            else if (!burstTransitionBusy && !cropRestoring && !closing) {
+            else if (!burstTransitionBusy && !cropRestoring && !closing && !deletingPhoto) {
                 closingPlacement = (readDisplayedPlacement?.invoke() ?: previewPlacement)
                     .takeIf { currentFile?.extension !in VIDEO_EXTENSIONS }
                 closing = true
@@ -647,7 +731,7 @@ internal fun PhotoPreviewOverlay(
     }
     BackHandler(enabled = !closing && effectsRequest == null) { startClose() }
     val previewGesturesEnabled = !followingLatest && !closing && effectsRequest == null && cropFile == null &&
-        !cropRestoring && cropLayoutProgress.value == 0f
+        !cropRestoring && !deletingPhoto && cropLayoutProgress.value == 0f
     LaunchedEffect(cropFile,cropRetry,cropFile?.handle?.let(highResolutionBitmaps::get),cropFile?.handle?.let(fhdUnavailable::get),cameraState.isConnectedToCamera) {
         val file=cropFile
         if(file==null) {
@@ -712,7 +796,97 @@ internal fun PhotoPreviewOverlay(
         }
     }
     val haptics = rememberHaptics(hapticsEnabled)
+    fun animateDeletedPhoto(file: NikonCamera.FileInfo) {
+        val originalItems = previewItems
+        val deletedPage = originalItems.indexOfFirst { (it as? PhotoPreviewItem.Photo)?.file == file }
+        if (deletedPage < 0) {
+            deletingPhoto = false
+            return
+        }
+        val removal = removePreviewPhoto(originalItems, deletedPage)
+        val next = removal.nextOriginalPage
+        val bitmap = displayedBitmaps[file.handle]
+        val placement = readDisplayedPlacement?.invoke()
+        val source = if (bitmap != null && placement != null && !placement.image.isEmpty) {
+            val landscape = placement.image.width >= placement.image.height
+            PreviewShredSource(bitmap, placement, previewDissolveFlakes(landscape, Random.Default))
+        } else null
+        haptics.shredDelete()
+        previewScope.launch {
+            try {
+                shredProgress.snapTo(0f)
+                shreddingPhoto = PreviewShred(file, source, closesPreview = next == null)
+                coroutineScope {
+                    launch {
+                        shredProgress.animateTo(
+                            1f, tween(PREVIEW_DELETE_SHRED_MS, easing = androidx.compose.animation.core.LinearEasing),
+                        )
+                    }
+                    if (next != null) {
+                        delay(PREVIEW_DELETE_PAGE_START_MS)
+                        pagerState.animateScrollToPage(next, animationSpec = Motion.workspaceProgress)
+                    }
+                }
+            } finally {
+                // The camera has already removed this photo. Commit even if the pager animation is interrupted.
+                if (next == null) {
+                    latestOnDismiss(null)
+                } else {
+                    val nextKey = originalItems[next].key
+                    previewItems = removal.items
+                    pagerState.requestScrollToPage(removal.items.indexOfFirst { it.key == nextKey })
+                }
+                shreddingPhoto = null
+                deletingPhoto = false
+            }
+        }
+    }
+    fun copyPreviewCacheForSurvivingBackup(fromHandle: Int, toHandle: Int) {
+        if (fromHandle == toHandle) return
+        displayedBitmaps[fromHandle]?.let { if (toHandle !in displayedBitmaps) displayedBitmaps[toHandle] = it }
+        highResolutionBitmaps[fromHandle]?.let {
+            if (toHandle !in highResolutionBitmaps) highResolutionBitmaps[toHandle] = it
+        }
+        fhdHistograms[fromHandle]?.let { if (toHandle !in fhdHistograms) fhdHistograms[toHandle] = it }
+        fhdOrientations[fromHandle]?.let { if (toHandle !in fhdOrientations) fhdOrientations[toHandle] = it }
+        fhdUnavailable[fromHandle]?.let { if (toHandle !in fhdUnavailable) fhdUnavailable[toHandle] = it }
+        if (fromHandle in exifData && toHandle !in exifData) exifData[toHandle] = exifData[fromHandle]
+        exifFinished[fromHandle]?.let { if (toHandle !in exifFinished) exifFinished[toHandle] = it }
+    }
+    fun showDeleteResults(
+        file: NikonCamera.FileInfo,
+        targets: List<PreviewDeleteTarget>,
+        results: List<PreviewPhotoDeleteResult>,
+    ) {
+        armedDeleteTargets = null
+        when (val outcome = resolvePreviewDeleteOutcome(file, targets, results)) {
+            PreviewDeleteOutcome.AllDeleted -> animateDeletedPhoto(file)
+            is PreviewDeleteOutcome.DismissWithHint -> {
+                deletingPhoto = false
+                haptics.failure()
+                latestOnDismiss(null)
+            }
+            is PreviewDeleteOutcome.KeepOpen -> {
+                deletingPhoto = false
+                haptics.failure()
+                outcome.survivingCopy?.let { surviving ->
+                    copyPreviewCacheForSurvivingBackup(file.handle, surviving.handle)
+                    previewItems = previewItems.map { item ->
+                        when (item) {
+                            is PhotoPreviewItem.Photo -> if (item.file == file) item.copy(file = surviving) else item
+                            is PhotoPreviewItem.BurstCollection ->
+                                if (file in item.files) item.copy(files = item.files.map { if (it == file) surviving else it })
+                                else item
+                        }
+                    }
+                    pagerState.requestScrollToPage(pagerState.currentPage)
+                }
+                showDeleteHint(formatPreviewDeleteHint(context, outcome.messageRes, outcome.copyStatuses))
+            }
+        }
+    }
     val density = LocalDensity.current
+    val deletePullThresholdPx = with(density) { PREVIEW_DELETE_PULL_THRESHOLD_DP.dp.toPx() }
     val queueSwipeTriggerPx = with(density) { PREVIEW_QUEUE_SWIPE_TRIGGER_DP.dp.toPx() }
     val queueThrowApexPx = with(density) { 132.dp.toPx() }
     val currentOnTransfer by rememberUpdatedState(onTransfer)
@@ -1046,9 +1220,9 @@ internal fun PhotoPreviewOverlay(
     }
 
     // 预览期间暂停后台缩略图填充，把相机通道让给 FHD/EXIF 取图。
-    DisposableEffect(Unit) {
-        cameraViewModel.setFhdActive(true)
-        onDispose { cameraViewModel.setFhdActive(false) }
+    DisposableEffect(cameraViewModel) {
+        val activity = cameraViewModel.acquirePreviewActivity()
+        onDispose { activity.close() }
     }
 
     // 当前页与邻页统一读取相机 FHD；视频只使用缩略图封面。
@@ -1100,11 +1274,9 @@ internal fun PhotoPreviewOverlay(
     // 当前页和自动方向的邻页共用 EXIF 缓存与进行中的读取。
     suspend fun loadExifFile(file: NikonCamera.FileInfo) {
         val h = file.handle
+        while (exifLoading.containsKey(h)) delay(16)
+        // The previous page's prefetch may have been cancelled while this page was waiting.
         if (exifFinished[h] == true || h in exifData) return
-        if (exifLoading.containsKey(h)) {
-            while (exifLoading.containsKey(h)) delay(16)
-            return
-        }
         exifFinished.remove(h)
         exifLoading[h] = true
         try {
@@ -1342,7 +1514,10 @@ internal fun PhotoPreviewOverlay(
                 .fillMaxSize()
                 // 透明黑直接绘制，不让 graphicsLayer(alpha) 创建全屏离屏缓冲。
                 .drawBehind {
-                    drawRect(Color.Black, alpha = (if (review != null) 1f else 0.74f) * progress.value)
+                    val finalFade = if (shreddingPhoto?.closesPreview == true) {
+                        ((1f - shredProgress.value) / .28f).coerceIn(0f, 1f)
+                    } else 1f
+                    drawRect(Color.Black, alpha = (if (review != null) 1f else 0.74f) * progress.value * finalFade)
                 }
         )
 
@@ -1362,6 +1537,11 @@ internal fun PhotoPreviewOverlay(
                         (-queueOffsetY / queueSwipeTriggerPx).coerceIn(0f, 1.24f)
                     val queueScale = 1f - min(queueLift, 1f) * 0.055f
                     val queueAlpha = 1f - min(queueLift, 1f) * 0.07f
+                    val deletePull = if (shreddingPhoto == null) {
+                        previewDeletePullProgress(deletePullDistancePx.floatValue, deletePullThresholdPx)
+                    } else 0f
+                    val deleteScale = 1f - 0.032f * deletePull
+                    val deleteOffsetY = 10.dp.toPx() * deletePull
                     var baseScale = 1f
                     var baseAlpha = progress.value
                     var baseTranslation = Offset.Zero
@@ -1399,15 +1579,15 @@ internal fun PhotoPreviewOverlay(
                             if (openingReady) 1f else 0f
                         }
                     }
-                    if (queueLift > 0f || burstPagerScale.value != 1f) {
+                    if (queueLift > 0f || deletePull > 0f || burstPagerScale.value != 1f) {
                         transformOrigin = TransformOrigin.Center
                     }
-                    scaleX = baseScale * queueScale * burstPagerScale.value
-                    scaleY = baseScale * queueScale * burstPagerScale.value
+                    scaleX = baseScale * queueScale * deleteScale * burstPagerScale.value
+                    scaleY = baseScale * queueScale * deleteScale * burstPagerScale.value
                     // Navigate toward the newest photo on the left: old exits right, new enters left.
                     translationX = baseTranslation.x + size.width * burstPagerSlide.value +
                         36.dp.toPx() * (1f - followVisibility.value) * (if (followIncoming) -1f else 1f)
-                    translationY = baseTranslation.y + queueOffsetY
+                    translationY = baseTranslation.y + queueOffsetY + deleteOffsetY
                     alpha = baseAlpha * queueAlpha * burstPagerAlpha.value * followVisibility.value
                 }
                 .drawWithContent {
@@ -1436,6 +1616,14 @@ internal fun PhotoPreviewOverlay(
             when (val item = previewItems[page]) {
                 is PhotoPreviewItem.Photo -> {
                     val file = item.file
+                    val shred = shreddingPhoto?.takeIf { it.file == file }
+                    val pageModifier = if (shred != null) {
+                        remember(shred) {
+                            val source = shred.source
+                            if (source != null) Modifier.shredDeletedPreview(source) { shredProgress.value }
+                            else Modifier.graphicsLayer { alpha = 1f - shredProgress.value }
+                        }
+                    } else if (landscapeReview) Modifier.padding(8.dp) else Modifier
                     PreviewPage(
                         file = file,
                         cameraViewModel = cameraViewModel,
@@ -1443,8 +1631,8 @@ internal fun PhotoPreviewOverlay(
                         initialThumbnail = openingThumbnail.takeIf { file.handle == openingFile?.handle },
                         bottomInset = previewImageBottomInset,
                         imageTop = previewImageTop,
-                        infoBottom = previewInfoBottom,
-                        modifier = if (landscapeReview) Modifier.padding(8.dp) else Modifier,
+                        infoBottom = previewInfoBottom(item),
+                        modifier = pageModifier,
                         tapWhenZoomed = review != null,
                         cropProgress = cropLayoutProgress.value,
                         isLoadingFhd = highResolutionLoading.containsKey(file.handle),
@@ -1644,6 +1832,10 @@ internal fun PhotoPreviewOverlay(
             val title = file.fileName + (rawExtension?.let {
                 " +${it.removePrefix(".").uppercase(java.util.Locale.ROOT)}"
             } ?: "")
+            val cardSlots = displayedDeleteTargets.mapNotNull { it.slot }
+            val cardLabel = cardSlots.takeIf { it.isNotEmpty() }
+                ?.joinToString(" + ") { context.getString(R.string.filter_storage_slot, it) }
+            val headerColor = Color.White.copy(alpha = 0.88f)
             val task = currentFile?.let(queueTaskFor)
             val overlayTask = task?.takeIf { showsQueueStatusOverlay(it.status) }
             val transferred = currentFile?.let(isTransferred) == true
@@ -1661,20 +1853,42 @@ internal fun PhotoPreviewOverlay(
                 val swipe =
                     (1f - abs(pagerState.currentPageOffsetFraction) * 2f)
                         .coerceIn(0f, 1f)
-                PreviewInfoText(
-                    text = title,
-                    overflow = TextOverflow.Ellipsis,
-                    color = Color.White.copy(alpha = 0.88f),
-                    textAlign = TextAlign.Start,
-                    horizontalPadding = 0.dp,
-                    verticalPadding = 0.dp,
+                Row(
                     modifier = Modifier
                         .weight(1f, fill = false)
                         .graphicsLayer {
                             translationX = (overlayBounds?.width ?: 0f) * burstPagerSlide.value
                             alpha = progress.value * swipe * burstPagerAlpha.value * (1f-cropUiAlpha)
                         },
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PreviewInfoText(
+                        text = title,
+                        overflow = TextOverflow.Ellipsis,
+                        color = headerColor,
+                        textAlign = TextAlign.Start,
+                        horizontalPadding = 0.dp,
+                        verticalPadding = 0.dp,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (cardLabel != null) {
+                        val deleteColor = AppTheme.colors.statusError
+                        PreviewInfoText(
+                            text = cardLabel,
+                            color = headerColor,
+                            textAlign = TextAlign.Start,
+                            horizontalPadding = 0.dp,
+                            verticalPadding = 0.dp,
+                            modifier = Modifier.padding(start = 5.dp),
+                            drawColor = if (cardSlots.size == 2) ColorProducer {
+                                val pullProgress = previewDeletePullProgress(
+                                    deletePullDistancePx.floatValue, deletePullThresholdPx,
+                                )
+                                lerp(headerColor, deleteColor, pullProgress)
+                            } else null,
+                        )
+                    }
+                }
                 if (overlayTask != null || transferred) {
                     Spacer(Modifier.width(8.dp))
                     if (overlayTask != null) {
@@ -1690,12 +1904,12 @@ internal fun PhotoPreviewOverlay(
         }
 
         // 左上角第二行：连拍/保护标签与列表语义一致，但在大图舞台上适度放大。
-        if (currentFile != null &&
-            (currentFile.handle in burstHandles || currentFile.isProtected)
+        if (currentItem is PhotoPreviewItem.Photo &&
+            (isBurstPhoto(currentItem) || currentItem.file.isProtected)
         ) {
             PreviewPhotoBadges(
-                showBurst = currentFile.handle in burstHandles,
-                isProtected = currentFile.isProtected,
+                showBurst = isBurstPhoto(currentItem),
+                isProtected = currentItem.file.isProtected,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .statusBarsPadding()
@@ -1751,24 +1965,29 @@ internal fun PhotoPreviewOverlay(
             }
         }
 
-        // 文件名下方：当前照片的 EXIF 参数。
-        // 跟手淡入淡出：alpha 由翻页滚动进度实时驱动——离开当前页时随手指滑动淡出、
-        // 新页吸附到位时淡入，不等翻完。内容在滑过半（currentPage 翻转、此刻 alpha≈0
-        // 看不见）时直接切换，因此不会保留上一页参数的退场副本。
-        // alpha 计算写在 graphicsLayer 内读滚动值：每帧只重绘图层，不触发子树重组。
-        // 新页 EXIF 异步到达后再独立淡入；合集页直接移除整棵参数子树。
-        currentFile?.let { file ->
+        // The current page owns the EXIF fade. A cached page follows the swipe immediately;
+        // a pending page starts its fade after the read finishes, including photos without EXIF.
+        val currentExifFinished = currentHandle?.let { exifFinished[it] } == true
+        val exifLoadAlpha = key(currentHandle) {
+            animateFloatAsState(
+                targetValue = if (currentExifFinished) 1f else 0f,
+                animationSpec = tween(180, easing = FastOutSlowInEasing),
+                label = "exifLoaded",
+            )
+        }
+        fun Modifier.followExifVisibility(): Modifier = graphicsLayer {
+            val swipe = (1f - abs(pagerState.currentPageOffsetFraction) * 2f).coerceIn(0f, 1f)
+            alpha = progress.value * swipe * exifLoadAlpha.value * burstPagerAlpha.value * (1f - cropUiAlpha)
+            translationX = (overlayBounds?.width ?: 0f) * burstPagerSlide.value
+        }
+
+        currentFile?.takeIf { currentExifFinished }?.let { file ->
             val curExif = exifData[file.handle]
             val displayExif = curExif?.takeIf {
                 it.aperture != null || it.shutterSpeed != null ||
                     it.iso != null || it.exposureCompensation != null ||
                     it.focalLength != null
             }
-            val loadedAlpha by animateFloatAsState(
-                targetValue = if (displayExif != null) 1f else 0f,
-                animationSpec = tween(180, easing = FastOutSlowInEasing),
-                label = "exifLoaded"
-            )
             if (displayExif != null) {
                 Row(
                     modifier = Modifier
@@ -1776,14 +1995,7 @@ internal fun PhotoPreviewOverlay(
                         .fillMaxWidth()
                         .statusBarsPadding()
                         .padding(start = 12.dp, end = 12.dp, top = 42.dp)
-                        .graphicsLayer {
-                            val swipe =
-                                (1f - abs(pagerState.currentPageOffsetFraction) * 2f)
-                                    .coerceIn(0f, 1f)
-                            translationX =
-                                (overlayBounds?.width ?: 0f) * burstPagerSlide.value
-                            alpha = progress.value * swipe * loadedAlpha * burstPagerAlpha.value * (1f-cropUiAlpha)
-                        },
+                        .followExifVisibility(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     ExifMetadataBar(
@@ -1794,6 +2006,87 @@ internal fun PhotoPreviewOverlay(
                 }
             }
         }
+
+        if (currentFile != null && currentExifFinished && showsDeleteControl(currentFile) &&
+            onDeletePhoto != null && shreddingPhoto == null
+        ) {
+            val file = currentFile
+            val windowInfo = LocalWindowInfo.current
+            val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+            val hasBadges = (currentItem as? PhotoPreviewItem.Photo)?.let(::isBurstPhoto) == true || file.isProtected
+            val latestBlockReason by rememberUpdatedState(deletePhotoBlockReason)
+            val blockReason = deletePhotoBlockReason?.invoke(displayedDeleteTargets)
+            fun isCurrentTarget(): Boolean =
+                !closing && cropFile == null && !cropRestoring && !burstTransitionBusy &&
+                    effectsRequest == null && cropLayoutProgress.value == 0f &&
+                    !queueAnimating && !queueGestureActive && pagingSettled && progress.value >= 1f &&
+                    displayedBitmaps.containsKey(file.handle) &&
+                    (previewItems.getOrNull(pagerState.currentPage) as? PhotoPreviewItem.Photo)?.file == file
+            fun selectionIssue(): String? = when {
+                !isCurrentTarget() -> "preview-selection-changed"
+                !windowInfo.isWindowFocused -> "preview-window-unfocused"
+                !lifecycle.currentStateFlow.value.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) ->
+                    "preview-not-resumed"
+                else -> null
+            }
+            val eligible = !deletingPhoto && displayedDeleteTargets.isNotEmpty() && blockReason == null && isCurrentTarget()
+            PreviewDeleteControl(
+                file = file,
+                pullDistancePx = deletePullDistancePx,
+                thresholdPx = deletePullThresholdPx,
+                isExpanded = { deleteControlExpanded },
+                eligible = eligible,
+                inProgress = deletingPhoto,
+                blockedReason = blockReason?.message,
+                onBlockedTap = { reason ->
+                    if (pagingSettled && !closing) {
+                        onDeleteBlocked?.invoke(file, reason)
+                        blockReason?.let {
+                            haptics.failure()
+                            showDeleteHint(it.message)
+                        }
+                    }
+                },
+                blockedDetail = blockReason?.detail ?: if (!eligible) {
+                    if (!displayedBitmaps.containsKey(file.handle)) "preview-image-not-ready" else "preview-transition-active"
+                } else null,
+                onToggleFeedback = haptics::tick,
+                onPullThreshold = haptics::deleteThreshold,
+                onPullDisarm = haptics::tick,
+                onExpandedChange = { expanded ->
+                    deleteControlExpanded = expanded
+                    if (!deletingPhoto) armedDeleteTargets = availableDeleteTargets.takeIf { expanded }
+                },
+                canConfirm = {
+                    val targets = armedDeleteTargets ?: availableDeleteTargets
+                    !deletingPhoto && targets.isNotEmpty() && isCurrentTarget() && latestBlockReason?.invoke(targets) == null
+                },
+                onConfirmed = { confirmed ->
+                    val targets = armedDeleteTargets.orEmpty()
+                    if (confirmed == file && targets.isNotEmpty()) {
+                        deletingPhoto = true
+                        onDeletePhoto(targets, ::selectionIssue) { results ->
+                            showDeleteResults(confirmed, targets, results)
+                        }
+                    } else {
+                        onDeleteBlocked?.invoke(file, "confirmation-no-longer-current")
+                    }
+                },
+                onPullStarted = {
+                    if (armedDeleteTargets == null) armedDeleteTargets = availableDeleteTargets
+                },
+                modifier = Modifier.align(Alignment.TopStart).statusBarsPadding()
+                    .padding(start = 12.dp, top = if (hasBadges) 108.dp else 76.dp)
+                    .followExifVisibility(),
+            )
+        }
+        PreviewHint(
+            visible = deleteHintVisible && !closing,
+            message = deleteHintText,
+            maxLines = 2,
+            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+                .padding(horizontal = 16.dp).padding(bottom = 88.dp),
+        )
 
         // Membership only changes with the pager model/current page. Do not scan a large
         // preview snapshot again for zoom, animation, EXIF or queue-state recompositions.
@@ -2660,6 +2953,7 @@ private fun PreviewInfoText(
     textAlign: TextAlign,
     horizontalPadding: Dp,
     verticalPadding: Dp,
+    drawColor: ColorProducer? = null,
 ) {
     val textMeasurer = rememberTextMeasurer(cacheSize = 4)
     BoxWithConstraints(modifier = modifier) {
@@ -2682,11 +2976,10 @@ private fun PreviewInfoText(
                 ).size.width <= availableWidthPx
             } ?: baseStyle.copy(fontSize = 11.sp, lineHeight = 16.sp)
         }
-        Text(
+        BasicText(
             text = text,
-            style = textStyle,
-            color = color,
-            textAlign = textAlign,
+            style = textStyle.copy(color = color, textAlign = textAlign),
+            color = drawColor,
             maxLines = 1,
             softWrap = false,
             overflow = overflow,
@@ -2897,7 +3190,9 @@ private fun PreviewPage(
     val renderedBitmap = if (foregroundIsFhd) fhdBitmap else thumbnail
     val renderedAngle = if (foregroundIsFhd) rotation else thumbnailAngle ?: rotation
     LaunchedEffect(renderedBitmap, renderedAngle, holdForOrientation, isCurrent) {
-        if (isCurrent) onDisplayedTextureChanged(renderedBitmap.takeUnless { holdForOrientation }, renderedAngle)
+        if (isCurrent) {
+            onDisplayedTextureChanged(renderedBitmap.takeUnless { holdForOrientation }, renderedAngle)
+        }
     }
 
     ZoomablePreviewViewport(

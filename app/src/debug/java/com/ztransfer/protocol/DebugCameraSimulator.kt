@@ -40,6 +40,7 @@ internal object DebugCameraSimulator {
     private const val GET_STORAGE_IDS = 0x1004
     private const val GET_OBJECT_HANDLES = 0x1007
     private const val GET_OBJECT_INFO = 0x1008
+    private const val DELETE_OBJECT = 0x100B
     private const val GET_OBJECT = 0x1009
     private const val GET_THUMB = 0x100A
     private const val NK_GET_EVENT = 0x90C7
@@ -76,7 +77,7 @@ internal object DebugCameraSimulator {
                 server.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), PORT))
                 // Bind before generating sample images. A connection arriving during generation
                 // waits in the listen backlog instead of failing with Connection refused.
-                val objects = buildObjects(featuredImage)
+                val objects = java.util.concurrent.ConcurrentHashMap(buildObjects(featuredImage))
                 println("DebugCameraSimulator listening on 127.0.0.1:$PORT")
                 while (true) {
                     val socket = server.accept()
@@ -95,7 +96,7 @@ internal object DebugCameraSimulator {
         }
     }
 
-    private fun handleConnection(socket: Socket, objects: Map<Int, SimObject>) {
+    private fun handleConnection(socket: Socket, objects: MutableMap<Int, SimObject>) {
         socket.use {
             it.soTimeout = 70_000
             try {
@@ -113,7 +114,7 @@ internal object DebugCameraSimulator {
         }
     }
 
-    private fun handleCommandChannel(socket: Socket, objects: Map<Int, SimObject>) {
+    private fun handleCommandChannel(socket: Socket, objects: MutableMap<Int, SimObject>) {
         val output = socket.getOutputStream()
         val connectionNumber = connectionNumbers.incrementAndGet()
         val ack = littleEndian(4) { putInt(connectionNumber) } +
@@ -160,7 +161,7 @@ internal object DebugCameraSimulator {
         operation: Int,
         transactionId: Int,
         params: List<Int>,
-        objects: Map<Int, SimObject>
+        objects: MutableMap<Int, SimObject>
     ): Boolean {
         when (operation) {
             OPEN_SESSION -> sendResponse(output, transactionId)
@@ -189,6 +190,20 @@ internal object DebugCameraSimulator {
                     putInt(handles.size)
                     handles.forEach(::putInt)
                 })
+            }
+            DELETE_OBJECT -> {
+                // Only a concrete handle and an optional neutral format are accepted.
+                val handle = params.firstOrNull()?.takeIf {
+                    params.size == 1 || (params.size == 2 && params[1] == 0)
+                }
+                val obj = handle?.takeIf { it != 0 && it != -1 }?.let(objects::get)
+                val response = when {
+                    obj == null -> INVALID_OBJECT_HANDLE
+                    obj.protected -> 0x200D
+                    objects.remove(obj.handle, obj) -> RESPONSE_OK
+                    else -> INVALID_OBJECT_HANDLE
+                }
+                sendResponse(output, transactionId, response)
             }
             else -> {
                 val obj = params.firstOrNull()?.let(objects::get)
@@ -467,7 +482,8 @@ internal object DebugCameraSimulator {
             GET_OBJECT_HANDLES,
             GET_OBJECT_INFO,
             GET_OBJECT,
-            GET_THUMB
+            GET_THUMB,
+            DELETE_OBJECT,
         )))
         repeat(3) { output.write(u16Array(emptyList())) }
         output.write(u16Array(listOf(FORMAT_JPEG, FORMAT_PNG)))

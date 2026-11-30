@@ -47,6 +47,7 @@ class PhotoCatalogInstrumentation : Instrumentation() {
             val caseId = mutableStateOf(0)
             val files = mutableStateOf(emptyList<NikonCamera.FileInfo>())
             val ready = mutableStateOf(false)
+            val removalRevision = mutableStateOf(0L)
             val observed = AtomicReference<Published>()
             val history = CopyOnWriteArrayList<Published>()
             val baselineSerial = AtomicInteger()
@@ -59,7 +60,12 @@ class PhotoCatalogInstrumentation : Instrumentation() {
                     key(caseId.value) {
                         val composedCaseId = caseId.value
                         val composedReady = ready.value
-                        val presentation = rememberPhotoCatalogPresentation(files.value, composedReady)
+                        val presentation = rememberPhotoCatalogPresentation(
+                            files = files.value,
+                            connected = true,
+                            catalogReady = composedReady,
+                            removalRevision = removalRevision.value,
+                        )
                         LaunchedEffect(composedCaseId, composedReady) {
                             val serial = baselineSerial.incrementAndGet()
                             repeat(3) { withFrameNanos { } }
@@ -108,6 +114,7 @@ class PhotoCatalogInstrumentation : Instrumentation() {
                     caseId.value = id
                     files.value = initial
                     ready.value = catalogReady
+                    removalRevision.value = 0
                 }
                 await("Case $id did not mount its initial catalog") {
                     it.caseId == id && it.handles == initial.map { f -> f.handle } &&
@@ -201,7 +208,23 @@ class PhotoCatalogInstrumentation : Instrumentation() {
             }
             settled(5, resumed)
 
-            report.putString("stream", "PASS catalog scan, first/last photo, continuous updates, withdrawal and rescan interruption\n")
+            // A confirmed removal must keep the existing exit animation when the paused scan resumes.
+            startCase(6, listOf(file(301), file(302)), catalogReady = false)
+            runOnMainSync {
+                files.value = listOf(file(302))
+                removalRevision.value++
+            }
+            await("Confirmed removal did not animate in a partial catalog") {
+                it.caseId == 6 && it.handles == listOf(302) && it.motionActive && "20261028" in it.affectedDates
+            }
+            val resumedPartial = listOf(file(302), file(303, "20261027"))
+            runOnMainSync { files.value = resumedPartial }
+            await("Resumed scanning interrupted the confirmed removal") {
+                it.caseId == 6 && it.handles == listOf(302, 303) && it.motionActive
+            }
+            settled(6, resumedPartial)
+
+            report.putString("stream", "PASS catalog scan, live changes, and confirmed removal during scan resume\n")
             result = Activity.RESULT_OK
         } catch (error: Throwable) {
             report.putString("stream", error.stackTraceToString())

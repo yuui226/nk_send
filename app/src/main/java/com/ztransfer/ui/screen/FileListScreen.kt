@@ -130,8 +130,14 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ztransfer.R
 import com.ztransfer.gps.NikonGpsService
+import com.ztransfer.diagnostics.PreviewPhotoDeleteDiagnostics
 import com.ztransfer.diagnostics.RatingDiagnostics
 import com.ztransfer.license.LicenseManager
+import com.ztransfer.protocol.PreviewPhotoDeleteResult
+import com.ztransfer.protocol.matchesPublishedPreviewPhotoDeleteTarget
+import com.ztransfer.protocol.previewBackupCopy
+import com.ztransfer.protocol.PreviewDeleteTarget
+import com.ztransfer.protocol.previewDeleteTargets
 import com.ztransfer.protocol.CameraConnectionType
 import com.ztransfer.protocol.NikonCamera
 import com.ztransfer.ui.theme.*
@@ -154,6 +160,7 @@ import com.ztransfer.viewmodel.TransferTask
 import com.ztransfer.viewmodel.TransferStorageMode
 import com.ztransfer.viewmodel.TransferViewModel
 import com.ztransfer.viewmodel.compactDateRangeLabel
+import com.ztransfer.viewmodel.blocksPreviewCameraDelete
 import com.ztransfer.viewmodel.isTransferredOriginal
 import com.ztransfer.viewmodel.isQueuedForFrameGeneration
 import com.ztransfer.viewmodel.storageIdsBySlot
@@ -236,6 +243,7 @@ internal data class FileListCameraUiState(
     val connectionType: CameraConnectionType?,
     val isStaConnection: Boolean,
     val files: List<NikonCamera.FileInfo>,
+    val fileRemovalRevision: Long,
     val storageIds: List<Int>,
     val isLoadingFiles: Boolean,
     val hasCompletedFileScan: Boolean,
@@ -252,6 +260,7 @@ internal fun CameraState.toFileListCameraUiState(): FileListCameraUiState =
         connectionType = presentationConnectionType,
         isStaConnection = presentationIsSta,
         files = files,
+        fileRemovalRevision = fileRemovalRevision,
         storageIds = storageIds,
         isLoadingFiles = isLoadingFiles,
         hasCompletedFileScan = hasCompletedFileScan,
@@ -366,6 +375,39 @@ internal val ThumbnailGridItem.reuseContentType: String
 
 internal fun buildLatestTaskIndexByHandle(tasks: List<TransferTask>): Map<Int, Int> = buildMap {
     tasks.forEachIndexed { index, task -> put(task.file.handle, index) }
+}
+
+internal fun buildBackupRowByHandle(
+    files: List<NikonCamera.FileInfo>,
+): Map<Int, NikonCamera.FileInfo> {
+    var map: HashMap<Int, NikonCamera.FileInfo>? = null
+    files.forEach { row ->
+        if (row.backupCopies.isNotEmpty()) {
+            val target = map ?: HashMap<Int, NikonCamera.FileInfo>().also { map = it }
+            row.backupCopies.forEach { copy ->
+                if (copy.handle != row.handle) target[copy.handle] = row
+            }
+        }
+    }
+    return map ?: emptyMap()
+}
+
+internal fun latestQueueTaskForPreviewFile(
+    file: NikonCamera.FileInfo,
+    backupRowByHandle: Map<Int, NikonCamera.FileInfo>,
+    queuedIndexByHandle: Map<Int, Int>,
+    tasks: List<TransferTask>,
+): TransferTask? {
+    val canonicalHandle = backupRowByHandle[file.handle]?.handle ?: file.handle
+    val direct = queuedIndexByHandle[file.handle]
+    val canonical = if (canonicalHandle != file.handle) queuedIndexByHandle[canonicalHandle] else null
+    val index = when {
+        direct == null -> canonical
+        canonical == null -> direct
+        else -> maxOf(direct, canonical)
+    }
+    return index?.let(tasks::getOrNull)
+        ?.takeIf { it.file.handle == file.handle || it.file.handle == canonicalHandle }
 }
 
 internal fun exportedHandlesForUntransferredFilter(
@@ -578,8 +620,9 @@ fun FileListScreen(
     }
     val cameraCatalog = rememberPhotoCatalogPresentation(
         files = state.files,
-        catalogReady = state.isConnectedToCamera &&
-            state.hasCompletedFileScan && !state.isLoadingFiles,
+        connected = state.isConnectedToCamera,
+        catalogReady = state.isConnectedToCamera && state.hasCompletedFileScan && !state.isLoadingFiles,
+        removalRevision = state.fileRemovalRevision,
     )
     val presentedCameraFiles = cameraCatalog.files
     val cameraCatalogReflowActive = cameraCatalog.motionActive
@@ -914,7 +957,10 @@ fun FileListScreen(
     val burstIdByHandle = remember(burstGroups) {
         buildMap {
             burstGroups.forEach { group ->
-                group.files.forEach { file -> put(file.handle, group.id) }
+                group.files.forEach { file ->
+                    put(file.handle, group.id)
+                    file.backupCopies.forEach { copy -> put(copy.handle, group.id) }
+                }
             }
         }
     }
@@ -1071,7 +1117,7 @@ fun FileListScreen(
     // 只用一个轻量身份对象追踪“底层展示模型是否还是打开预览时那一版”；真正的预览
     // 分页列表仅在长按发生时构建，避免每次连拍展开都为尚未打开的预览额外扫描全表。
     val previewSourceIdentity = remember(
-        groups, burstIdByHandle, transferState.collapseBurstPhotos, expandedBurstIds
+        groups, burstIdByHandle, transferState.collapseBurstPhotos, expandedBurstIds, filterStorageSlot, selectedStorageIds
     ) { Any() }
     val currentPreviewSourceIdentity by rememberUpdatedState(previewSourceIdentity)
     // 只有实际传输会占用相机通道；暂停后的 WAITING 队列不影响监看入口。
@@ -1111,6 +1157,7 @@ fun FileListScreen(
     // 突然指向下一张，末尾项还会直接让 overlay 消失。快照保证当次浏览稳定，
     // 关闭后底下列表已是最新筛选结果。
     var previewItems by remember { mutableStateOf<List<PhotoPreviewItem>>(emptyList()) }
+    var previewStorageSlot by remember { mutableStateOf<Int?>(null) }
 
     // 自动传输已经在共同宿主完成真实入队，这里只补视觉反馈：若新文件正在视口内，
     // 从它的真实格位起飞；否则从列表顶部边缘凝聚出来。绝不擅自滚回顶部，也不押扣
@@ -1162,6 +1209,8 @@ fun FileListScreen(
         )
         onAutoQueueFlightConsumed(request.id)
     }
+    fun previewFile(file: NikonCamera.FileInfo): NikonCamera.FileInfo =
+        previewBackupCopy(file, selectedStorageIds)
     val buildPreviewSnapshot: (Set<String>) -> List<PhotoPreviewItem> = { expandedIds ->
         groups.flatMap { group ->
             buildThumbnailGridItems(
@@ -1172,14 +1221,15 @@ fun FileListScreen(
             ).map { item ->
                 when (item) {
                     is ThumbnailGridItem.Photo ->
-                        PhotoPreviewItem.Photo(item.file, item.burstId)
+                        PhotoPreviewItem.Photo(previewFile(item.file), item.burstId)
                     is ThumbnailGridItem.BurstCollection ->
-                        PhotoPreviewItem.BurstCollection(item.id, item.files)
+                        PhotoPreviewItem.BurstCollection(item.id, item.files.map(::previewFile))
                 }
             }
         }
     }
     val onPreview: (NikonCamera.FileInfo, Rect) -> Unit = { file, rect ->
+        val target = previewFile(file)
         val fullSource = cellBoundsRegistry.fullBounds(file.handle) ?: rect
         // 几千张照片时构建分页快照会产生一批临时集合；不要把这段 O(n) 工作塞在
         // 长按手势的主线程回调里，否则动画第一帧会被推迟甚至直接错过。
@@ -1192,11 +1242,12 @@ fun FileListScreen(
                 buildPreviewSnapshot(expandedAtOpen)
             }
             val idx = snapshot.indexOfFirst {
-                it is PhotoPreviewItem.Photo && it.file.handle == file.handle
+                it is PhotoPreviewItem.Photo && it.file.handle == target.handle
             }
             if (idx >= 0 && currentPreviewSourceIdentity === sourceAtOpen) {
                 previewSessionId++
                 previewItems = snapshot
+                previewStorageSlot = filterStorageSlot
                 updatePreviewIndex(idx)
                 previewAnchor = fullSource
                 previewAnchorClip = rect
@@ -1206,7 +1257,7 @@ fun FileListScreen(
     }
     val onPreviewBurst: (String, List<NikonCamera.FileInfo>, Rect) -> Unit =
         onPreviewBurst@{ burstId, files, rect ->
-            val first = files.firstOrNull() ?: return@onPreviewBurst
+            val first = files.firstOrNull()?.let(::previewFile) ?: return@onPreviewBurst
             // 快照直接包含目标成员并落到第一张；长按不提前改变底层网格，避免预览层
             // 挂载前露出合集重排/箭头旋转。退出成员预览时会在黑幕下无感展开底层合集。
             haptics.longPress()
@@ -1223,6 +1274,7 @@ fun FileListScreen(
                 if (idx >= 0 && currentPreviewSourceIdentity === sourceAtOpen) {
                     previewSessionId++
                     previewItems = snapshot
+                    previewStorageSlot = filterStorageSlot
                     updatePreviewIndex(idx)
                     previewAnchor = rect
                     previewAnchorClip = rect
@@ -1281,16 +1333,19 @@ fun FileListScreen(
                 true
             }
         }
+    val backupRowByHandle = remember(state.files) { buildBackupRowByHandle(state.files) }
+    fun canonicalRow(file: NikonCamera.FileInfo): NikonCamera.FileInfo =
+        backupRowByHandle[file.handle] ?: file
     val onTapFile: (NikonCamera.FileInfo) -> Unit = { file ->
         enqueueSingleFile(file, true)
     }
     val onTransferFromPreview: (NikonCamera.FileInfo) -> Boolean = { file ->
-        enqueueSingleFile(file, false)
+        enqueueSingleFile(canonicalRow(file), false)
     }
 
     val onTransferBurstPreview: (List<NikonCamera.FileInfo>) -> Boolean =
         onTransferBurstPreview@{ files ->
-            val remaining = files
+            val remaining = files.map(::canonicalRow)
             if (remaining.isEmpty()) return@onTransferBurstPreview false
             if (transferState.transferDirUri == null) {
                 updatePreviewIndex(null)
@@ -1313,16 +1368,15 @@ fun FileListScreen(
     // 关闭预览前把当前照片放回视野。很远时先在全黑预览层后无感预定位到相邻几行，
     // 再走 LazyGrid 自身的短程平滑滚动；这样不会让框架为性能做的长距离跳段暴露出来。
     val preparePreviewDismissTarget: suspend (NikonCamera.FileInfo) -> PreviewAnchorBounds? =
-        prepare@{ file ->
+        prepare@{ previewed ->
             val groupsSnapshot = groups
-            val stillInCurrentResults = withContext(Dispatchers.Default) {
-                groupsSnapshot.any { group ->
-                    group.files.any { it.handle == file.handle }
-                }
+            val file = withContext(Dispatchers.Default) {
+                groupsSnapshot.asSequence().flatMap { it.files.asSequence() }
+                    .firstOrNull { matchesPublishedPreviewPhotoDeleteTarget(previewed, it) }
             }
             // 预览期间可能因“未传输”等筛选条件自动移出当前照片。此时既不乱滚，
             // 也不为了一个已不可见目标擅自展开连拍合集，直接使用原地淡出。
-            if (!stillInCurrentResults) return@prepare null
+            if (file == null) return@prepare null
 
             // 当前照片若来自折叠连拍，底层只有合集封面、没有 A 自己的格子。先在黑幕下
             // 展开该合集，确保后续缩回和双脉冲都落在 A，而不是误指合集封面。
@@ -1935,6 +1989,20 @@ fun FileListScreen(
         previewIndex?.let { idx ->
             if (idx in previewItems.indices) {
                 val openedSession=previewSessionId
+                val findDeleteTargets: (NikonCamera.FileInfo) -> List<PreviewDeleteTarget> =
+                    remember(state.files, previewStorageSlot, storageIdBySlot) {
+                        val slot = previewStorageSlot
+                        val publishedFiles = state.files
+                        return@remember { file: NikonCamera.FileInfo ->
+                            val row = publishedFiles.firstOrNull { matchesPublishedPreviewPhotoDeleteTarget(file, it) }
+                            if (row == null) emptyList() else previewDeleteTargets(file, row, slot, storageIdBySlot)
+                        }
+                    }
+                fun beginDeleteTrace(file: NikonCamera.FileInfo, camera: NikonCamera?): (String) -> Unit {
+                    val cameraContext = camera?.previewPhotoDeleteContext()
+                        ?: "camera=disconnected mode=${if (state.isStaConnection) "STA" else state.connectionType}"
+                    return PreviewPhotoDeleteDiagnostics.begin("photo=${file.extension} $cameraContext")
+                }
                 androidx.compose.runtime.key(openedSession) {
                 PhotoPreviewOverlay(
                     items = previewItems,
@@ -1952,11 +2020,77 @@ fun FileListScreen(
                     histogramMode = transferState.previewHistogramMode,
                     burstHandles = burstHandles,
                     queueTaskFor = { file ->
-                        queuedIndexByHandle[file.handle]
-                            ?.let(transferState.tasks::getOrNull)
-                            ?.takeIf { it.file.handle == file.handle }
+                        latestQueueTaskForPreviewFile(
+                            file = file,
+                            backupRowByHandle = backupRowByHandle,
+                            queuedIndexByHandle = queuedIndexByHandle,
+                            tasks = transferState.tasks,
+                        )
                     },
                     isTransferred = hasLocalOriginal,
+                    deleteTargets = findDeleteTargets,
+                    deletePhotoBlockReason = { targets ->
+                        when {
+                            targets.isEmpty() ->
+                                PreviewDeleteBlock(R.string.preview_delete_failed, "delete-target-unresolved")
+                            transferState.isTransferring ->
+                                PreviewDeleteBlock(R.string.preview_delete_transfer_active, "transfer-active")
+                            targets.any { blocksPreviewCameraDelete(it.file, false, transferState.tasks) } ->
+                                PreviewDeleteBlock(R.string.preview_delete_queued, "photo-queued")
+                            else -> {
+                                val camera = cameraViewModel.getCamera()
+                                val issue = if (camera == null || !state.isConnectedToCamera) "camera-disconnected"
+                                else targets.firstNotNullOfOrNull { camera.previewPhotoDeleteIssue(it.file) }
+                                issue?.let { PreviewDeleteBlock(R.string.preview_delete_failed, it) }
+                            }
+                        }
+                    },
+                    onDeleteBlocked = { file, reason ->
+                        beginDeleteTrace(file, cameraViewModel.getCamera())("blocked before submission: $reason")
+                    },
+                    onDeletePhoto = { targets, stillSelected, onResult ->
+                        val camera = cameraViewModel.getCamera()
+                        val files = targets.map { it.file }
+                        val trace = beginDeleteTrace(files.first(), camera)
+                        if (camera == null) {
+                            trace("blocked before submission: camera-disconnected")
+                            trace("result=Changed")
+                            onResult(List(files.size) { PreviewPhotoDeleteResult.Changed })
+                        } else {
+                            trace("confirmation accepted slots=${targets.map { it.slot }}")
+                            transferViewModel.submitPreviewCameraDelete(
+                                camera, files,
+                                trace = trace,
+                                holdPreviewActivity = cameraViewModel::acquirePreviewActivity,
+                                stillCurrent = {
+                                    val liveState = cameraViewModel.state.value
+                                    val issue = when {
+                                        cameraViewModel.getCamera() !== camera || !liveState.isConnectedToCamera ->
+                                            "camera-session-changed"
+                                        previewSessionId != openedSession || previewIndex == null -> "preview-session-changed"
+                                        files.any { file ->
+                                            liveState.files.none { matchesPublishedPreviewPhotoDeleteTarget(file, it) }
+                                        } ->
+                                            "photo-missing-from-current-catalog"
+                                        else -> stillSelected()
+                                    }
+                                    if (issue != null) trace("blocked: $issue")
+                                    issue == null
+                                },
+                                onResult = { results ->
+                                    trace("result=$results")
+                                    cameraViewModel.onPreviewPhotoDeleteResult(camera, files, results)
+                                    if (previewSessionId == openedSession && previewIndex != null) {
+                                        onResult(results)
+                                        val outcome = resolvePreviewDeleteOutcome(files.first(), targets, results)
+                                        if (outcome is PreviewDeleteOutcome.DismissWithHint) {
+                                            showHint(formatPreviewDeleteHint(context, outcome.messageRes, outcome.copyStatuses))
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    },
                     activeProgressFlow = transferViewModel.activeTransferProgress,
                     queueTargetBounds = queueTargetBounds,
                     onQueueFlightStarted = onQueueFlightStarted,
@@ -1975,7 +2109,7 @@ fun FileListScreen(
                             }
                             !state.isConnectedToCamera -> { showHint(notConnectedHint); false }
                             else -> {
-                                transferViewModel.addToQueue(listOf(file), cameraViewModel::getCamera, recipe)
+                                transferViewModel.addToQueue(listOf(canonicalRow(file)), cameraViewModel::getCamera, recipe)
                                 showHint(context.getString(R.string.crop_added))
                                 true
                             }
@@ -1998,7 +2132,9 @@ fun FileListScreen(
                         returnFile?.let { file ->
                             val nonce = previewReturnNonce + 1
                             previewReturnNonce = nonce
-                            previewReturnHandle = file.handle
+                            previewReturnHandle = state.files.firstOrNull {
+                                matchesPublishedPreviewPhotoDeleteTarget(file, it)
+                            }?.handle
                             scrollScope.launch {
                                 delay(760)
                                 if (previewReturnNonce == nonce) previewReturnHandle = null

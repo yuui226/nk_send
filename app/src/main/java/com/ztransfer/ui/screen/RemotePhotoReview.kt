@@ -404,7 +404,11 @@ internal fun RemotePhotoReview(
 }
 
 @Composable
-internal fun PreviewHint(visible: Boolean, message: Int, modifier: Modifier = Modifier) {
+internal fun PreviewHint(visible: Boolean, message: Int, modifier: Modifier = Modifier) =
+    PreviewHint(visible, stringResource(message), modifier)
+
+@Composable
+internal fun PreviewHint(visible: Boolean, message: String, modifier: Modifier = Modifier, maxLines: Int = 1) {
     androidx.compose.animation.AnimatedVisibility(
         visible = visible,
         enter = androidx.compose.animation.fadeIn(),
@@ -413,9 +417,9 @@ internal fun PreviewHint(visible: Boolean, message: Int, modifier: Modifier = Mo
     ) {
         GlassHintSurface {
             Text(
-                stringResource(message),
+                message,
                 Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                maxLines = 1,
+                maxLines = maxLines,
                 color = AppTheme.colors.onBackground,
                 style = androidx.compose.material3.MaterialTheme.typography.labelLarge,
             )
