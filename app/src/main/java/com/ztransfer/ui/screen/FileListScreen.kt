@@ -1989,12 +1989,6 @@ fun FileListScreen(
         previewIndex?.let { idx ->
             if (idx in previewItems.indices) {
                 val openedSession=previewSessionId
-                val previewQueueControlsExpanded = remember(transferState.isTransferring, transferState.tasks) {
-                    transferState.isTransferring ||
-                        summarizeQueuePillTasks(transferState.tasks).let {
-                            it.downloadRemaining > 0 || it.generationRemaining > 0
-                        }
-                }
                 val findDeleteTargets: (NikonCamera.FileInfo) -> List<PreviewDeleteTarget> =
                     remember(state.files, previewStorageSlot, storageIdBySlot) {
                         val slot = previewStorageSlot
@@ -2020,7 +2014,6 @@ fun FileListScreen(
                     cameraViewModel = cameraViewModel,
                     hapticsEnabled = transferState.hapticsEnabled,
                     transfersBusy = transfersBusy,
-                    queueControlsExpanded = previewQueueControlsExpanded,
                     photoEffectsViewModel = transferViewModel,
                     photoEffectsEnabled = transferState.photoEffectsEnabled,
                     initialRotationQuarterTurns = transferState.previewRotationQuarterTurns,

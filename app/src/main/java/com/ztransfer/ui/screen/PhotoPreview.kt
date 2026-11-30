@@ -390,7 +390,7 @@ internal fun PhotoPreviewOverlay(
     cameraViewModel: CameraViewModel,
     hapticsEnabled: Boolean,
     transfersBusy: Boolean,
-    queueControlsExpanded: Boolean = false,
+    queueControlsExpanded: Boolean? = null,
     // Review reuses viewing gestures/loading, but exposes no queue or crop actions.
     review: PhotoReviewOptions? = null,
     photoEffectsViewModel: TransferViewModel? = null,
@@ -1821,20 +1821,10 @@ internal fun PhotoPreviewOverlay(
 
         // 文件名与下方曝光参数共用同一套无底框文字样式。随翻页跟手渐隐/渐显，
         // 内容在滑过半程、容器已接近透明时切换，避免新旧文件名硬叠在一起。
-        var reserveExpandedQueueSpace by remember { mutableStateOf(queueControlsExpanded) }
-        LaunchedEffect(queueControlsExpanded) {
-            if (queueControlsExpanded) {
-                reserveExpandedQueueSpace = true
-            } else {
-                // 等待右上队列胶囊 "Done" 态收起为图标后再放宽顶栏宽度，避免短暂重叠。
-                delay(2000)
-                reserveExpandedQueueSpace = false
-            }
-        }
-        val headerEndPadding by animateDpAsState(
-            targetValue = if (review != null || !reserveExpandedQueueSpace) 64.dp else 184.dp,
-            animationSpec = tween(220, easing = FastOutSlowInEasing),
-            label = "previewHeaderEndPadding",
+        val headerEndPadding = rememberPreviewHeaderEndPadding(
+            isReview = review != null,
+            explicitExpanded = queueControlsExpanded,
+            transferViewModel = photoEffectsViewModel,
         )
         currentFile?.let { file ->
             val photoItem = currentItem as? PhotoPreviewItem.Photo
@@ -2309,6 +2299,43 @@ internal fun PhotoPreviewOverlay(
     }
 }
 
+@Composable
+private fun rememberPreviewHeaderEndPadding(
+    isReview: Boolean,
+    explicitExpanded: Boolean?,
+    transferViewModel: TransferViewModel?,
+): Dp {
+    val liveExpanded = if (explicitExpanded != null) {
+        explicitExpanded
+    } else if (transferViewModel != null) {
+        val transferState by transferViewModel.state.collectAsStateWithLifecycle()
+        remember(transferState.isTransferring, transferState.tasks) {
+            transferState.isTransferring ||
+                summarizeQueuePillTasks(transferState.tasks).let {
+                    it.downloadRemaining > 0 || it.generationRemaining > 0
+                }
+        }
+    } else {
+        false
+    }
+    var reserveExpandedQueueSpace by remember { mutableStateOf(liveExpanded) }
+    LaunchedEffect(liveExpanded) {
+        if (liveExpanded) {
+            reserveExpandedQueueSpace = true
+        } else {
+            // 等待右上队列胶囊 "Done" 态收起为图标后再放宽顶栏宽度，避免短暂重叠。
+            delay(2000)
+            reserveExpandedQueueSpace = false
+        }
+    }
+    val endPadding by animateDpAsState(
+        targetValue = if (isReview || !reserveExpandedQueueSpace) 64.dp else 184.dp,
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "previewHeaderEndPadding",
+    )
+    return endPadding
+}
+
 private val CardSlot1BadgeColor = Color(0xFF1E88E5)
 private val CardSlot2BadgeColor = Color(0xFFEF6C00)
 private val CardSlotsPairBadgeColor = Color(0xFF5C6BC0)
@@ -2319,7 +2346,7 @@ private fun cardSlotBadgeColor(slot: Int): Color = when (slot) {
     else -> CardSlotsPairBadgeColor
 }
 
-/** 顶栏文件名与右侧标签同一行排布；优先完整展示标签并保留文件名最小可读宽度。 */
+/** 顶栏文件名与右侧标签同一行排布；放不下时按比例缩小标签，避免裁切或把文件名挤没。 */
 @Composable
 private fun PreviewHeaderTitleAndBadges(
     modifier: Modifier = Modifier,
@@ -2331,27 +2358,46 @@ private fun PreviewHeaderTitleAndBadges(
         return
     }
     val gapPx = with(LocalDensity.current) { 6.dp.roundToPx() }
-    val minTitlePx = with(LocalDensity.current) { 68.dp.roundToPx() }
+    val minGapPx = with(LocalDensity.current) { 4.dp.roundToPx() }
+    val maxProtectedTitlePx = with(LocalDensity.current) { 92.dp.roundToPx() }
     Layout(
         content = { title(); badges() },
         modifier = modifier,
     ) { measurables, constraints ->
         val maxWidth = constraints.maxWidth
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
-        val badgesNaturalWidth = measurables[1].maxIntrinsicWidth(constraints.maxHeight)
-        val titleBudget = (maxWidth - badgesNaturalWidth - gapPx)
+        val badgesPlaceable = measurables[1].measure(loose)
+        val minTitlePx = minOf((maxWidth * 0.48f).roundToInt(), maxProtectedTitlePx)
+        val titleBudget = (maxWidth - badgesPlaceable.width - gapPx)
             .coerceAtLeast(minOf(maxWidth, minTitlePx))
         val titlePlaceable = measurables[0].measure(loose.copy(maxWidth = titleBudget))
-        val badgesBudget = (maxWidth - titlePlaceable.width - gapPx).coerceAtLeast(0)
-        val badgesPlaceable = measurables[1].measure(loose.copy(maxWidth = badgesBudget))
-        val width = (titlePlaceable.width + gapPx + badgesPlaceable.width).coerceAtMost(maxWidth)
-        val height = maxOf(titlePlaceable.height, badgesPlaceable.height)
+        val availableForBadges = (maxWidth - titlePlaceable.width - gapPx).coerceAtLeast(0)
+        val badgeScale = if (badgesPlaceable.width > availableForBadges && badgesPlaceable.width > 0) {
+            (availableForBadges.toFloat() / badgesPlaceable.width.toFloat()).coerceIn(0.60f, 1f)
+        } else {
+            1f
+        }
+        val effectiveGapPx = if (badgeScale < 1f) {
+            (gapPx * badgeScale).roundToInt().coerceAtLeast(minGapPx)
+        } else {
+            gapPx
+        }
+        val scaledBadgesWidth = (badgesPlaceable.width * badgeScale).roundToInt()
+        val width = (titlePlaceable.width + effectiveGapPx + scaledBadgesWidth).coerceAtMost(maxWidth)
+        val height = maxOf(titlePlaceable.height, (badgesPlaceable.height * badgeScale).roundToInt())
         layout(width, height) {
             titlePlaceable.placeRelative(0, (height - titlePlaceable.height) / 2)
-            badgesPlaceable.placeRelative(
-                titlePlaceable.width + gapPx,
-                (height - badgesPlaceable.height) / 2,
-            )
+            val badgesX = titlePlaceable.width + effectiveGapPx
+            val badgesY = (height - badgesPlaceable.height) / 2
+            if (badgeScale < 0.999f) {
+                badgesPlaceable.placeRelativeWithLayer(badgesX, badgesY) {
+                    transformOrigin = TransformOrigin(0f, 0.5f)
+                    scaleX = badgeScale
+                    scaleY = badgeScale
+                }
+            } else {
+                badgesPlaceable.placeRelative(badgesX, badgesY)
+            }
         }
     }
 }
