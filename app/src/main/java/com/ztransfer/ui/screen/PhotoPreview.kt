@@ -180,6 +180,7 @@ private const val PREVIEW_QUEUE_GHOST_PREROLL_MS = 32L
 // 消散动画整体放慢（原 740ms），翻页起点按同一比例后移，节奏保持不变。
 private const val PREVIEW_DELETE_SHRED_MS = 1_100
 private const val PREVIEW_DELETE_PAGE_START_MS = 680L
+private const val KEY_PREVIEW_DELETE_WARNING_VIEWED = "preview_delete_warning_viewed"
 private const val PREVIEW_DELETE_FAILED_FLASH_MS = 900L
 private const val PREVIEW_QUEUE_ANIMATION_TIMEOUT_MS = 1_000L
 
@@ -503,17 +504,22 @@ internal fun PhotoPreviewOverlay(
     val shredProgress = remember { Animatable(0f) }
     val context = LocalContext.current
     var deleteHintText by remember { mutableStateOf("") }
+    var deleteHintDurationMs by remember { androidx.compose.runtime.mutableLongStateOf(2_400L) }
+    var deleteHintCentered by remember { mutableStateOf(false) }
     var deleteHintVisible by remember { mutableStateOf(false) }
     var deleteHintRevision by remember { mutableStateOf(0) }
-    fun showDeleteHint(message: String) {
+    fun showDeleteHint(message: String, durationMs: Long = 2_400L, centered: Boolean = false) {
         deleteHintText = message
+        deleteHintDurationMs = durationMs
+        deleteHintCentered = centered
         deleteHintVisible = true
         deleteHintRevision++
     }
-    fun showDeleteHint(message: Int) = showDeleteHint(context.getString(message))
+    fun showDeleteHint(message: Int, durationMs: Long = 2_400L, centered: Boolean = false) =
+        showDeleteHint(context.getString(message), durationMs, centered)
     LaunchedEffect(deleteHintRevision) {
         if (deleteHintVisible) {
-            delay(2_400)
+            delay(deleteHintDurationMs)
             deleteHintVisible = false
         }
     }
@@ -614,6 +620,11 @@ internal fun PhotoPreviewOverlay(
     }
     val orientationPreferences = remember(context) {
         context.getSharedPreferences("ztransfer", android.content.Context.MODE_PRIVATE)
+    }
+    var deleteWarningShown by remember(orientationPreferences) {
+        mutableStateOf(
+            orientationPreferences.getBoolean(KEY_PREVIEW_DELETE_WARNING_VIEWED, false),
+        )
     }
     var albumAutoOrientation by remember(orientationPreferences) {
         mutableStateOf(review == null &&
@@ -2151,6 +2162,17 @@ internal fun PhotoPreviewOverlay(
                     onExpandedChange = { expanded ->
                         deleteControlExpanded = expanded
                         if (!deletingPhoto) armedDeleteTargets = availableDeleteTargets.takeIf { expanded }
+                        if (expanded && !deleteWarningShown) {
+                            deleteWarningShown = true
+                            orientationPreferences.edit()
+                                .putBoolean(KEY_PREVIEW_DELETE_WARNING_VIEWED, true)
+                                .apply()
+                            showDeleteHint(
+                                R.string.preview_delete_first_warning,
+                                durationMs = 5_200L,
+                                centered = true,
+                            )
+                        }
                     },
                     canConfirm = {
                         val targets = armedDeleteTargets ?: availableDeleteTargets
@@ -2188,9 +2210,13 @@ internal fun PhotoPreviewOverlay(
         PreviewHint(
             visible = deleteHintVisible && !closing,
             message = deleteHintText,
-            maxLines = 2,
-            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
-                .padding(horizontal = 16.dp).padding(bottom = 88.dp),
+            maxLines = 3,
+            modifier = if (deleteHintCentered) {
+                Modifier.align(Alignment.Center).padding(horizontal = 24.dp)
+            } else {
+                Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+                    .padding(horizontal = 16.dp).padding(bottom = 88.dp)
+            },
         )
 
         // Membership only changes with the pager model/current page. Do not scan a large

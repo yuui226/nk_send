@@ -743,6 +743,7 @@
     <string name="preview_delete_pull">下拉刪除</string>
     <string name="preview_delete_release">放手刪除</string>
     <string name="preview_delete_confirm">確認刪除</string>
+    <string name="preview_delete_first_warning">下拉展開後的刪除按鈕將直接刪除相機內原片且無法恢復，資料無價，請謹慎操作並先備份</string>
     <string name="preview_delete_transfer_active">請等待傳輸結束</string>
     <string name="preview_delete_queued">請先將這張照片移出佇列</string>
     <string name="preview_delete_in_progress">正在刪除照片</string>

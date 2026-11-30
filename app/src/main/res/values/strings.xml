@@ -750,6 +750,7 @@
     <string name="preview_delete_pull">Pull down to delete</string>
     <string name="preview_delete_release">Release to delete</string>
     <string name="preview_delete_confirm">Confirm deletion</string>
+    <string name="preview_delete_first_warning">Pulling the expanded delete button permanently deletes the original photo from your camera. Back up important photos first.</string>
     <string name="preview_delete_transfer_active">Wait for transfers to finish</string>
     <string name="preview_delete_queued">Remove this photo from the queue first</string>
     <string name="preview_delete_in_progress">Deleting photo</string>

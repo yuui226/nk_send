@@ -747,6 +747,7 @@
     <string name="preview_delete_pull">下拉删除</string>
     <string name="preview_delete_release">松手删除</string>
     <string name="preview_delete_confirm">确认删除</string>
+    <string name="preview_delete_first_warning">下拉展开后的删除按钮将直接删除相机内原片且无法恢复，数据无价，请谨慎操作并先备份</string>
     <string name="preview_delete_transfer_active">请等待传输结束</string>
     <string name="preview_delete_queued">请先将这张照片移出队列</string>
     <string name="preview_delete_in_progress">正在删除照片</string>
