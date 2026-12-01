@@ -67,6 +67,33 @@ class FileScanHandleSnapshotTest {
     }
 
     @Test
+    fun z5IIDirectoriesBecomeSeparateNewestFirstRuns() {
+        // Real Z5 II card 2: directory 558 holds Dec 1 shots, directory 668 holds Nov 9 shots,
+        // yet the camera lists 558 before 668.
+        val dir558 = listOf(0x0A8B8AAF, 0x2A8B8AAF, 0x0A8B8AB0, 0x2A8B8AB0, 0x0A8B8AB1, 0x2A8B8AB1)
+        val dir668 = listOf(0x2AA705AC, 0x2AA705AD, 0x2AA705AE)
+        val newestFirst = newestFirstHandleOrders(listOf(0x00020001 to dir558 + dir668))
+            .single().newestFirstHandles
+
+        assertEquals(
+            listOf(dir668.asReversed(), dir558.asReversed()),
+            splitNewestFirstHandleRuns(newestFirst),
+        )
+    }
+
+    @Test
+    fun interleavedFormatsAndMoviesStayInOneRun() {
+        val handles = listOf(0x09195C4D, 0x29195C4D, 0x61195C4C, 0x09195C4B, 0x29195C4B)
+        assertEquals(listOf(handles), splitNewestFirstHandleRuns(handles))
+    }
+
+    @Test
+    fun unrecognizedHandleLayoutFallsBackToOneRun() {
+        val scattered = List(200) { index -> if (index % 2 == 0) index * 0x10000 else 0x7000000 - index }
+        assertEquals(listOf(scattered), splitNewestFirstHandleRuns(scattered))
+    }
+
+    @Test
     fun duplicateHandleAcrossCardsIsKeptOnlyInFirstCardOrder() {
         assertEquals(
             listOf(

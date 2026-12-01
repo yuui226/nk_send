@@ -24,6 +24,15 @@ internal object PreviewPhotoDeleteDiagnostics {
         return record
     }
 
+    /** Catalog-order evidence shares the delete log so testers export a single file. */
+    fun note(event: String) {
+        if (!BuildConfig.DEBUG) return
+        _lines.update { lines ->
+            val line = "[scan] $event"
+            if (lines.lastOrNull() == line) lines else (lines + line).takeLast(MAX_LINES)
+        }
+    }
+
     fun report(): String = _lines.value.joinToString("\n")
         .ifEmpty { "暂无删除诊断。请在照片预览中操作一次后返回查看。" }
 

@@ -2293,7 +2293,8 @@ private fun FileListPreviewOverlayHost(params: FileListPreviewHostParams) {
                 }
             },
             onDeleteBlocked = { file, reason ->
-                beginDeleteTrace(file, cameraViewModel.getCamera())("blocked before submission: $reason")
+                val format = file.photoObjectStamp?.format?.let { " format=0x%04X".format(it) }.orEmpty()
+                beginDeleteTrace(file, cameraViewModel.getCamera())("blocked before submission: $reason$format")
             },
             onDeletePhoto = { targets, stillSelected, onResult ->
                 val camera = cameraViewModel.getCamera()

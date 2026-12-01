@@ -15,8 +15,20 @@ private val deletablePhotoExtensions = setOf(".jpg", ".png", ".nef", ".heif", ".
 private fun canonicalDeleteExtension(extension: String): String = when (extension) {
     ".jpeg" -> ".jpg"
     ".tif" -> ".tiff"
-    ".heic" -> ".heif"
+    ".heic", ".hif" -> ".heif"
     else -> extension
+}
+
+private const val PTP_FORMAT_UNDEFINED = 0x3000
+
+/**
+ * Nikon ObjectInfo reports vendor formats such as NEF on Z5 II as Undefined (0x3000), not only 0xB10x.
+ * HEIF has no generic table entry; 0x3808 is the STA direct code from [staDirectDeleteFormatCode].
+ */
+private fun deleteFormatMatchesExtension(format: Int, extension: String): Boolean = when (extension) {
+    ".nef" -> format == PTP_FORMAT_UNDEFINED || PtpConstants.getExt(format) == ".nef"
+    ".heif" -> format == PTP_FORMAT_UNDEFINED || format == 0x3808
+    else -> canonicalDeleteExtension(PtpConstants.getExt(format)) == extension
 }
 
 internal fun previewPhotoDeleteTargetIssue(file: NikonCamera.FileInfo): String? {
@@ -31,8 +43,7 @@ internal fun previewPhotoDeleteTargetIssue(file: NikonCamera.FileInfo): String? 
         file.fileName.isBlank() -> "missing-filename"
         file.captureDate.isNullOrBlank() -> "missing-capture-date"
         extension !in deletablePhotoExtensions -> "unsupported-extension"
-        stamp.format != null &&
-            canonicalDeleteExtension(PtpConstants.getExt(stamp.format)) != extension -> "format-extension-mismatch"
+        stamp.format != null && !deleteFormatMatchesExtension(stamp.format, extension) -> "format-extension-mismatch"
         else -> null
     }
 }
@@ -99,6 +110,25 @@ private fun parseCompactCaptureEpochSeconds(value: String): Long? {
         }.timeInMillis / 1000L
     }.getOrNull()
 }
+
+/**
+ * 双卡备份写入 FAT32 时可能跨过 2 秒时间戳边界；在文件名与精确字节大小一致的前提下，
+ * 允许两张卡的 captureDate 存在 4 秒以内的写入偏差。
+ */
+internal const val DUAL_CARD_BACKUP_DATE_TOLERANCE_SECONDS = 4L
+
+internal fun dualCardBackupDatesMatch(first: String?, second: String?): Boolean {
+    if (first == second) return true
+    if (first.isNullOrBlank() || second.isNullOrBlank()) return false
+    val firstSeconds = parseCompactCaptureEpochSeconds(first) ?: return false
+    val secondSeconds = parseCompactCaptureEpochSeconds(second) ?: return false
+    return kotlin.math.abs(firstSeconds - secondSeconds) <= DUAL_CARD_BACKUP_DATE_TOLERANCE_SECONDS
+}
+
+internal fun isDualCardBackupCopy(first: NikonCamera.FileInfo, second: NikonCamera.FileInfo): Boolean =
+    first.fileName == second.fileName &&
+        first.size == second.size &&
+        dualCardBackupDatesMatch(first.captureDate, second.captureDate)
 
 /**
  * Nikon's 0x9434 index reports FAT32 file timestamps (2-second granularity / write finish),
@@ -230,7 +260,8 @@ internal fun previewDeleteTargets(
     val copies = if (selectedSlot == null && backups.isNotEmpty()) {
         if (backups.size != 2 || backups[0].handle == backups[1].handle ||
             backups.none { samePreviewPhotoDeleteTarget(file, it) } || backups.any {
-                it.fileName != file.fileName || it.size != file.size || it.captureDate != file.captureDate
+                it.fileName != file.fileName || it.size != file.size ||
+                    !dualCardBackupDatesMatch(it.captureDate, file.captureDate)
             }
         ) return emptyList()
         backups

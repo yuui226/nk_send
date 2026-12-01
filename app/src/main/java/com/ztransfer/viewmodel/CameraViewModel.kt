@@ -28,6 +28,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.exifinterface.media.ExifInterface
 import com.ztransfer.diagnostics.FileOrderProbe
 import com.ztransfer.diagnostics.PhotoGenerationProbe
+import com.ztransfer.diagnostics.PreviewPhotoDeleteDiagnostics
 import com.ztransfer.diagnostics.StaConnectionDiagnostics
 import com.ztransfer.diagnostics.ThumbnailDiagnostics
 import com.ztransfer.protocol.PreviewPhotoDeleteResult
@@ -314,8 +315,13 @@ internal fun latestEffectPreviewFile(files: List<NikonCamera.FileInfo>): NikonCa
         .filter { it.extension !in EFFECT_PREVIEW_VIDEO_EXTENSIONS }
         .maxWithOrNull(compareBy<NikonCamera.FileInfo>({ it.captureDate.orEmpty() }, { it.handle }))
 
-private fun NikonCamera.FileInfo.logicalIdentity(): String =
-    "$fileName|$size|$captureDate"
+private fun NikonCamera.FileInfo.logicalBucketKey(): String =
+    "$fileName|$size"
+
+internal fun isSameLogicalPhoto(
+    first: NikonCamera.FileInfo,
+    second: NikonCamera.FileInfo,
+): Boolean = com.ztransfer.protocol.isDualCardBackupCopy(first, second)
 
 internal data class CameraHandleDelta(
     val added: Set<Int>,
@@ -353,14 +359,15 @@ internal fun reconcilePublishedCameraFiles(
     currentHandles: Set<Int>,
     indexedFilesByHandle: Map<Int, NikonCamera.FileInfo>,
 ): List<NikonCamera.FileInfo> {
-    val aliasesByIdentity = LinkedHashMap<String, MutableList<NikonCamera.FileInfo>>()
+    val aliasesByBucket = LinkedHashMap<String, MutableList<NikonCamera.FileInfo>>()
     indexedFilesByHandle.forEach { (handle, file) ->
         if (handle in currentHandles) {
-            aliasesByIdentity.getOrPut(file.logicalIdentity()) { ArrayList(1) } += file
+            aliasesByBucket.getOrPut(file.logicalBucketKey()) { ArrayList(1) } += file
         }
     }
     return publishedFiles.mapNotNull { published ->
-        val aliases = aliasesByIdentity[published.logicalIdentity()]
+        val aliases = aliasesByBucket[published.logicalBucketKey()]
+            ?.filter { isSameLogicalPhoto(published, it) }
         if (aliases.isNullOrEmpty()) {
             published.takeIf { it.handle in currentHandles }
         } else {
@@ -435,6 +442,31 @@ internal fun newestFirstHandleOrders(
             newestFirstHandles = rawHandles.asReversed().filter { seen.add(it) },
         )
     }
+}
+
+private const val HANDLE_RUN_MAX_STEP = 0x4000L
+private const val MAX_HANDLE_RUNS_PER_CARD = 64
+
+/**
+ * Nikon 多目录卡（实测 Z5 II）按目录 ID 分段返回 handle：段内旧到新，但目录 ID 与拍摄时间无关，
+ * 整卡反转会先读到旧目录。去掉最高字节的格式/卡槽标记后，同目录相邻文件只差文件编号（低 14 位），
+ * 跨目录会越过整个编号区间。拆段后交给按真实拍摄时间的归并，最新照片与另一张卡的备份副本
+ * 才会就近读到。分段异常多说明不是这种编号，保持一段，避免首屏前先读大量分段首项。
+ */
+internal fun splitNewestFirstHandleRuns(newestFirst: List<Int>): List<List<Int>> {
+    if (newestFirst.size < 2) return listOf(newestFirst)
+    val runs = ArrayList<List<Int>>()
+    var start = 0
+    for (index in 1 until newestFirst.size) {
+        val step = (newestFirst[index - 1] and 0x00FFFFFF).toLong() - (newestFirst[index] and 0x00FFFFFF)
+        if (step !in 0L until HANDLE_RUN_MAX_STEP) {
+            runs += newestFirst.subList(start, index)
+            start = index
+            if (runs.size >= MAX_HANDLE_RUNS_PER_CARD) return listOf(newestFirst)
+        }
+    }
+    runs += newestFirst.subList(start, newestFirst.size)
+    return runs
 }
 
 /**
@@ -3407,10 +3439,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (camera !== cam) return
         val hasKnownBaseline = knownHandlesCamera === cam
         indexedCameraFiles[handle] = info
-        val newIdentity = info.logicalIdentity()
         val previousState = _state.getAndUpdate { state ->
             val duplicateIndex = state.files.indexOfFirst {
-                it.handle == handle || it.logicalIdentity() == newIdentity
+                it.handle == handle || isSameLogicalPhoto(it, info)
             }
             if (duplicateIndex < 0) {
                 state.copy(files = listOf(info) + state.files)
@@ -3426,7 +3457,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         val added = previousState.files.none {
-            it.handle == handle || it.logicalIdentity() == newIdentity
+            it.handle == handle || isSameLogicalPhoto(it, info)
         }
         if (knownHandlesCamera === cam) knownHandles += handle
         if (added && hasKnownBaseline && knownHandlesCamera === cam) {
@@ -3828,13 +3859,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
                 val allFiles = existingFiles.toMutableList()
                 var publishedFiles = BatchPublishedList.from(existingFiles)
-                // 备份模式下同一张照片在两张卡各有一份（handle 不同）：按 名称+大小+拍摄时间
+                // 备份模式下同一张照片在两张卡各有一份（handle 不同）：按 名称+精确大小+拍摄时间(±4s容差)
                 // 去重，列表只显示一份；溢出/RAW+JPG 分卡等模式互不相同，不受影响。
-                val indexByIdentity = HashMap<String, Int>(
+                val indicesByBucket = HashMap<String, MutableList<Int>>(
                     existingFiles.size + remainingHandleCount
                 )
                 existingFiles.forEachIndexed { index, file ->
-                    indexByIdentity[file.logicalIdentity()] = index
+                    indicesByBucket.getOrPut(file.logicalBucketKey()) { ArrayList(1) } += index
                 }
 
                 val dynamicDualCardSchedule = activeSnapshot.handleOrders.count {
@@ -3880,10 +3911,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     val additions = ArrayList<NikonCamera.FileInfo>(acceptedBatch.size)
                     val replacements = HashMap<Int, NikonCamera.FileInfo>()
                     acceptedBatch.forEach { file ->
-                        val identity = file.logicalIdentity()
-                        val existingIndex = indexByIdentity[identity]
+                        val bucket = indicesByBucket.getOrPut(file.logicalBucketKey()) { ArrayList(1) }
+                        val existingIndex = bucket.firstOrNull { isSameLogicalPhoto(allFiles[it], file) }
                         if (existingIndex == null) {
-                            indexByIdentity[identity] = allFiles.size
+                            bucket += allFiles.size
                             allFiles += file
                             additions += file
                         } else {
@@ -3992,26 +4023,35 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         onBatch = publishBatch,
                         stopAfterBatch = { stopAtPhotoRange },
                     )
-                } else if (nonEmptyRemainingOrders.size == 1) {
-                    cam.streamFileInfo(
-                        handles = nonEmptyRemainingOrders.single().newestFirstHandles,
-                        batchSize = FILE_THUMBNAIL_PIPELINE_BATCH_SIZE,
-                        fastFirstBatch = true,
-                        nextBatchSize = nextScanBatchSize,
-                        onBatch = publishBatch,
-                        stopAfterBatch = { stopAtPhotoRange },
-                    )
                 } else {
-                    cam.streamMergedFileInfo(
-                        newestFirstHandlesByStorage = nonEmptyRemainingOrders.map {
-                            it.newestFirstHandles
-                        },
-                        batchSize = FILE_THUMBNAIL_PIPELINE_BATCH_SIZE,
-                        fastFirstBatch = true,
-                        nextBatchSize = nextScanBatchSize,
-                        onBatch = publishBatch,
-                        stopAfterBatch = { stopAtPhotoRange },
-                    )
+                    val handleRuns = nonEmptyRemainingOrders.flatMap {
+                        splitNewestFirstHandleRuns(it.newestFirstHandles)
+                    }
+                    if (com.ztransfer.BuildConfig.DEBUG) {
+                        PreviewPhotoDeleteDiagnostics.note(
+                            "scan runs=${handleRuns.size} heads=" +
+                                handleRuns.take(12).joinToString(",") { "0x%08X".format(it.first()) },
+                        )
+                    }
+                    if (handleRuns.size == 1) {
+                        cam.streamFileInfo(
+                            handles = handleRuns.single(),
+                            batchSize = FILE_THUMBNAIL_PIPELINE_BATCH_SIZE,
+                            fastFirstBatch = true,
+                            nextBatchSize = nextScanBatchSize,
+                            onBatch = publishBatch,
+                            stopAfterBatch = { stopAtPhotoRange },
+                        )
+                    } else {
+                        cam.streamMergedFileInfo(
+                            newestFirstHandlesByStorage = handleRuns,
+                            batchSize = FILE_THUMBNAIL_PIPELINE_BATCH_SIZE,
+                            fastFirstBatch = true,
+                            nextBatchSize = nextScanBatchSize,
+                            onBatch = publishBatch,
+                            stopAfterBatch = { stopAtPhotoRange },
+                        )
+                    }
                 }
 
                 if (PhotoGenerationProbe.enabled && cam.staAlbumAccessValidated) {

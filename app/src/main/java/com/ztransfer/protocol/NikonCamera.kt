@@ -108,6 +108,27 @@ internal fun selectNewestFileHeadIndex(
     return selected.takeIf { it >= 0 }
 }
 
+/**
+ * 备份模式的另一张卡副本此时已作为 head 读到，必须随本批一起发布：批次边界后打开预览
+ * 会取消扫描，若把它留到下一批，预览期间这张照片只剩单卡归属，卡号标签和删除目标都会缺一张。
+ * 返回被一并取出的 head 数量。
+ */
+internal fun takeBackupCopyHeads(
+    output: MutableList<NikonCamera.FileInfo>,
+    heads: MutableList<NikonCamera.FileInfo?>,
+): Int {
+    var taken = 0
+    heads.indices.forEach { index ->
+        val head = heads[index] ?: return@forEach
+        if (output.any { isDualCardBackupCopy(it, head) }) {
+            output += head
+            heads[index] = null
+            taken++
+        }
+    }
+    return taken
+}
+
 internal data class ParsedObjectCacheIdentity(
     val fileName: String,
     val captureDate: String?,
@@ -3926,6 +3947,7 @@ class NikonCamera(private val context: Context) {
                         heads[selected] = null
                         completed++
                     }
+                    completed += takeBackupCopyHeads(this, heads)
             } }
             if (output.isNotEmpty()) {
                 onBatch(output, completed, total)
@@ -5180,6 +5202,7 @@ class NikonCamera(private val context: Context) {
                     heads[selected] = null
                     completed++
                 }
+                completed += takeBackupCopyHeads(this, heads)
             } }
 
             if (FileOrderProbe.enabled && requestedHandles.isNotEmpty()) {

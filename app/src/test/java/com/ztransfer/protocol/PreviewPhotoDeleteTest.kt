@@ -505,4 +505,47 @@ class PreviewPhotoDeleteTest {
         assertEquals("delete", gate.tryPriorityCameraTransaction("delete", 1_000) { gate.currentOwner() })
         assertEquals("none", gate.currentOwner())
     }
+
+    @Test
+    fun dualCardBackupDatesAllowSmallFat32ClockSkewButRejectDistantShots() {
+        assertTrue(dualCardBackupDatesMatch("20261130T193000", "20261130T193000"))
+        assertTrue(dualCardBackupDatesMatch("20261130T193000", "20261130T193002"))
+        assertTrue(dualCardBackupDatesMatch("20261130T193058", "20261130T193102"))
+        assertFalse(dualCardBackupDatesMatch("20261130T193000", "20261130T193005"))
+        assertFalse(dualCardBackupDatesMatch("20261130T193000", "20261201T193000"))
+        assertFalse(dualCardBackupDatesMatch("20261130T193000", null))
+    }
+
+    @Test
+    fun nikonUndefinedFormatIsAcceptedOnlyForNefTargets() {
+        val stamp = checkNotNull(original.photoObjectStamp)
+        val nef = original.copy(fileName = "A.NEF", photoObjectStamp = stamp.copy(format = 0x3000))
+        assertNull(previewPhotoDeleteTargetIssue(nef))
+        assertNull(previewPhotoDeleteTargetIssue(nef.copy(photoObjectStamp = stamp.copy(format = 0xB101))))
+        assertEquals("format-extension-mismatch",
+            previewPhotoDeleteTargetIssue(original.copy(photoObjectStamp = stamp.copy(format = 0x3000))))
+        assertEquals("format-extension-mismatch",
+            previewPhotoDeleteTargetIssue(nef.copy(photoObjectStamp = stamp.copy(format = 0x3801))))
+
+        val hif = original.copy(fileName = "A.HIF", photoObjectStamp = stamp.copy(format = 0x3000))
+        assertNull(previewPhotoDeleteTargetIssue(hif))
+        assertNull(previewPhotoDeleteTargetIssue(hif.copy(photoObjectStamp = stamp.copy(format = 0x3808))))
+        assertEquals("format-extension-mismatch",
+            previewPhotoDeleteTargetIssue(hif.copy(photoObjectStamp = stamp.copy(format = 0x3801))))
+    }
+
+    @Test
+    fun batchBoundaryKeepsBackupCopyWithItsPublishedTwin() {
+        val second = secondCardCopy().copy(captureDate = "20261129T152037")
+        val other = original.copy(handle = 40, fileName = "B.JPG")
+        val output = mutableListOf(second)
+        val heads = mutableListOf<NikonCamera.FileInfo?>(original, null)
+        assertEquals(1, takeBackupCopyHeads(output, heads))
+        assertEquals(listOf(second, original), output)
+        assertEquals(listOf<NikonCamera.FileInfo?>(null, null), heads)
+
+        val unrelated = mutableListOf<NikonCamera.FileInfo?>(other, null)
+        assertEquals(0, takeBackupCopyHeads(mutableListOf(second), unrelated))
+        assertEquals(other, unrelated[0])
+    }
 }
