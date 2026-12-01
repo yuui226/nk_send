@@ -1,4 +1,4 @@
-﻿# Run on macOS: pwsh -NoProfile -File server/tests/admin-mac.test.ps1
+# Run on macOS: pwsh -NoProfile -File server/tests/admin-mac.test.ps1
 # Native credential/network/clipboard/dialog commands are mocked: no remote state changes.
 $ErrorActionPreference = 'Stop'
 $env:ZT_ADMIN_TOKEN = 'mac-test-token'
