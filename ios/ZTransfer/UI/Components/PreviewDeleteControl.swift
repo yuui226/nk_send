@@ -28,6 +28,7 @@ struct PreviewDeleteControl: View {
     let onPullStarted: () -> Void
     let onBlocked: () -> Void
     let onConfirm: () -> Void
+    var haptics: ZTransferHaptics = .shared
     @State private var tracking = false
     @State private var beganExpanded = false
     @State private var vertical = false
@@ -42,6 +43,7 @@ struct PreviewDeleteControl: View {
     @State private var resultAlpha: CGFloat = 0
     @State private var resultScale: CGFloat = 0.55
     @State private var resultSucceeded = false
+    @State private var confirmedRetract = false
 
     private var progress: CGFloat { min(max(distance / Self.threshold, 0), 1) }
     private var armed: Bool { vertical && distance >= Self.threshold }
@@ -59,10 +61,9 @@ struct PreviewDeleteControl: View {
     var body: some View {
         let title = AppLocalized.resource("preview_delete_pull")
         let labelWidth = ceil((title as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: 12, weight: .medium)]).width) + 4
-        let showLabel = expanded && !busy
+        let showLabel = expanded && !busy && !confirmedRetract
         let retract = CGFloat(ZTransferAndroidMotion.tween(milliseconds: 1_000).sample(
             at: Int64(progress * 1_000_000_000), from: 0, to: 1, velocity: 0).value)
-        let visibleWidth = showLabel ? (labelWidth * (1 - retract)).rounded() : 0
         let rawY = bounce ?? (vertical ? travel : 0)
         let y = rawY < 0 ? -6 * (1 - exp(rawY / 6)) : rawY
         let pullStretch = min(max((distance - Self.threshold) / Self.threshold, 0), 1) * 0.055
@@ -70,18 +71,26 @@ struct PreviewDeleteControl: View {
         let squash = min(max(-y / 6, 0), 1) * 0.07
         let scaleY = vertical ? 1 + pullStretch : (bounce == nil ? 1 : 1 + speedStretch - squash)
         let scaleX = vertical ? 1 - pullStretch * 0.55 : (bounce == nil ? 1 : 1 - speedStretch * 0.55 + squash * 0.75)
-        PreviewDeleteArmedPresentation(fraction: armed ? 1 : 0) { fraction in
-            chrome(title: title, showLabel: showLabel, retract: retract, visibleWidth: visibleWidth, armedFraction: fraction)
+        PreviewDeleteLabelPresentation(width: showLabel ? labelWidth : 0) { animatedWidth in
+            let visibleWidth = (max(0, animatedWidth) * (1 - retract)).rounded()
+            PreviewDeleteArmedPresentation(fraction: armed ? 1 : 0) { fraction in
+                PreviewDeleteResultTintPresentation(alpha: resultAlpha) { animatedResultAlpha in
+                    chrome(title: title, showLabel: showLabel, retract: retract, visibleWidth: visibleWidth,
+                           armedFraction: fraction, animatedResultAlpha: animatedResultAlpha)
+                }
+            }
+            .animation(.interpolatingSpring(mass: 1, stiffness: 1500, damping: sqrt(1500)), value: armed)
+            .scaleEffect(x: scaleX, y: scaleY)
+            .offset(y: y)
+            .overlay(alignment: .leading) {
+                PreviewDeleteTouchInput(enabled: available, onMove: updatePull, onRelease: finishPull, onCancel: resetPull)
+                    .frame(width: 48 + visibleWidth, height: 48)
+                    .offset(x: -6)
+                    .accessibilityHidden(true)
+            }
         }
-        .animation(.interpolatingSpring(mass: 1, stiffness: 1500, damping: sqrt(1500)), value: armed)
-        .scaleEffect(x: scaleX, y: scaleY)
-        .offset(y: y)
+        .animation(confirmedRetract ? nil : (showLabel ? Self.bouncy : Self.shrink), value: showLabel)
         .contentShape(Rectangle())
-        .overlay(alignment: .leading) {
-            PreviewDeleteTouchInput(onMove: updatePull, onRelease: finishPull, onCancel: resetPull)
-                .frame(width: 36 + visibleWidth, height: 36)
-                .accessibilityHidden(true)
-        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(AppLocalized.resource("preview_delete_camera_photo"))
         .accessibilityValue(visualState == .deleting ? AppLocalized.resource("preview_delete_in_progress")
@@ -100,6 +109,7 @@ struct PreviewDeleteControl: View {
         }
         .onChange(of: visualState) { state in
             if state == .deleting { blinkStarted = .now }
+            if state == .idle && !expanded { confirmedRetract = false }
             let result = state == .succeeded || state == .failed
             if result {
                 lastBlinkAlpha = blinkAlpha()
@@ -108,21 +118,23 @@ struct PreviewDeleteControl: View {
             withAnimation(.timingCurve(0.4, 0, 0.2, 1, duration: 0.24)) { resultAlpha = result ? 1 : 0 }
             withAnimation(result ? Self.bouncy : .easeInOut(duration: 0.12)) { resultScale = result ? 1 : 0.55 }
         }
+        .onChange(of: expanded) { if !$0 { confirmedRetract = false } }
         .onChange(of: available) { if !$0 && tracking { resetPull() } }
         .onDisappear {
             returnTask?.cancel()
+            bounce = nil; bounceVelocity = 0; confirmedRetract = false
             motion.ownsTouch = false
             motion.distance = 0
         }
     }
 
     private func chrome(title: String, showLabel: Bool, retract: CGFloat, visibleWidth: CGFloat,
-                        armedFraction: CGFloat) -> some View {
+                        armedFraction: CGFloat, animatedResultAlpha: CGFloat) -> some View {
         let error = ZTransferColors.statusError
         let success = ZTransferColors.statusConnected
         let tint = resultSucceeded ? success : error
-        let successWeight = resultSucceeded ? resultAlpha * 0.28 : 0
-        let totalTint = min(armedFraction + resultAlpha * 0.28, 1)
+        let successWeight = resultSucceeded ? animatedResultAlpha * 0.28 : 0
+        let totalTint = min(armedFraction + animatedResultAlpha * 0.28, 1)
         return HStack(spacing: 0) {
             ZStack {
                 TimelineView(.animation(paused: visualState != .deleting)) { _ in
@@ -140,24 +152,27 @@ struct PreviewDeleteControl: View {
                     .scaleEffect(resultScale)
                     .opacity(resultAlpha)
                     .rotationEffect(.degrees((resultSucceeded ? 18 : -18) * (1 - resultAlpha)))
-            }.frame(width: 36, height: 36)
+            }
+            .frame(width: 18, height: 36)
+            .padding(.leading, 9)
             Text(title).font(.system(size: 12, weight: .medium)).lineLimit(1).fixedSize()
                 .foregroundStyle(error.opacity(blockedKey == nil ? 1 : 0.42).mix(with: .white, by: armedFraction, scheme: scheme))
                 .padding(.horizontal, 2)
                 .opacity(max(0, 1 - retract * 1.35))
                 .opacity(showLabel ? 1 : 0)
-                .animation(busy ? nil : showLabel
+                .animation((busy || confirmedRetract) ? nil : showLabel
                     ? .interpolatingSpring(mass: 1, stiffness: 400, damping: 40)
                     : .timingCurve(0.4, 0, 0.2, 1, duration: 0.15), value: showLabel)
                 .frame(width: visibleWidth, alignment: .leading)
-                .animation(busy ? nil : showLabel ? Self.bouncy : Self.shrink, value: showLabel)
                 .clipped()
+            Color.clear.frame(width: 9, height: 1)
         }
         .frame(height: 36, alignment: .leading)
         .background {
             ZTransferButtonMaterialSurface(skin: .init(storedValue: skinPreset), cornerRadius: 10,
-                activeColor: error.mix(with: success, by: totalTint > 0.001 ? successWeight / totalTint : 0, scheme: scheme),
-                showOutline: false, activeProgress: totalTint)
+                showOutline: false,
+                tintColor: error.mix(with: success, by: totalTint > 0.001 ? successWeight / totalTint : 0, scheme: scheme),
+                tintProgress: totalTint)
         }
     }
 
@@ -182,20 +197,20 @@ struct PreviewDeleteControl: View {
         guard !rejected else { return }
         let x = translation.width, y = translation.height
         if !vertical, hypot(x, y) > 8 {
-            guard beganExpanded, y > abs(x) else { rejected = true; return }
+            guard beganExpanded, available, y > abs(x) else { rejected = true; return }
             returnTask?.cancel()
             bounce = nil; bounceVelocity = 0
             dragOriginY = y
             vertical = true
         }
-        guard vertical else { return }
+        guard vertical, available else { return }
         motion.distance = max(0, y - dragOriginY)
         if distance >= Self.threshold, !thresholdTicked {
             thresholdTicked = true
-            ZTransferHaptics.shared.play(.deleteThreshold)
+            haptics.play(.deleteThreshold)
         } else if distance < Self.threshold * 0.85, thresholdTicked {
             thresholdTicked = false
-            ZTransferHaptics.shared.play(.navigation)
+            haptics.play(.selection)
         }
     }
 
@@ -244,14 +259,29 @@ struct PreviewDeleteControl: View {
     private func toggleExpanded() {
         guard !busy else { return }
         guard expanded || (available && canConfirm()) else { onBlocked(); return }
-        ZTransferHaptics.shared.play(.navigation)
+        confirmedRetract = false
+        haptics.play(.selection)
         expanded.toggle()
     }
 
     private func confirm() {
-        ZTransferHaptics.shared.play(.navigation)
+        confirmedRetract = true
+        haptics.play(.selection)
         onConfirm()
     }
+}
+
+/// The glass and hit area use the animated width before finger-driven retraction.
+private struct PreviewDeleteLabelPresentation<Content: View>: View, Animatable {
+    var width: CGFloat
+    @ViewBuilder let content: (CGFloat) -> Content
+
+    nonisolated var animatableData: CGFloat {
+        get { width }
+        set { width = newValue }
+    }
+
+    var body: some View { content(width) }
 }
 
 /// Only the armed tint and glyph spring. The lever's translation stays under the finger.
@@ -267,9 +297,22 @@ private struct PreviewDeleteArmedPresentation<Content: View>: View, Animatable {
     var body: some View { content(fraction) }
 }
 
+private struct PreviewDeleteResultTintPresentation<Content: View>: View, Animatable {
+    var alpha: CGFloat
+    @ViewBuilder let content: (CGFloat) -> Content
+
+    nonisolated var animatableData: CGFloat {
+        get { alpha }
+        set { alpha = newValue }
+    }
+
+    var body: some View { content(alpha) }
+}
+
 /// Owns just one finger from down to release. UIKit delivers interruptions
 /// directly so a cancelled or multi-touch pull cannot commit a delete.
 struct PreviewDeleteTouchInput: UIViewRepresentable {
+    var enabled: Bool = true
     let onMove: (CGSize) -> Void
     let onRelease: (CGSize) -> Void
     let onCancel: () -> Void
@@ -284,6 +327,7 @@ struct PreviewDeleteTouchInput: UIViewRepresentable {
         view.move = onMove
         view.release = onRelease
         view.cancel = onCancel
+        if !enabled && view.hasActiveTouch { view.reset() }
     }
 
     final class Input: UIView {
@@ -291,12 +335,23 @@ struct PreviewDeleteTouchInput: UIViewRepresentable {
         var release: (CGSize) -> Void = { _ in }
         var cancel: () -> Void = {}
         private var finger: UITouch?
+        var hasActiveTouch: Bool { finger != nil }
         private var origin = CGPoint.zero
         private var boundsAtDown = CGRect.zero
         private var pulling = false
 
+        private func hasUnexpectedOtherTouches(_ event: UIEvent?, allowed: UITouch) -> Bool {
+            guard let ownTouches = event?.touches(for: self) else { return false }
+            return ownTouches.contains { $0 !== allowed && $0.phase != .ended && $0.phase != .cancelled }
+        }
+
+        private func withinTapBounds(_ point: CGPoint) -> Bool {
+            boundsAtDown.contains(point)
+        }
+
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
             guard finger == nil, touches.count == 1, let touch = touches.first,
+                  !hasUnexpectedOtherTouches(event, allowed: touch),
                   let window, window.isKeyWindow else { reset(); return }
             finger = touch
             origin = touch.location(in: window)
@@ -305,23 +360,27 @@ struct PreviewDeleteTouchInput: UIViewRepresentable {
         }
 
         override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-            guard let finger, touches.contains(finger), let window, window.isKeyWindow else { reset(); return }
+            guard let finger, touches.contains(finger),
+                  !hasUnexpectedOtherTouches(event, allowed: finger),
+                  let window, window.isKeyWindow else { reset(); return }
             let point = finger.location(in: window)
             let delta = CGSize(width: point.x - origin.x, height: point.y - origin.y)
             if !pulling && hypot(delta.width, delta.height) > 8 {
                 guard delta.height > abs(delta.width) else { reset(); return }
                 pulling = true
             }
-            guard pulling || boundsAtDown.contains(point) else { reset(); return }
+            guard pulling || withinTapBounds(point) else { reset(); return }
             move(delta)
         }
 
         override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-            guard let finger, touches.contains(finger), let window, window.isKeyWindow else { reset(); return }
+            guard let finger, touches.contains(finger),
+                  !hasUnexpectedOtherTouches(event, allowed: finger),
+                  let window, window.isKeyWindow else { reset(); return }
             let point = finger.location(in: window)
             let delta = CGSize(width: point.x - origin.x, height: point.y - origin.y)
             self.finger = nil
-            if pulling || boundsAtDown.contains(point) { release(delta) }
+            if pulling || withinTapBounds(point) { release(delta) }
             else { cancel() }
             pulling = false
         }
@@ -344,7 +403,7 @@ struct PreviewDeleteTouchInput: UIViewRepresentable {
 
         deinit { NotificationCenter.default.removeObserver(self) }
 
-        private func reset() { finger = nil; pulling = false; cancel() }
+        func reset() { finger = nil; pulling = false; cancel() }
     }
 }
 

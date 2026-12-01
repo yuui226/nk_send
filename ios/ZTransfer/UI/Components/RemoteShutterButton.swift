@@ -9,7 +9,6 @@ struct RemoteShutterMotion {
     private(set) var size: ZTransferScalarAnimation
     private(set) var corner: ZTransferScalarAnimation
     private(set) var timerAccent = ZTransferScalarAnimation(value: 0)
-    private(set) var countdownWidth: ZTransferScalarAnimation?
     init(diameter: Float = 76, focusing: Bool = false, recording: Bool = false, timerVisible: Bool = false) {
         size = .init(value: diameter * (recording ? Float(28) / 76 : Float(60) / 76))
         corner = .init(value: diameter * (recording ? Float(7) / 76 : Float(30) / 76))
@@ -18,7 +17,7 @@ struct RemoteShutterMotion {
         timerAccent.reset(to: timerVisible ? 1 : 0)
     }
     mutating func configure(held: Bool, focusing: Bool, recording: Bool, diameter: Float,
-                            timerEnabled: Bool = false, movie: Bool = false, seconds: Int = 0) {
+                            timerEnabled: Bool = false, movie: Bool = false) {
         let down = held || focusing
         press.retarget(down ? 0.95 : 1, using: down ? .tween(milliseconds: 100)
             : .underdampedSpring(stiffness: 400, dampingRatio: 0.5))
@@ -27,25 +26,18 @@ struct RemoteShutterMotion {
         corner.retarget(diameter * (recording ? Float(7) / 76 : Float(30) / 76), using: .tween(milliseconds: 160))
         if movie {
             timerAccent.reset(to: 0)
-            countdownWidth = nil
         } else {
             timerAccent.retarget(timerEnabled ? 1 : 0, using: .tween(milliseconds: 160))
-        }
-        if seconds > 0 {
-            let font = UIFont.monospacedDigitSystemFont(ofSize: CGFloat(diameter) * 0.40, weight: .semibold)
-            let width = Float((String(seconds) as NSString).size(withAttributes: [.font: font]).width)
-            if countdownWidth == nil { countdownWidth = .init(value: width) }
-            else { countdownWidth?.retarget(width, using: .bouncy) }
         }
     }
     var needsFrames: Bool {
         press.isRunning || focus.isRunning || size.isRunning || corner.isRunning ||
-        timerAccent.isRunning || countdownWidth?.isRunning == true
+        timerAccent.isRunning
     }
     mutating func advance(_ now: Int64) {
         press.advance(frameNanos: now); focus.advance(frameNanos: now)
         size.advance(frameNanos: now); corner.advance(frameNanos: now)
-        timerAccent.advance(frameNanos: now); countdownWidth?.advance(frameNanos: now)
+        timerAccent.advance(frameNanos: now)
     }
 }
 
@@ -92,11 +84,10 @@ final class RemoteShutterController: NSObject, ObservableObject {
         let size: Float
         let corner: Float
         let timerAccent: Float
-        let countdownWidth: Float?
         init(_ motion: RemoteShutterMotion) {
             press = motion.press.value; focus = motion.focus.value
             size = motion.size.value; corner = motion.corner.value
-            timerAccent = motion.timerAccent.value; countdownWidth = motion.countdownWidth?.value
+            timerAccent = motion.timerAccent.value
         }
     }
     private(set) var motion: RemoteShutterMotion
@@ -162,7 +153,7 @@ final class RemoteShutterController: NSObject, ObservableObject {
     private func updateMotion() {
         motion.configure(held: gesture.held && !configuration.cancelsTimer, focusing: configuration.focusing,
                          recording: configuration.recording, diameter: Float(configuration.diameter),
-                         timerEnabled: configuration.cancelsTimer, movie: configuration.movie, seconds: configuration.remainingSeconds)
+                         timerEnabled: configuration.cancelsTimer, movie: configuration.movie)
         publish()
         if active, motion.needsFrames, link == nil {
             let next = CADisplayLink(target: ClockTarget(self), selector: #selector(ClockTarget.frame(_:)))
@@ -270,19 +261,23 @@ private struct RemoteShutterDrawing: View {
                 RemoteCameraToolLoading(diameter: configuration.diameter * 52 / 76,
                     strokeWidth: 3, color: ZTransferColors.primaryText)
             } else {
-                RoundedRectangle(cornerRadius: CGFloat(motion.corner), style: .circular)
-                    .fill(fill)
-                    .frame(width: CGFloat(motion.size), height: CGFloat(motion.size))
-                    .scaleEffect(CGFloat(motion.focus))
-            }
-            if !movie && configuration.cancelsTimer {
-                timerFace(width: motion.countdownWidth.map(CGFloat.init))
-                    .transition(.asymmetric(insertion: .opacity.animation(Self.fadeIn), removal: .opacity.animation(Self.fadeOut)))
+                ZStack {
+                    RoundedRectangle(cornerRadius: CGFloat(motion.corner), style: .circular)
+                        .fill(fill)
+                        .frame(width: CGFloat(motion.size), height: CGFloat(motion.size))
+                        .scaleEffect(CGFloat(motion.focus))
+                    ZStack {
+                        if !movie && configuration.cancelsTimer {
+                            timerFace()
+                                .transition(.asymmetric(insertion: .opacity.animation(Self.fadeIn), removal: .opacity.animation(Self.fadeOut)))
+                        }
+                    }
+                    .animation(movie ? nil : Self.fadeIn, value: configuration.cancelsTimer)
+                }
             }
         }.allowsHitTesting(false).accessibilityHidden(true)
             .overlay { RemoteShutterInput(controller: controller, configuration: configuration, updateActions: updateActions) }
             .scaleEffect(CGFloat(motion.press))
-            .animation(movie ? nil : Self.fadeIn, value: configuration.cancelsTimer)
             .onAppear {
                 if configuration.remainingSeconds > 0 { lastSeconds = configuration.remainingSeconds }
                 lastCounting = configuration.remainingSeconds > 0
@@ -290,23 +285,12 @@ private struct RemoteShutterDrawing: View {
             .onChange(of: configuration.remainingSeconds) { seconds in
                 guard seconds > 0 else { return }
                 lastSeconds = seconds
-                // Android's polite live region: announce whole seconds only,
-                // never interrupt speech or wake work for visual animation frames.
-                guard UIAccessibility.isVoiceOverRunning else { return }
-                let attributes: [NSAttributedString.Key: Any]
-                if #available(iOS 17, *) {
-                    attributes = [.accessibilitySpeechAnnouncementPriority: UIAccessibilityPriority.low.rawValue]
-                } else {
-                    attributes = [.accessibilitySpeechQueueAnnouncement: true]
-                }
-                UIAccessibility.post(notification: .announcement,
-                    argument: NSAttributedString(string: String(seconds), attributes: attributes))
             }
             .onChange(of: configuration.cancelsTimer) { if $0 { lastCounting = configuration.remainingSeconds > 0 } }
             .onChange(of: configuration.remainingSeconds > 0) { if configuration.cancelsTimer { lastCounting = $0 } }
     }
 
-    private func timerFace(width: CGFloat?) -> some View {
+    private func timerFace() -> some View {
         let counting = configuration.cancelsTimer ? configuration.remainingSeconds > 0 : lastCounting
         return ZStack {
             if counting {
@@ -314,7 +298,6 @@ private struct RemoteShutterDrawing: View {
                 QueueAnimatedValue(text: String(seconds), value: Int64(seconds),
                     style: .init(size: configuration.diameter * 0.30, lineHeight: configuration.diameter * 0.36),
                     weight: .semibold, color: ZTransferColors.accentBlue)
-                    .frame(width: width, alignment: .center)
                     .transition(.opacity)
             } else {
                 RemoteCameraToolLoading(diameter: configuration.diameter * 52 / 76, strokeWidth: 3,
@@ -336,7 +319,7 @@ private struct RemoteShutterInput: UIViewRepresentable {
         view.controller = controller
         let enabled = configuration.enabled && !configuration.capturing
         view.accessibilityTraits = enabled ? .button : [.button, .notEnabled]
-        view.accessibilityValue = configuration.remainingSeconds > 0 ? String(configuration.remainingSeconds) : nil
+        view.accessibilityValue = nil
         view.accessibilityLabel = AppLocalized.resource(configuration.cancelsTimer ? "cancel" : "cd_remote_entry")
     }
     final class Input: UIView {

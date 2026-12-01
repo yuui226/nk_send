@@ -286,6 +286,7 @@ struct RootView: View {
                 .id(session.map(ObjectIdentifier.init))
         }
         .overlay { PhotoListHint(state: staReconnectHint) }
+        .overlay { AppStoreUpdatePromptHost() }
         .onReceive(connectionModel.staReconnectRequests) { _ in
             staReconnectHint.show(AppLocalized.resource("sta_reconnect_attempting"))
         }

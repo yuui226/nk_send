@@ -494,6 +494,7 @@ final class RemoteViewModel: @preconcurrency ObservableObject {
                         if state.capture == .capturing { captureObjectAdded = true }
                     case 0xC10A:
                         if lastStopCommandAt.map({ $0.duration(to: .now) > .seconds(2) }) ?? true {
+                            selfTimer.cancel()
                             setRecording(true)
                         }
                     case 0xC108, 0xC105:
@@ -768,9 +769,9 @@ final class RemoteViewModel: @preconcurrency ObservableObject {
 
     /// Timer reads can observe the selector before the event refresh. Adopt
     /// that same transition, including exposure/focus state, in either path.
-    private func applyMovieMode(_ nextMovie: Bool) async {
+    private func applyMovieMode(_ nextMovie: Bool, forceRefresh: Bool = false) async {
         guard !stopRequested else { return }
-        let changed = nextMovie != movieMode
+        let changed = nextMovie != movieMode || forceRefresh
         if changed {
             dismissCameraTool()
             invalidateFocusFrame()
@@ -1349,7 +1350,7 @@ final class RemoteViewModel: @preconcurrency ObservableObject {
             }, onDismiss: { [weak self] in self?.retireCameraTool(id) },
             onWriteBusyChanged: { [weak self] busy in
                 guard let self else { return false }
-                if busy && self.cameraToolWriting { return false }
+                if busy && (self.cameraToolWriting || self.selfTimer.active) { return false }
                 self.cameraToolWriting = busy
                 return true
             })
@@ -1757,7 +1758,10 @@ final class RemoteViewModel: @preconcurrency ObservableObject {
                 guard let self else { return false }
                 let actualMovie = try await camera.remoteMovieMode()
                 guard selfTimerValid(settings: settings), selfTimer.focusing else { return false }
-                if actualMovie == true { await applyMovieMode(true); return false }
+                if actualMovie == true {
+                    adoptPhysicalMovieSwitch()
+                    return false
+                }
                 let descriptor = try await camera.remoteFocusMode()
                 guard selfTimerValid(settings: settings), selfTimer.focusing else { return false }
                 if let descriptor {
@@ -1785,10 +1789,7 @@ final class RemoteViewModel: @preconcurrency ObservableObject {
                 try Task.checkCancellation()
                 guard permission.isCurrent, selfTimerValid(settings: settings) else { return }
                 if currentMovie == true {
-                    // Adoption cancels this worker; drain its mode transition
-                    // with the same uncancelled ownership as the final read.
-                    let adoption = Task { await self.applyMovieMode(true) }
-                    await adoption.value
+                    adoptPhysicalMovieSwitch()
                     return
                 }
                 // The next interval starts when the shutter response returns.
@@ -1803,6 +1804,19 @@ final class RemoteViewModel: @preconcurrency ObservableObject {
             })
         if started { haptics.play(.selection) }
         return started
+    }
+
+    private func adoptPhysicalMovieSwitch() {
+        let needsRefresh = !movieMode
+        dismissCameraTool()
+        invalidateFocusFrame()
+        movieMode = true
+        state.movieMode = true
+        if needsRefresh {
+            Task { @MainActor [weak self] in
+                await self?.applyMovieMode(true, forceRefresh: true)
+            }
+        }
     }
 
     func cancelSelfTimer() { haptics.play(.selection); selfTimer.cancel() }

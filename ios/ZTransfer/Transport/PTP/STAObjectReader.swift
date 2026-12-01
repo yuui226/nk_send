@@ -99,37 +99,70 @@ actor STAObjectReader {
 
     /// Direct STA denies ObjectInfo. Verify against fresh length and the
     /// exact prefix already read from this object, or use its fresh EXIF date.
-    func verifiesPreviewDeletion(_ file: CameraFile) async throws -> Bool {
+    func verifiesPreviewDeletion(_ file: CameraFile, trace: PreviewPhotoDeleteDiagnostics.Attempt? = nil) async throws -> Bool {
         let handle = file.id
         let size = try await session.executeResponse(operation: PTPConstants.getObjectSize,
             parameters: [handle], timeoutNanoseconds: PreviewPhotoDelete.timeout)
+        trace?.record(String(format: "GetObjectSize (0x9421) response=0x%04X bytes=%d", size.code, size.data.count))
         if size.code != PTPConstants.responseOK, !size.data.isEmpty { throw PTPSessionError.invalidResponse }
+        guard size.code == PTPConstants.responseOK, size.data.count == 8 else {
+            trace?.record("blocked: preflight metadata unavailable")
+            return false
+        }
         var reader = PTPDataReader(size.data)
-        guard size.code == PTPConstants.responseOK, size.data.count == 8, reader.readUInt64() == file.size else { return false }
+        guard reader.readUInt64() == file.size else {
+            trace?.record("sta-direct preflight size-mismatch")
+            return false
+        }
 
         func freshPrefix(_ length: Int) async throws -> Data? {
             let reply = try await session.executeResponse(operation: PTPConstants.getPartialObjectEx,
                 parameters: [handle, 0, 0, UInt32(length), 0], timeoutNanoseconds: PreviewPhotoDelete.timeout)
+            trace?.record(String(format: "GetPartialObjectEx (0x9431) response=0x%04X bytes=%d", reply.code, reply.data.count))
             if reply.code != PTPConstants.responseOK, !reply.data.isEmpty { throw PTPSessionError.invalidResponse }
             return reply.code == PTPConstants.responseOK && !reply.data.isEmpty ? reply.data : nil
+        }
+
+        func fallbackExifCaptureDate(_ header: Data) -> String? {
+            guard let source = CGImageSourceCreateWithData(header as CFData, nil),
+                  let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else { return nil }
+            let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any]
+            let tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
+            let raw = (exif?[kCGImagePropertyExifDateTimeOriginal] as? String)
+                ?? (exif?[kCGImagePropertyExifDateTimeDigitized] as? String)
+                ?? (tiff?[kCGImagePropertyTIFFDateTime] as? String)
+            return STAMediaMetadata.captureDate(raw)
         }
 
         let expected = PreviewPhotoDelete.canonicalExtension(file.fileExtension)
         if let cached = prefixes[handle], cached.count >= 256 {
             guard let fresh = try await freshPrefix(min(Int(file.size), cached.count, 4096)) else { return false }
-            return STAMediaMetadata.detectedExtension(fresh) == expected && PreviewPhotoDelete.samePrefix(cached, fresh)
+            let detected = STAMediaMetadata.detectedExtension(fresh)
+            let matched = detected == expected && PreviewPhotoDelete.samePrefix(cached, fresh)
+            trace?.record("sta-direct preflight prefix ext=\(detected) match=\(matched) bytes=\(fresh.count)")
+            return matched
         }
 
-        guard var fresh = try await freshPrefix(min(Int(file.size), 68 * 1024)),
-              STAMediaMetadata.detectedExtension(fresh) == expected else { return false }
-        var date = STAMediaMetadata.tiffHeader(fresh).captureDate
+        guard var fresh = try await freshPrefix(min(Int(file.size), 68 * 1024)) else { return false }
+        let detected = STAMediaMetadata.detectedExtension(fresh)
+        guard detected == expected else {
+            trace?.record("sta-direct preflight ext=\(detected) expected=\(expected) headerBytes=\(fresh.count)")
+            return false
+        }
+        var date = STAMediaMetadata.tiffHeader(fresh).captureDate ?? fallbackExifCaptureDate(fresh)
         let expanded = min(Int(file.size), 128 * 1024)
         if date == nil, expected == ".nef", expanded > fresh.count {
-            guard let expanded = try await freshPrefix(expanded) else { return false }
-            fresh = expanded
-            date = STAMediaMetadata.tiffHeader(fresh).captureDate
+            guard let expandedData = try await freshPrefix(expanded) else { return false }
+            fresh = expandedData
+            date = STAMediaMetadata.tiffHeader(fresh).captureDate ?? fallbackExifCaptureDate(fresh)
         }
-        return PreviewPhotoDelete.matchesSTADate(file.captureDate, date, indexed: dates[handle] == file.captureDate)
+        let fromIndex = dates[handle] == file.captureDate
+        let dateMatched = PreviewPhotoDelete.matchesSTADate(file.captureDate, date, indexed: fromIndex)
+        trace?.record(
+            "sta-direct preflight ext=\(detected) expectedDate=\(file.captureDate ?? "<none>") " +
+            "freshDate=\(date ?? "<none>") dateMatch=\(dateMatched) fromIndex=\(fromIndex) headerBytes=\(fresh.count)"
+        )
+        return dateMatched
     }
 
     func thumbnail(handle: UInt32) async throws -> Data {

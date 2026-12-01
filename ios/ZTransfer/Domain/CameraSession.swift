@@ -22,6 +22,29 @@ private final class PhotoDecodedThumbnailCache: @unchecked Sendable {
     func clear() { cache.removeAllObjects() }
 }
 
+private final class BackupThumbnailAliasStore: @unchecked Sendable {
+    private let lock = NSLock()
+    private var primaryByBackupHandle: [UInt32: CameraFile] = [:]
+
+    func primary(for handle: UInt32) -> CameraFile? {
+        lock.withLock { primaryByBackupHandle[handle] }
+    }
+
+    func rebuild(from files: [CameraFile]) {
+        var rebuilt: [UInt32: CameraFile] = [:]
+        for file in files where !file.backupCopies.isEmpty {
+            for copy in file.backupCopies where copy.id != file.id {
+                rebuilt[copy.id] = file
+            }
+        }
+        lock.withLock { primaryByBackupHandle = rebuilt }
+    }
+
+    func clear() {
+        lock.withLock { primaryByBackupHandle.removeAll() }
+    }
+}
+
 /// Stable ImageCaptureCore session identity shared across actor boundaries.
 /// USB remote control keeps this accepted session instead of cycling it.
 final class USBSessionIdentity: @unchecked Sendable {
@@ -59,6 +82,7 @@ actor CameraSession {
     nonisolated let wirelessMode: WirelessMode?
     private let thumbnailStore: PhotoThumbnailStore
     private nonisolated let decodedThumbnailCache = PhotoDecodedThumbnailCache()
+    private nonisolated let backupThumbnailAliases = BackupThumbnailAliasStore()
     private let exifStore = PhotoExifStore()
 
     init(repository: CameraRepository, transport: ImageCaptureUSBTransport, deviceID: String, sessionToken: UUID,
@@ -110,6 +134,7 @@ actor CameraSession {
         try await prepareUSBCatalogMetadata()
         if !preserveExisting {
             decodedThumbnailCache.clear()
+            backupThumbnailAliases.clear()
             let identity = await thumbnailCacheIdentity()
             await thumbnailStore.resetForScan(identity: identity)
             await exifStore.reset()
@@ -172,6 +197,10 @@ actor CameraSession {
     func thumbnailImage(file: CameraFile, allowRemote: Bool = true) async throws -> UIImage? {
         let key = Self.decodedThumbnailKey(file)
         if let image = decodedThumbnailCache.image(for: key) { return image }
+        if let primary = backupThumbnailAliases.primary(for: file.id),
+           let image = decodedThumbnailCache.image(for: Self.decodedThumbnailKey(primary)) {
+            return image
+        }
         guard let data = try await thumbnail(file: file, allowRemote: allowRemote) else { return nil }
         // A disk/remote miss was decoded by the processor above. Reuse that
         // exact image just as Android returns its freshly decoded ImageBitmap.
@@ -184,7 +213,31 @@ actor CameraSession {
     /// Synchronous cache lookup used to initialize SwiftUI cell state before
     /// its first frame. NSCache is thread-safe and this does not cross actor data.
     nonisolated func memoryThumbnailImage(file: CameraFile) -> UIImage? {
-        decodedThumbnailCache.image(for: Self.decodedThumbnailKey(file))
+        if let direct = decodedThumbnailCache.image(for: Self.decodedThumbnailKey(file)) {
+            return direct
+        }
+        if let primary = backupThumbnailAliases.primary(for: file.id) {
+            return decodedThumbnailCache.image(for: Self.decodedThumbnailKey(primary))
+        }
+        return nil
+    }
+
+    nonisolated func updateBackupThumbnailAliases(_ files: [CameraFile]) {
+        backupThumbnailAliases.rebuild(from: files)
+    }
+
+    func migrateThumbnail(from previous: CameraFile, to survivor: CameraFile) async {
+        let survivorKey = Self.decodedThumbnailKey(survivor)
+        var decodedMigrated = false
+        if decodedThumbnailCache.image(for: survivorKey) == nil,
+           let image = decodedThumbnailCache.image(for: Self.decodedThumbnailKey(previous)) {
+            decodedThumbnailCache.insert(image, for: survivorKey)
+            decodedMigrated = true
+        }
+        let identity = await thumbnailCacheIdentity()
+        let direct = await repository.usesDirectThumbnailRead()
+        await thumbnailStore.migrate(from: previous, to: survivor, identity: identity,
+                                     directSTA: direct, decodedMigrated: decodedMigrated)
     }
 
     private nonisolated static func decodedThumbnailKey(_ file: CameraFile) -> String {
@@ -243,13 +296,27 @@ actor CameraSession {
     func cachedThumbnail(file: CameraFile) async throws -> Data? {
         let identity = await thumbnailCacheIdentity()
         let direct = await repository.usesDirectThumbnailRead()
-        return try await thumbnailStore.load(
+        if let cached = try await thumbnailStore.load(
             file: file,
             identity: identity,
             directSTA: direct,
             allowRemote: false,
             transform: { data in
                 self.processAndCacheThumbnail(data, file: file)
+            },
+            validate: { !$0.isEmpty },
+            fetch: { Data() }
+        ) {
+            return cached
+        }
+        guard let primary = backupThumbnailAliases.primary(for: file.id) else { return nil }
+        return try await thumbnailStore.load(
+            file: primary,
+            identity: identity,
+            directSTA: direct,
+            allowRemote: false,
+            transform: { data in
+                self.processAndCacheThumbnail(data, file: primary)
             },
             validate: { !$0.isEmpty },
             fetch: { Data() }
@@ -263,12 +330,12 @@ actor CameraSession {
         await thumbnailStore.reconcile(files: files, identity: identity, directSTA: direct)
     }
 
-    func invalidateThumbnailState(files: [CameraFile]) async {
+    func invalidateThumbnailState(files: [CameraFile], preserving: [CameraFile] = []) async {
         guard !files.isEmpty else { return }
         for file in files { decodedThumbnailCache.remove(Self.decodedThumbnailKey(file)) }
         let identity = await thumbnailCacheIdentity()
         let direct = await repository.usesDirectThumbnailRead()
-        await thumbnailStore.invalidate(files: files, identity: identity, directSTA: direct)
+        await thumbnailStore.invalidate(files: files, preserving: preserving, identity: identity, directSTA: direct)
     }
 
     func openRemoteReviewCatalog() async throws -> RemoteReviewCatalog {

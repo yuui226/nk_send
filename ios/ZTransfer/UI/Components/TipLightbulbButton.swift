@@ -4,8 +4,11 @@ import UIKit
 /// Shared by GPS, STA/AP, both settings pages, the local effects workbench
 /// and the rating filter. Every entry uses a static icon/unread dot:
 /// the user explicitly disabled bulb breathing app-wide on 2026-10-18.
-/// Each caller owns its Android-equivalent persisted viewed flag. Rendering
-/// never marks a tip read; only the caller's tap action does so.
+/// Press still follows Android GlassButton: 80ms to 0.965, then the shared
+/// spring, held at least 90ms. Liquid Glass uses that scale too; its native
+/// material otherwise stays at 1. Each caller owns its Android-equivalent
+/// persisted viewed flag. Rendering never marks a tip read; only the caller's
+/// tap action does so.
 struct TipLightbulbButton: View {
     let attention: Bool
     let size: CGFloat
@@ -44,7 +47,8 @@ struct TipLightbulbButton: View {
         .buttonStyle(ZTransferGlassButtonStyle.iconControl(
             cornerRadius: 12,
             tint: iconColor,
-            materialContentColor: iconColor
+            materialContentColor: iconColor,
+            liquidGlassPressScale: true
         ))
         // Keep the complete glass tile as the physical touch target. The
         // icon and unread-dot overlays are purely visual and must not
@@ -52,9 +56,9 @@ struct TipLightbulbButton: View {
         .contentShape(Rectangle())
         .accessibilityLabel(accessibilityLabel)
         // User-approved 2026-10-18 power tradeoff: a static unread dot
-        // replaces attention breathing. Keep the original glass and icon;
-        // read-state changes still apply immediately inside parent transitions.
-        .transaction { $0.animation = nil }
+        // replaces attention breathing. Only the read-state change is
+        // immediate; press scale keeps its own clock.
+        .animation(nil, value: attention)
     }
 }
 

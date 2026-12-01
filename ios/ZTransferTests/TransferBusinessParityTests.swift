@@ -225,6 +225,47 @@ final class TransferBusinessParityTests: XCTestCase {
             await queue.closePhotoGeneration()
         }
     }
+
+    func testEnqueueAutomaticFiltersDeleteReservationBeforeDeduplicatingLogicalIdentity() async throws {
+        let (queue, _, _) = try fixture()
+        let card1 = CameraFile(id: 1, storageID: 0x10001, format: 0x3801, size: 100,
+                               fileName: "DSC_0001.JPG", captureDate: "20261201T120000", isProtected: false)
+        let card2 = CameraFile(id: 2, storageID: 0x20001, format: 0x3801, size: 100,
+                               fileName: "DSC_0001.JPG", captureDate: "20261201T120000", isProtected: false)
+        _ = await queue.withPreviewDeleteReservation(handles: [card1.id], targetCount: 1) {
+            let added = await queue.enqueueAutomatic([card1, card2], mode: .all, storageMode: .unified)
+            XCTAssertEqual(added.count, 1)
+            let snapshot = await queue.snapshot()
+            XCTAssertEqual(snapshot.items.map(\.file.id), [card2.id])
+            return [.deleted]
+        }
+    }
+
+    @MainActor
+    func testEnqueueRejectedByDeleteReservationDoesNotStartDeferredQueue() async throws {
+        let (queue, directory, _) = try fixture()
+        let deferred = CameraFile(id: 10, storageID: 0x10001, format: 0x3801, size: 100,
+                                  fileName: "DSC_0010.JPG", captureDate: "20261201T120000", isProtected: false)
+        let deleting = CameraFile(id: 11, storageID: 0x10001, format: 0x3801, size: 100,
+                                  fileName: "DSC_0011.JPG", captureDate: "20261201T120001", isProtected: false)
+        _ = await queue.enqueue(deferred, storageMode: .unified)
+        let viewModel = TransferQueueViewModel(queue: queue)
+        let session = CameraSession(repository: CameraRepository(debugData: .shared))
+
+        _ = await queue.withPreviewDeleteReservation(handles: [deleting.id], targetCount: 1) {
+            await MainActor.run {
+                viewModel.enqueue(deleting, autoStart: session, directory: directory, storageMode: .unified)
+                viewModel.enqueue([deleting], autoStart: session, directory: directory, storageMode: .unified)
+            }
+            try? await Task.sleep(for: .milliseconds(40))
+            return [.deleted]
+        }
+        try await Task.sleep(for: .milliseconds(60))
+        let snapshot = await queue.snapshot()
+        XCTAssertFalse(snapshot.isTransferring)
+        XCTAssertEqual(snapshot.items.map(\.file.id), [deferred.id])
+        XCTAssertEqual(snapshot.items.first?.status, .waiting)
+    }
 }
 
 private actor TransferParityMetadataCamera: TransferDownloading {

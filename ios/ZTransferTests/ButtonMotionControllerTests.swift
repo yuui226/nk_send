@@ -11,6 +11,24 @@ final class ButtonMotionControllerTests: XCTestCase {
             automaticallySchedule: false, clock: { clock.milliseconds })
     }
 
+    func testLiquidGlassLightbulbPressScalesLikeGlassButton() {
+        let clock = Clock()
+        let bulb = make(clock, skin: .liquidGlass)
+        bulb.configure(skin: .liquidGlass, panel: false, active: false, enabled: true,
+                       liquidGlassPressScale: true)
+        bulb.successfulActivation()
+        bulb.advanceFrame(nanos: 0)
+        bulb.advanceFrame(nanos: 80_000_000)
+        XCTAssertEqual(bulb.frame.scale, 0.965)
+        XCTAssertGreaterThan(bulb.frame.light, 0.98)
+
+        let plain = make(clock, skin: .liquidGlass)
+        plain.successfulActivation()
+        plain.advanceFrame(nanos: 0)
+        plain.advanceFrame(nanos: 80_000_000)
+        XCTAssertEqual(plain.frame.scale, 1)
+    }
+
     func testCoalescedSuccessfulClickCreates90msFeedbackWithoutDelayingAction() {
         let clock = Clock()
         // Use one clock for deterministic event and frame scheduling.

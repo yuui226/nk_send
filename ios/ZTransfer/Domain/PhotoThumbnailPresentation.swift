@@ -7,13 +7,14 @@ struct PhotoThumbnailStackCard: Equatable {
     let rotation: Double
     let x: Double
     let y: Double
-    init(frontIndex: Int, visibleCount: Int) {
+    init(frontIndex: Int, visibleCount: Int, horizontalSpacing: Double = 4,
+         frontYOffset: Double = 1, backYOffset: Double = 2) {
         let count = min(3, max(1, visibleCount))
         let backIndex = count - 1 - frontIndex
         rotation = count == 1 ? 0 : count == 2 ? (frontIndex == 0 ? 3 : -5)
             : frontIndex == 0 ? 0 : frontIndex == 1 ? 5 : -6
-        x = frontIndex == 0 ? 0 : backIndex.isMultiple(of: 2) ? -4 : 4
-        y = frontIndex == 0 ? 1 : 2
+        x = frontIndex == 0 ? 0 : backIndex.isMultiple(of: 2) ? -horizontalSpacing : horizontalSpacing
+        y = frontIndex == 0 ? frontYOffset : backYOffset
     }
 }
 

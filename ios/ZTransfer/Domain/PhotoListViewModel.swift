@@ -83,7 +83,9 @@ final class PhotoListViewModel: ObservableObject {
     private let prefetchBatch: @Sendable ([CameraFile]) async -> ThumbnailBatchResult
     private let canFill: @Sendable () async -> Bool
     private let reconcileCache: @Sendable ([CameraFile], Bool) async -> Void
-    private let invalidateThumbnailState: @Sendable ([CameraFile]) async -> Void
+    private let invalidateThumbnailState: @Sendable ([CameraFile], [CameraFile]) async -> Void
+    private let migrateThumbnail: @Sendable (CameraFile, CameraFile) async -> Void
+    private let updateBackupThumbnailAliases: @Sendable ([CameraFile]) -> Void
     private let registerNewThumbnailObjects: @Sendable ([CameraFile]) async -> Void
     private let blockedThumbnailRetryHandles: @Sendable () async -> Set<UInt32>
     private let stopThumbnailRetries: @Sendable () async -> Void
@@ -191,8 +193,14 @@ final class PhotoListViewModel: ObservableObject {
         self.reconcileCache = { files, authoritative in
             await session.reconcileThumbnailCache(files: files, authoritative: authoritative)
         }
-        self.invalidateThumbnailState = { files in
-            await session.invalidateThumbnailState(files: files)
+        self.invalidateThumbnailState = { files, preserving in
+            await session.invalidateThumbnailState(files: files, preserving: preserving)
+        }
+        self.migrateThumbnail = { previous, survivor in
+            await session.migrateThumbnail(from: previous, to: survivor)
+        }
+        self.updateBackupThumbnailAliases = { files in
+            session.updateBackupThumbnailAliases(files)
         }
         self.registerNewThumbnailObjects = { await session.registerNewThumbnailObjects($0) }
         self.blockedThumbnailRetryHandles = { await session.blockedThumbnailRetryHandles() }
@@ -234,6 +242,8 @@ final class PhotoListViewModel: ObservableObject {
         canFill: @escaping @Sendable () async -> Bool = { false },
         reconcileCache: @escaping @Sendable ([CameraFile], Bool) async -> Void = { _, _ in },
         invalidateThumbnailState: @escaping @Sendable ([CameraFile]) async -> Void = { _ in },
+        migrateThumbnail: @escaping @Sendable (CameraFile, CameraFile) async -> Void = { _, _ in },
+        updateBackupThumbnailAliases: @escaping @Sendable ([CameraFile]) -> Void = { _ in },
         registerNewThumbnailObjects: @escaping @Sendable ([CameraFile]) async -> Void = { _ in },
         blockedThumbnailRetryHandles: @escaping @Sendable () async -> Set<UInt32> = { [] },
         stopThumbnailRetries: @escaping @Sendable () async -> Void = {},
@@ -250,7 +260,9 @@ final class PhotoListViewModel: ObservableObject {
         self.prefetchBatch = prefetchBatch
         self.canFill = canFill
         self.reconcileCache = reconcileCache
-        self.invalidateThumbnailState = invalidateThumbnailState
+        self.invalidateThumbnailState = { files, _ in await invalidateThumbnailState(files) }
+        self.migrateThumbnail = migrateThumbnail
+        self.updateBackupThumbnailAliases = updateBackupThumbnailAliases
         self.registerNewThumbnailObjects = registerNewThumbnailObjects
         self.blockedThumbnailRetryHandles = blockedThumbnailRetryHandles
         self.stopThumbnailRetries = stopThumbnailRetries
@@ -265,13 +277,23 @@ final class PhotoListViewModel: ObservableObject {
     func applyConfirmedPreviewDeletion(_ removed: [CameraFile], survivingRows: [CameraFile]) async {
         guard transportAvailable, !removed.isEmpty else { return }
         let removedIDs = Set(removed.map(\.id))
-        let affected = Set(removed.map(PublishedPhotoIdentity.init))
-        let survivors = Dictionary(survivingRows.map { (PublishedPhotoIdentity($0), $0) },
-                                   uniquingKeysWith: { first, _ in first })
+        var removedByBucket: [String: [CameraFile]] = [:]
+        for file in removed { removedByBucket[PreviewPhotoDelete.logicalBucketKey(file), default: []].append(file) }
+        var survivorsByBucket: [String: [CameraFile]] = [:]
+        for file in survivingRows { survivorsByBucket[PreviewPhotoDelete.logicalBucketKey(file), default: []].append(file) }
+        var migrations: [(previous: CameraFile, survivor: CameraFile)] = []
         let revised = allFiles.compactMap { file -> CameraFile? in
-            let identity = PublishedPhotoIdentity(file)
-            guard affected.contains(identity) else { return file }
-            return survivors[identity]
+            let bucket = PreviewPhotoDelete.logicalBucketKey(file)
+            let affected = removedByBucket[bucket]?.contains { PreviewPhotoDelete.isDualCardBackupCopy(file, $0) } == true
+            guard affected else { return file }
+            let survivor = survivorsByBucket[bucket]?.first { PreviewPhotoDelete.isDualCardBackupCopy(file, $0) }
+            if let survivor, removedIDs.contains(file.id), survivor.id != file.id {
+                migrations.append((file, survivor))
+            }
+            return survivor
+        }
+        for pair in migrations {
+            await migrateThumbnail(pair.previous, pair.survivor)
         }
         if revised != allFiles {
             confirmedPreviewRemovalRevision &+= 1
@@ -279,28 +301,43 @@ final class PhotoListViewModel: ObservableObject {
             publishSections()
         }
         await thumbnailFillQueue.remove(removedIDs)
-        await invalidateThumbnailState(removed)
+        await invalidateThumbnailState(removed, survivingRows)
     }
 
     func applyCatalogUpdate(_ files: [CameraFile]) async {
         guard transportAvailable, loadState == .loaded else { return }
         let generation = loadGeneration
-        let oldByID = Dictionary(uniqueKeysWithValues: allFiles.map { ($0.id, $0) })
-        let oldLogicalIDs = Set(allFiles.map(PublishedPhotoIdentity.init))
+        let oldFiles = allFiles
+        let oldByID = Dictionary(uniqueKeysWithValues: oldFiles.map { ($0.id, $0) })
+        var oldByBucket: [String: [CameraFile]] = [:]
+        for file in oldFiles { oldByBucket[PreviewPhotoDelete.logicalBucketKey(file), default: []].append(file) }
         let currentByID = Dictionary(uniqueKeysWithValues: files.map { ($0.id, $0) })
+        var currentByBucket: [String: [CameraFile]] = [:]
+        for file in files { currentByBucket[PreviewPhotoDelete.logicalBucketKey(file), default: []].append(file) }
         // A dual-card backup alias can replace a deleted primary handle
         // without representing new media. Android compares the published
-        // logical identity here, so that replacement must not auto-transfer.
-        let additions = files.filter { !oldLogicalIDs.contains(PublishedPhotoIdentity($0)) }
+        // logical identity (with ±4s FAT32 tolerance), so that replacement must not auto-transfer.
+        let additions = files.filter { file in
+            oldByBucket[PreviewPhotoDelete.logicalBucketKey(file)]?
+                .contains { PreviewPhotoDelete.isDualCardBackupCopy(file, $0) } != true
+        }
         // The conflated catalog stream may omit the intermediate deletion.
         // A reused handle with a different photo must retire its old queue owner.
         let removals = oldByID.values.filter { old in
             guard let current = currentByID[old.id] else { return true }
-            return PublishedPhotoIdentity(old) != PublishedPhotoIdentity(current)
+            return !PreviewPhotoDelete.isDualCardBackupCopy(old, current)
         }
         if !additions.isEmpty || !removals.isEmpty {
+            var preservedSurvivors: [CameraFile] = []
+            for old in removals {
+                if let survivor = currentByBucket[PreviewPhotoDelete.logicalBucketKey(old)]?
+                    .first(where: { PreviewPhotoDelete.isDualCardBackupCopy(old, $0) && $0.id != old.id }) {
+                    await migrateThumbnail(old, survivor)
+                    preservedSurvivors.append(survivor)
+                }
+            }
             await thumbnailFillQueue.remove(Set(removals.map(\.id)))
-            await invalidateThumbnailState(removals)
+            await invalidateThumbnailState(removals, preservedSurvivors)
             guard !Task.isCancelled, generation == loadGeneration else { return }
             // Register before exposing rows or dispatching automatic transfer:
             // either consumer may immediately request the first thumbnail.
@@ -449,15 +486,34 @@ final class PhotoListViewModel: ObservableObject {
                 sections.removeAll()
                 previewFiles.removeAll()
             }
+            let initialFiles = allFiles
             let accumulator = ScanAccumulator()
-            accumulator.publishedIDs = Set(allFiles.map(\.id))
-            accumulator.initialLogicalIDs = Set(allFiles.map(PublishedPhotoIdentity.init))
+            accumulator.publishedIDs = Set(initialFiles.map(\.id))
+            accumulator.recordInitialLogicalFiles(initialFiles)
             let result = try await scanCatalog(preserveExisting, resumeSnapshot, preserveExisting, { [weak self] in
                 guard let self else { return 12 }
                 return await self.nextScanBatchSize(generation: generation, accumulator: accumulator)
             }) { [weak self] batch in
                 guard let self else { throw CancellationError() }
                 try await self.acceptBatch(batch, generation: generation, accumulator: accumulator)
+            }
+            guard !Task.isCancelled, generation == loadGeneration else { return }
+            if !result.removedHandles.isEmpty {
+                let removed = initialFiles.filter { result.removedHandles.contains($0.id) }
+                var survivorsByBucket: [String: [CameraFile]] = [:]
+                for file in result.files {
+                    survivorsByBucket[PreviewPhotoDelete.logicalBucketKey(file), default: []].append(file)
+                }
+                var preserved: [CameraFile] = []
+                for old in removed {
+                    if let survivor = survivorsByBucket[PreviewPhotoDelete.logicalBucketKey(old)]?
+                        .first(where: { PreviewPhotoDelete.isDualCardBackupCopy(old, $0) && $0.id != old.id }) {
+                        await migrateThumbnail(old, survivor)
+                        preserved.append(survivor)
+                    }
+                }
+                await thumbnailFillQueue.remove(result.removedHandles)
+                await invalidateThumbnailState(removed, preserved)
             }
             guard !Task.isCancelled, generation == loadGeneration else { return }
             // Repository returns the merged logical rows in stable display
@@ -481,7 +537,6 @@ final class PhotoListViewModel: ObservableObject {
                                                                 scanComplete: true)
                 if normalizedSlot != filter.storageSlot { filter.storageSlot = normalizedSlot }
             }
-            if !result.removedHandles.isEmpty { await thumbnailFillQueue.remove(result.removedHandles) }
             guard !Task.isCancelled, generation == loadGeneration else { return }
             await thumbnailFillQueue.seed(
                 allFiles,
@@ -495,7 +550,7 @@ final class PhotoListViewModel: ObservableObject {
             if preserveExisting {
                 await thumbnailFillQueue.enqueueNew(result.files.filter {
                     result.addedHandles.contains($0.id) &&
-                        !accumulator.initialLogicalIDs.contains(PublishedPhotoIdentity($0))
+                        !accumulator.hadInitialLogicalFile($0)
                 })
             }
             guard !Task.isCancelled, generation == loadGeneration else { return }
@@ -523,7 +578,7 @@ final class PhotoListViewModel: ObservableObject {
             if !result.addedHandles.isEmpty {
                 let added = result.files.filter {
                     result.addedHandles.contains($0.id) &&
-                        !accumulator.initialLogicalIDs.contains(PublishedPhotoIdentity($0)) &&
+                        !accumulator.hadInitialLogicalFile($0) &&
                         Self.isAutoTransferMedia($0)
                 }
                 if !added.isEmpty { newMediaHandler?(added) }
@@ -570,6 +625,7 @@ final class PhotoListViewModel: ObservableObject {
     }
 
     private func publishSections(originalsSynchronized: Bool = false) {
+        updateBackupThumbnailAliases(allFiles)
         if !originalsSynchronized { _ = synchronizeOriginals() }
         // A refreshed catalog may reuse a handle for another file. Resolve
         // current file identity against the indexes, never a stale handle set.
@@ -663,7 +719,7 @@ final class PhotoListViewModel: ObservableObject {
         let newObjects = batch.filter {
             snapshot?.addedHandles.contains($0.id) == true &&
                 !accumulator.publishedIDs.contains($0.id) &&
-                !accumulator.initialLogicalIDs.contains(PublishedPhotoIdentity($0))
+                !accumulator.hadInitialLogicalFile($0)
         }
         if !newObjects.isEmpty {
             await registerNewThumbnailObjects(newObjects)
@@ -762,8 +818,20 @@ final class PhotoListViewModel: ObservableObject {
     private final class ScanAccumulator: @unchecked Sendable {
         var batchPolicy = CachedThumbnailBatchPolicy()
         var publishedIDs = Set<UInt32>()
-        var initialLogicalIDs = Set<PublishedPhotoIdentity>()
+        var initialLogicalByBucket: [String: [CameraFile]] = [:]
         var newObjectIDs = Set<UInt32>()
+
+        func recordInitialLogicalFiles(_ files: [CameraFile]) {
+            initialLogicalByBucket.removeAll(keepingCapacity: true)
+            for file in files {
+                initialLogicalByBucket[PreviewPhotoDelete.logicalBucketKey(file), default: []].append(file)
+            }
+        }
+
+        func hadInitialLogicalFile(_ file: CameraFile) -> Bool {
+            initialLogicalByBucket[PreviewPhotoDelete.logicalBucketKey(file)]?
+                .contains { PreviewPhotoDelete.isDualCardBackupCopy(file, $0) } == true
+        }
     }
 
     func cancelLoading() {

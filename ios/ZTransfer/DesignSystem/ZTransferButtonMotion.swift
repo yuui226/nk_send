@@ -15,6 +15,9 @@ struct ZTransferButtonMotion {
     private(set) var activation: ZTransferScalarAnimation
     private var skin: ZTransferButtonSkin
     private var panel: Bool
+    /// Liquid Glass otherwise keeps scale at 1 and relies on the system
+    /// material. The lightbulb opts in so it matches GlassButton's 0.965.
+    private var liquidGlassPressScale = false
 
     init(skin: ZTransferButtonSkin, panel: Bool, active: Bool, enabled: Bool) {
         self.skin = skin
@@ -26,9 +29,11 @@ struct ZTransferButtonMotion {
     var frame: Frame { Frame(scale: scale.value, light: light.value, active: activation.value) }
     var needsFrames: Bool { scale.isRunning || light.isRunning || activation.isRunning }
 
-    mutating func configure(skin: ZTransferButtonSkin, panel: Bool, active: Bool, enabled: Bool) {
+    mutating func configure(skin: ZTransferButtonSkin, panel: Bool, active: Bool, enabled: Bool,
+                            liquidGlassPressScale: Bool = false) {
         self.skin = skin
         self.panel = panel
+        self.liquidGlassPressScale = liquidGlassPressScale
         press.setEnabled(enabled)
         updatePressTargets()
         activation.retarget(active && !panel ? 1 : 0, using: .tween(milliseconds: 180))
@@ -74,7 +79,7 @@ struct ZTransferButtonMotion {
         case .titanium: downScale = 0.970
         case .cameraControls: downScale = 0.982
         case .frostedGlass, .wood: downScale = 0.965
-        case .liquidGlass: downScale = 1 // Previously accepted native material.
+        case .liquidGlass: downScale = liquidGlassPressScale ? 0.965 : 1
         }
         let releaseSpec: ZTransferAndroidMotion = skin == .cameraControls
             ? .tween(milliseconds: 140) : .underdampedSpring(stiffness: 400, dampingRatio: 0.5)

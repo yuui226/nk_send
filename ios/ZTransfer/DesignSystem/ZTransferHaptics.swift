@@ -267,6 +267,7 @@ final class NativeHapticRenderer: NSObject, HapticRendering {
         switch style {
         case .light: native = .light
         case .medium: native = .medium
+        case .heavy: native = .heavy
         case .soft: native = .soft
         case .rigid: native = .rigid
         }

@@ -642,6 +642,7 @@ struct RemoteView: View {
 
     private func closeMonitorPanels() {
         selfTimerMenuPresented = false
+        selfTimerMenuClosing = false
         closePictureControl()
         gridMenuPresented = false
         gridMenuClosing = false
@@ -963,7 +964,7 @@ struct RemoteView: View {
                     RemoteSelfTimerPanel(settings: tools.selfTimer, anchor: anchors[.remoteSelfTimer].map { proxy[$0] },
                         hostSize: proxy.size, landscape: landscape, closing: selfTimerMenuClosing,
                         update: { settings in model.configureSelfTimer(settings: settings); tools.selfTimer = settings },
-                        close: { selfTimerMenuClosing = true }, dismiss: { selfTimerMenuPresented = false })
+                        close: { selfTimerMenuClosing = true }, dismiss: { selfTimerMenuPresented = false; selfTimerMenuClosing = false })
                 }
                 if let panel = model.cameraToolPanel {
                     let trigger: GeniePopupTrigger = switch panel.tool {

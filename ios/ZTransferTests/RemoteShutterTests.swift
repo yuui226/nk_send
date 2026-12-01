@@ -57,18 +57,15 @@ final class RemoteShutterTests: XCTestCase {
         XCTAssertEqual(controller.motion.timerAccent.target, 1)
     }
 
-    func testCountdownAccentAndWidthHaveIndependentFiniteMotion() {
+    func testCountdownAccentHasIndependentFiniteMotionWithoutWidthAnimation() {
         var motion = RemoteShutterMotion()
         motion.configure(held: false, focusing: false, recording: false, diameter: 76,
-                         timerEnabled: true, seconds: 10)
+                         timerEnabled: true)
         motion.advance(0); motion.advance(160_000_000)
         XCTAssertEqual(motion.timerAccent.value, 1)
-        let wide = motion.countdownWidth!.value
+        XCTAssertFalse(motion.needsFrames)
         motion.configure(held: false, focusing: false, recording: false, diameter: 76,
-                         timerEnabled: true, seconds: 9)
-        XCTAssertEqual(motion.countdownWidth?.value, wide)
-        XCTAssertLessThan(motion.countdownWidth!.target, wide)
-        for frame in 1...180 { motion.advance(160_000_000 + Int64(frame) * 16_666_667) }
+                         timerEnabled: true)
         XCTAssertFalse(motion.needsFrames)
         motion.configure(held: false, focusing: false, recording: false, diameter: 76, movie: true)
         XCTAssertEqual(motion.timerAccent.value, 0)

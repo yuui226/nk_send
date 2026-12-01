@@ -34,13 +34,18 @@ struct RemoteSelfTimerPanel: View {
                                   setting: \.countdownSeconds, format: "remote_self_timer_seconds")
                         parameter("remote_self_timer_count_label", options: RemoteSelfTimer.shotCounts,
                                   setting: \.shotCount, format: "remote_self_timer_shots_format")
-                        if isSeries {
-                            parameter("remote_self_timer_interval_label", options: RemoteSelfTimer.intervals,
-                                      setting: \.intervalSeconds, format: "remote_self_timer_seconds")
-                            .transition(.asymmetric(
-                                insertion: .opacity.animation(.timingCurve(0.4, 0, 0.2, 1, duration: 0.18).delay(0.045)),
-                                removal: .opacity.animation(.timingCurve(0.4, 0, 0.2, 1, duration: 0.13))))
-                        }
+                        parameter("remote_self_timer_interval_label", options: RemoteSelfTimer.intervals,
+                                  setting: \.intervalSeconds, format: "remote_self_timer_seconds",
+                                  enabled: editable && isSeries)
+                            .opacity(isSeries ? 1 : 0)
+                            .animation(isSeries
+                                ? .timingCurve(0.4, 0, 0.2, 1, duration: 0.18).delay(0.045)
+                                : .timingCurve(0.4, 0, 0.2, 1, duration: 0.13), value: isSeries)
+                            .frame(height: isSeries ? 46 : 0, alignment: .top)
+                            .clipped()
+                            .allowsHitTesting(isSeries)
+                            .accessibilityHidden(!isSeries)
+                            .animation(.timingCurve(0.4, 0, 0.2, 1, duration: 0.24), value: isSeries)
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
@@ -52,18 +57,20 @@ struct RemoteSelfTimerPanel: View {
     }
 
     private func parameter(_ label: String, options: [Int],
-                           setting: WritableKeyPath<RemoteSelfTimerSettings, Int>, format: String) -> some View {
-        HStack(spacing: 8) {
+                           setting: WritableKeyPath<RemoteSelfTimerSettings, Int>, format: String,
+                           enabled: Bool? = nil) -> some View {
+        let rowEnabled = enabled ?? editable
+        return HStack(spacing: 8) {
             Text(AppLocalized.resource(label))
                 .font(.system(size: 14))
-                .foregroundStyle(ZTransferColors.primaryText.opacity(editable ? 1 : 0.45))
+                .foregroundStyle(ZTransferColors.primaryText.opacity(rowEnabled ? 1 : 0.45))
                 .frame(maxWidth: .infinity, alignment: .leading)
             DetentWheel(label: "", options: options, selected: settings[keyPath: setting],
                 optionLabel: { value in
                     value == -1 ? AppLocalized.resource("remote_self_timer_unlimited")
                         : String(format: AppLocalized.resource(format), value)
                 }, onCommit: { set(setting, $0) }, rowHeight: 16, wheelHeight: 42,
-                enabled: editable, optionFontSize: 13, onDetent: detent)
+                enabled: rowEnabled, optionFontSize: 13, onDetent: detent)
                 .frame(width: 76)
                 .accessibilityIdentifier("remote-self-timer-\(label)")
         }
@@ -84,7 +91,10 @@ struct RemoteSelfTimerIcon: View {
     var seconds: Int? = nil
     var body: some View {
         if let seconds {
-            Text(String(format: AppLocalized.resource("remote_self_timer_seconds"), seconds)).font(.system(size: 10, weight: .bold)).lineLimit(1)
+            Text(String(format: AppLocalized.resource("remote_self_timer_seconds"), seconds))
+                .font(.system(size: 10, weight: .bold))
+                .lineLimit(1)
+                .fixedSize()
         } else {
             Canvas { context, size in
                 let scale = size.width / 19

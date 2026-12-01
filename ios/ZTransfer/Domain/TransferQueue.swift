@@ -825,11 +825,27 @@ actor TransferQueue {
     }
 
     func withPreviewDeleteReservation(handles: Set<UInt32>, targetCount: Int,
+                                      trace: PreviewPhotoDeleteDiagnostics.Attempt? = nil,
                                       _ operation: @Sendable () async -> [PreviewPhotoDeleteResult]) async -> [PreviewPhotoDeleteResult] {
         let busy = Array(repeating: PreviewPhotoDeleteResult.busy, count: targetCount)
-        guard !handles.isEmpty, previewDeleteReservation.isEmpty, worker == nil,
-              !TransferQueueSnapshot(items: items, isTransferring: isTransferring,
-                                     pauseAfterCurrent: pauseAfterCurrent).blocksPreviewDeletion(handles: handles) else { return busy }
+        guard !handles.isEmpty else {
+            trace?.record("blocked: empty delete handles")
+            return busy
+        }
+        guard previewDeleteReservation.isEmpty else {
+            trace?.record("blocked: another preview delete is active")
+            return busy
+        }
+        guard worker == nil else {
+            trace?.record("blocked: transfer worker active")
+            return busy
+        }
+        let current = TransferQueueSnapshot(items: items, isTransferring: isTransferring,
+                                            pauseAfterCurrent: pauseAfterCurrent)
+        guard !current.blocksPreviewDeletion(handles: handles) else {
+            trace?.record("blocked: transfer queue blocks target")
+            return busy
+        }
         previewDeleteReservation = handles
         defer {
             previewDeleteReservation = []
@@ -946,7 +962,9 @@ actor TransferQueue {
         var identities = Set(items.lazy.filter { !$0.hasCrop }
             .map { self.automaticIdentity(for: $0.file) })
         let candidates = files.filter {
-            mode.accepts($0.fileName) && identities.insert(automaticIdentity(for: $0)).inserted
+            !previewDeleteReservation.contains($0.id) &&
+                mode.accepts($0.fileName) &&
+                identities.insert(automaticIdentity(for: $0)).inserted
         }
         return enqueue(candidates, storageMode: storageMode, effects: effects, photoEffectsEnabled: photoEffectsEnabled)
     }

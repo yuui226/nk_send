@@ -48,7 +48,7 @@
 "今日剩余 %1$s" = "%1$s left today";
 "今日剩余额度 %1$d/%2$d" = "%1$d/%2$d left today";
 "今日监看时长已用完，解锁高级版不限时" = "Daily remote time used up — unlock Pro for unlimited";
-"今日额度已用完，请解锁高级版" = "Daily limit reached — unlock Pro";
+"今日额度耗尽, 请解锁高级版" = "Daily limit reached. Go Pro";
 "从 i 菜单开启「Wi-Fi 连接」" = "Start “Wi-Fi connection” from the i menu";
 "优先保存到原目录；不可写时自动保存到 Pictures/ZTransfer" = "Saved beside the original, or to Pictures/ZTransfer when needed";
 "会话已打开" = "Session already open";
@@ -235,7 +235,7 @@
 "暂时无法获取地点名称，请稍后重试" = "Couldn’t find a place name. Try again later.";
 "暖白" = "Warm white";
 "暗夜" = "Cinema";
-"曝光参数" = "Exposure";
+"曝光参数" = "Exposure controls";
 "更快的连接方式" = "A faster way to connect";
 "更换 Logo" = "Replace logo";
 "更换图片" = "Replace photo";
@@ -451,7 +451,7 @@
 "选择目录" = "Choose folder";
 "透明度" = "Opacity";
 "通用错误 (0x%1$s)" = "General error (0x%1$s)";
-"通知权限用于保活，不会有其他通知，可放心开启。" = "Notification access keeps ZTransfer running. No other notifications will be sent, so you can safely enable it.";
+"开启通知，保持后台连接" = "Allow notifications to stay connected";
 "遥控" = "Remote";
 "遥控 · 监看" = "Remote control";
 "醒目" = "Bold";

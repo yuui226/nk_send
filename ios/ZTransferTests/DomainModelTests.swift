@@ -2090,12 +2090,12 @@ final class DomainModelTests: XCTestCase {
         XCTAssertEqual(active, [true, false])
     }
 
-    func testPreviewAnimatedRotationKeepsTargetDirectionInsets() {
+    func testPreviewAnimatedRotationContinuouslyWeightsDirectionInsets() {
         let placement = photoPreviewPlacement(imageSize: CGSize(width: 400, height: 600),
             viewportSize: CGSize(width: 400, height: 800), rotationDegrees: -30,
-            infoBottom: 80, targetRotationDegrees: -90)
-        XCTAssertEqual(placement.size.width, 376, accuracy: 0.001)
-        XCTAssertEqual(placement.center.y, 440, accuracy: 0.001)
+            infoBottom: 80)
+        XCTAssertEqual(placement.size.width, 364, accuracy: 0.001)
+        XCTAssertEqual(placement.center.y, 431, accuracy: 0.001)
     }
 
     func testPreviewPlacementAndGesturesShareInformationClearance() {
@@ -10697,7 +10697,7 @@ final class PhotoPreviewCropRenderingTests: XCTestCase {
         }
         let view = Image(uiImage: image).resizable().scaledToFit()
             .frame(width: 400, height: 800)
-            .modifier(PreviewRotationTransform(rotationDegrees: 0, targetRotationDegrees: 0,
+            .modifier(PreviewRotationTransform(rotationDegrees: 0,
                 imageSize: imageSize, viewportSize: viewport, infoBottom: 80, cropTop: 110, cropProgress: 1))
             .background(.black)
         let renderer = ImageRenderer(content: view); renderer.scale = 1
@@ -10869,6 +10869,7 @@ final class PhotoPreviewProjectionPerformanceTests: XCTestCase {
             let pages = cache.pages(opening.entries, captureByHandle: [:])
             XCTAssertEqual(pages.values.map(\.id), reference.map(\.id))
             XCTAssertEqual(pages.loadIDs, reference.map(\.id))
+            XCTAssertEqual(pages.indexByID[pages.values[opening.index].id], opening.index)
         }
         XCTAssertEqual(cache.openingBuildCount, 1)
         XCTAssertEqual(cache.pageBuildCount, 1)
@@ -11425,6 +11426,189 @@ private final class GestureAuditTouch: UITouch {
 
 @MainActor
 final class PreviewDeleteTouchInputTests: XCTestCase {
+    private struct DeletePagingFixture: View {
+        let observation: PhotoPreviewPagerObservation
+        let onPage: (Int, CGFloat) -> Void
+        @State private var selection = 1
+
+        var body: some View {
+            TabView(selection: $selection) {
+                ForEach(0..<3) { page in
+                    [Color.red, .blue, .green][page]
+                        .background {
+                            PhotoPreviewPageObserver(observation: observation, index: page, onPage: onPage)
+                        }
+                        .tag(page)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .allowsHitTesting(false)
+        }
+    }
+
+    func testNativeDeleteSlideTraversesIntermediatePagesInBothDirections() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let observation = PhotoPreviewPagerObservation()
+        var positions: [CGFloat] = []
+        window.rootViewController = UIHostingController(rootView: DeletePagingFixture(observation: observation) {
+            positions.append(CGFloat($0) - $1)
+        })
+        window.isHidden = false
+        defer { window.isHidden = true }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(positions.last ?? -1, 1, accuracy: 0.01)
+
+        observation.lockPaging(to: 1, recenter: false)
+        positions.removeAll()
+        try await observation.animatePage(from: 1, to: 2, milliseconds: 300)
+        try await ZTransferNextDisplayFrame.wait()
+        XCTAssertGreaterThan(positions.filter { $0 > 1.05 && $0 < 1.95 }.count, 3)
+        XCTAssertEqual(positions.last ?? -1, 2, accuracy: 0.01)
+        observation.unlockPaging()
+
+        observation.lockPaging(to: 2, recenter: false)
+        positions.removeAll()
+        try await observation.animatePage(from: 2, to: 1, milliseconds: 300)
+        try await ZTransferNextDisplayFrame.wait()
+        XCTAssertGreaterThan(positions.filter { $0 > 1.05 && $0 < 1.95 }.count, 3)
+        XCTAssertEqual(positions.last ?? -1, 1, accuracy: 0.01)
+        observation.unlockPaging()
+    }
+
+    func testDeletePagerLockKeepsSettledPagePositionAndUsesItsOwningWindow() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let controller = UIViewController()
+        window.rootViewController = controller
+        window.isHidden = false
+        defer { window.isHidden = true }
+
+        let pager = UIScrollView(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
+        pager.contentSize = CGSize(width: 640, height: 200)
+        controller.view.addSubview(pager)
+        let observation = PhotoPreviewPagerObservation()
+        let page = PhotoPreviewPageObserver.Marker(frame: CGRect(x: 320, y: 0, width: 320, height: 200))
+        page.index = 1
+        page.observation = observation
+        pager.addSubview(page)
+        pager.setContentOffset(CGPoint(x: 319, y: 0), animated: false)
+        XCTAssertTrue(observation.window(for: 1) === window)
+
+        observation.lockPaging(to: 1, recenter: false)
+        XCTAssertFalse(pager.panGestureRecognizer.isEnabled)
+        XCTAssertEqual(pager.contentOffset.x, 319)
+        observation.unlockPaging()
+        XCTAssertTrue(pager.panGestureRecognizer.isEnabled)
+        observation.lockPaging(to: 1)
+        XCTAssertEqual(pager.contentOffset.x, 320, accuracy: 0.01)
+        observation.unlockPaging()
+    }
+
+    private struct Lever: View {
+        let motion: PreviewDeletePull
+        let haptics: ZTransferHaptics
+        var canConfirm: () -> Bool = { true }
+        let confirm: () -> Void
+        @State private var expanded = false
+
+        var body: some View {
+            PreviewDeleteControl(motion: motion, expanded: $expanded, eligible: true,
+                visualState: .idle, blockedKey: nil, canConfirm: canConfirm, onPullStarted: {},
+                onBlocked: {}, onConfirm: confirm, haptics: haptics)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .padding(24)
+                .environment(\.scenePhase, .active)
+        }
+    }
+
+    func testLeverAnimatesItsWidthAndContinuesPullingPastTheShrinkingHitArea() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let motion = PreviewDeletePull()
+        var confirmations = 0
+        var pagerSettled = true
+        var hapticEvents: [HapticFeedbackEvent] = []
+        let suite = "preview-delete-haptics-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let haptics = ZTransferHaptics(defaults: defaults) { hapticEvents.append($0) }
+        let host = UIHostingController(rootView: Lever(motion: motion, haptics: haptics,
+            canConfirm: { pagerSettled }) { confirmations += 1 })
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; previous?.makeKey() }
+
+        func findInput(_ view: UIView) -> PreviewDeleteTouchInput.Input? {
+            if let input = view as? PreviewDeleteTouchInput.Input { return input }
+            return view.subviews.lazy.compactMap { findInput($0) }.first
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(window.isKeyWindow)
+        let input = try XCTUnwrap(findInput(host.view))
+        let finger = GestureAuditTouch()
+        let origin = input.convert(CGPoint(x: 18, y: 18), to: window)
+        func down() {
+            finger.point = origin
+            input.touchesBegan([finger], with: nil)
+        }
+        func tap() {
+            down()
+            input.touchesEnded([finger], with: nil)
+        }
+        let collapsed = input.bounds.width
+        XCTAssertEqual(collapsed, 48, accuracy: 1)
+        XCTAssertEqual(input.bounds.height, 48, accuracy: 1)
+        tap()
+        try await Task.sleep(for: .milliseconds(70))
+        let opening = input.bounds.width
+        try await Task.sleep(for: .milliseconds(470))
+        let expanded = input.bounds.width
+        XCTAssertGreaterThan(opening, collapsed)
+        XCTAssertLessThan(opening, expanded)
+        tap()
+        try await Task.sleep(for: .milliseconds(65))
+        XCTAssertGreaterThan(input.bounds.width, collapsed)
+        XCTAssertLessThan(input.bounds.width, expanded)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(input.bounds.width, collapsed, accuracy: 1)
+        tap()
+        try await Task.sleep(for: .milliseconds(500))
+        pagerSettled = false
+        down()
+        finger.point.y += 100
+        input.touchesMoved([finger], with: nil)
+        input.touchesEnded([finger], with: nil)
+        XCTAssertEqual(motion.distance, 0)
+        XCTAssertEqual(confirmations, 0)
+        // Read the live pager at the next touch without rebuilding the view.
+        pagerSettled = true
+        down()
+        finger.point.y += 16
+        input.touchesMoved([finger], with: nil)
+        finger.point.y += 72
+        input.touchesMoved([finger], with: nil)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(input.bounds.width, collapsed, accuracy: 1)
+        XCTAssertEqual(motion.distance, 72)
+        XCTAssertEqual(confirmations, 0)
+        finger.point.y -= 10 // Still inside the hysteresis band.
+        input.touchesMoved([finger], with: nil)
+        XCTAssertEqual(hapticEvents, [.feedback(.selection), .feedback(.selection), .feedback(.selection),
+                                     .feedback(.deleteThreshold)])
+        finger.point.y -= 12
+        input.touchesMoved([finger], with: nil)
+        XCTAssertEqual(hapticEvents.last, .feedback(.selection))
+        finger.point.y += 22
+        input.touchesMoved([finger], with: nil)
+        input.touchesEnded([finger], with: nil)
+        XCTAssertEqual(confirmations, 1)
+        XCTAssertEqual(hapticEvents, [.feedback(.selection), .feedback(.selection), .feedback(.selection),
+                                     .feedback(.deleteThreshold), .feedback(.selection),
+                                     .feedback(.deleteThreshold), .feedback(.selection)])
+    }
+
     func testReleaseAfterWindowRegainsFocusCannotCommitThePreviousPull() throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previous = scene.windows.first(where: \.isKeyWindow)

@@ -27,16 +27,48 @@ final class PhotoPreviewPagerObservation: ObservableObject {
     /// PageTabView does not reliably inherit scrollDisabled. Cancel only its
     /// native horizontal pan; the overlay's upward drag must keep its touches.
     /// PhotoPreview.kt consumes every pointer change once UPWARD has won.
-    func lockPaging(to index: Int) {
+    func lockPaging(to index: Int, recenter: Bool = true) {
         guard lockedScroll == nil,
               let page = pages.values.compactMap(\.view).first(where: { $0.index == index && $0.window != nil }),
               let scroll = page.scroll else { return }
         lockedScroll = scroll
         panWasEnabled = scroll.panGestureRecognizer.isEnabled
         scroll.panGestureRecognizer.isEnabled = false
-        let rect = page.convert(page.bounds, to: scroll)
-        scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x + rect.midX - scroll.bounds.midX,
-                                       y: scroll.contentOffset.y), animated: false)
+        if recenter {
+            let rect = page.convert(page.bounds, to: scroll)
+            scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x + rect.midX - scroll.bounds.midX,
+                                           y: scroll.contentOffset.y), animated: false)
+        }
+    }
+
+    func window(for index: Int) -> UIWindow? {
+        pages.values.compactMap(\.view).first { $0.index == index && $0.window != nil }?.window
+    }
+
+    /// Drive the native pager through real intermediate offsets. Changing a
+    /// PageTabView selection can jump immediately while its input is locked.
+    func animatePage(from source: Int, to destination: Int, milliseconds: Int64) async throws {
+        let mounted = pages.values.compactMap(\.view).filter { $0.window != nil }
+        guard let page = mounted.first(where: { $0.index == source }),
+              let scroll = page.scroll, page.bounds.width > 0 else { return }
+        let start = scroll.contentOffset
+        let sourceRect = page.convert(page.bounds, to: scroll)
+        let targetCenter = mounted.first(where: { $0.index == destination && $0.scroll === scroll })
+            .map { $0.convert($0.bounds, to: scroll).midX }
+            ?? (sourceRect.midX + CGFloat(destination - source) * sourceRect.width)
+        let delta = targetCenter - scroll.bounds.midX
+        let clock = ContinuousClock()
+        let started = clock.now
+        let motion = ZTransferAndroidMotion.tween(milliseconds: milliseconds)
+        let duration = motion.durationNanos(from: 0, to: 1, velocity: 0)
+        while scroll.window != nil {
+            try await ZTransferNextDisplayFrame.wait()
+            let elapsed = started.duration(to: clock.now).components
+            let nanos = elapsed.seconds * 1_000_000_000 + elapsed.attoseconds / 1_000_000_000
+            let progress = motion.sample(at: nanos, from: 0, to: 1, velocity: 0).value
+            scroll.setContentOffset(CGPoint(x: start.x + delta * CGFloat(progress), y: start.y), animated: false)
+            if nanos >= duration { return }
+        }
     }
 
     func unlockPaging() {
@@ -65,14 +97,15 @@ final class PhotoPreviewPagerObservation: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self else { return }
             self.scheduled = false
-            let mounted = self.pages.values.compactMap(\.view).filter { $0.window != nil }
-            var offsets: [Int: CGFloat] = [:]
-            for page in mounted {
-                guard let scroll = page.scroll, page.bounds.width > 0 else { continue }
+            let mounted = self.pages.values.compactMap { page in
+                page.view.flatMap { $0.window != nil ? $0 : nil }
+            }
+            let offsets = mounted.lazy.compactMap { page -> (key: Int, value: CGFloat)? in
+                guard let scroll = page.scroll, page.bounds.width > 0 else { return nil }
                 let rect = page.convert(page.bounds, to: scroll)
-                guard rect.width > 0 else { continue }
+                guard rect.width > 0 else { return nil }
                 let offset = (rect.midX - scroll.bounds.midX) / rect.width
-                offsets[page.index] = abs(offset) < 0.0001 ? 0 : offset
+                return (page.index, abs(offset) < 0.0001 ? 0 : offset)
             }
             guard let nearest = nearestPreviewPage(offsets: offsets) else { return }
             let aligned = abs(nearest.offset) < 0.01

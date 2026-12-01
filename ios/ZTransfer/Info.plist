@@ -26,10 +26,6 @@
 	<false/>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.photography</string>
-	<key>ZTransferPrivacyPolicyURL</key>
-	<string>https://www.ztransfer.top/ios/privacy/</string>
-	<key>ZTransferTermsOfUseURL</key>
-	<string>https://www.ztransfer.top/ios/terms/</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>用于连接 Nikon GPS 设备</string>
 	<key>NSBonjourServices</key>
@@ -46,9 +42,9 @@
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>用于向相机写入拍摄位置</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>用于把照片保存到系统照片图库</string>
+	<string>用于保存工作台生成的效果图</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>用于把传输的照片和视频保存到名为“Z传”的相簿</string>
+	<string>用于读取工作台照片</string>
 	<key>UIAppFonts</key>
 	<array>
 		<string>great_vibes_regular.ttf</string>
@@ -82,5 +78,9 @@
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
 	</array>
+	<key>ZTransferPrivacyPolicyURL</key>
+	<string>https://www.ztransfer.top/ios/privacy/</string>
+	<key>ZTransferTermsOfUseURL</key>
+	<string>https://www.ztransfer.top/ios/terms/</string>
 </dict>
 </plist>

@@ -35,9 +35,12 @@ func publishedCameraRemovalDays(
     let currentHandles = Set(current.map(\.id))
     let missing = previous.filter { !currentHandles.contains($0.id) }
     guard !missing.isEmpty else { return [] }
-    let currentIdentities = Set(current.map(PublishedPhotoIdentity.init))
+    var currentByBucket: [String: [CameraFile]] = [:]
+    for file in current { currentByBucket[PreviewPhotoDelete.logicalBucketKey(file), default: []].append(file) }
     return Set(missing.compactMap { file -> String? in
-        guard !currentIdentities.contains(PublishedPhotoIdentity(file)) else { return nil }
+        let survived = currentByBucket[PreviewPhotoDelete.logicalBucketKey(file)]?
+            .contains { PreviewPhotoDelete.isDualCardBackupCopy(file, $0) } == true
+        guard !survived else { return nil }
         guard let captureDate = file.captureDate, captureDate.count >= 8 else {
             return PhotoCatalogGrouping.unknownDay
         }
@@ -60,15 +63,18 @@ func reconciledExpandedBurstIDs(
     let previouslyExpanded = previousGroups.filter { expandedIDs.contains($0.id) }
     guard !previouslyExpanded.isEmpty else { return reconciled }
 
-    var successorIDsByFile: [PublishedPhotoIdentity: Set<String>] = [:]
+    var successorsByBucket: [String: [(file: CameraFile, groupID: String)]] = [:]
     for group in currentGroups {
         for file in group.files {
-            successorIDsByFile[PublishedPhotoIdentity(file), default: []].insert(group.id)
+            successorsByBucket[PreviewPhotoDelete.logicalBucketKey(file), default: []].append((file, group.id))
         }
     }
     for group in previouslyExpanded {
         for file in group.files {
-            reconciled.formUnion(successorIDsByFile[PublishedPhotoIdentity(file)] ?? [])
+            for candidate in successorsByBucket[PreviewPhotoDelete.logicalBucketKey(file)] ?? []
+                where PreviewPhotoDelete.isDualCardBackupCopy(file, candidate.file) {
+                reconciled.insert(candidate.groupID)
+            }
         }
     }
     return reconciled
@@ -100,11 +106,21 @@ enum PhotoPreviewEntry: Identifiable, Equatable, Sendable {
     }
 }
 
+struct PhotoPreviewRemoval {
+    struct Destination {
+        let originalIndex: Int
+        let remainingIndex: Int
+        let entry: PhotoPreviewEntry
+    }
+
+    let entries: [PhotoPreviewEntry]
+    let destination: Destination?
+}
+
 /// Camera deletion retains the closest usable page, preferring the right.
-func photoPreviewRemovingPhoto(_ entries: [PhotoPreviewEntry], at deletedIndex: Int)
-    -> (entries: [PhotoPreviewEntry], nextPage: Int?) {
+func photoPreviewRemovingPhoto(_ entries: [PhotoPreviewEntry], at deletedIndex: Int) -> PhotoPreviewRemoval {
     guard entries.indices.contains(deletedIndex), case .photo(let deleted, let groupID) = entries[deletedIndex] else {
-        return (entries, nil)
+        return .init(entries: entries, destination: nil)
     }
     var indices: [Int] = []
     let remaining = entries.enumerated().compactMap { index, entry -> PhotoPreviewEntry? in
@@ -118,7 +134,11 @@ func photoPreviewRemovingPhoto(_ entries: [PhotoPreviewEntry], at deletedIndex: 
         indices.append(index)
         return entry
     }
-    return (remaining, indices.first { $0 > deletedIndex } ?? indices.last { $0 < deletedIndex })
+    let nextIndex = indices.firstIndex { $0 > deletedIndex } ?? indices.lastIndex { $0 < deletedIndex }
+    let destination = nextIndex.map {
+        PhotoPreviewRemoval.Destination(originalIndex: indices[$0], remainingIndex: $0, entry: remaining[$0])
+    }
+    return .init(entries: remaining, destination: destination)
 }
 
 /// A review page represents a capture, while its preferred JPEG handle can
@@ -229,6 +249,13 @@ final class PhotoPreviewProjectionCache {
     struct Pages {
         let values: [PhotoPreviewPage]
         let loadIDs: [String]
+        let indexByID: [String: Int]
+
+        init(values: [PhotoPreviewPage], loadIDs: [String]) {
+            self.values = values
+            self.loadIDs = loadIDs
+            indexByID = Dictionary(values.map { ($0.id, $0.index) }, uniquingKeysWith: { first, _ in first })
+        }
     }
     private var openingInput: OpeningInput?
     private var openingEntries: [PhotoPreviewEntry] = []

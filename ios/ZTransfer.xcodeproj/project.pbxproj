@@ -8,8 +8,6 @@
 
 /* Begin PBXBuildFile section */
 		0017B12265DF2B75A6026010 /* firework-1-1200.png in Resources */ = {isa = PBXBuildFile; fileRef = 95E04AB25ADC7EE62B3DAE30 /* firework-1-1200.png */; };
-		A11B22C33D44E55F66778801 /* PhotoLibraryTransfer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11B22C33D44E55F66778802 /* PhotoLibraryTransfer.swift */; };
-		A11B22C33D44E55F66778803 /* PhotoLibraryTransferTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11B22C33D44E55F66778804 /* PhotoLibraryTransferTests.swift */; };
 		0073BCF4497DD37C3661B7DE /* RemoteLUTState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 873F9C8A1B94288FB1C66886 /* RemoteLUTState.swift */; };
 		00DC4529DA733509F741F333 /* RestoredCameraWorkspaceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 963159759C53600E4797F989 /* RestoredCameraWorkspaceTests.swift */; };
 		01E81C02682DAFABEE56D6B6 /* ZTransferAndroidMotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D9B3E4E04A1BEBA60D52EA5 /* ZTransferAndroidMotion.swift */; };
@@ -25,8 +23,6 @@
 		04BBC16721ACF78D4FDB6421 /* jdarith.c in Sources */ = {isa = PBXBuildFile; fileRef = E999FE16B4B6B70CA9DA4F87 /* jdarith.c */; };
 		04E30F9F00DE029EC2AB6876 /* RemoteCameraTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2EACB1BFF876F8F625A7004E /* RemoteCameraTool.swift */; };
 		04FDA089E2E70E83E18527AD /* Np3BitmapFilter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B088B7DE128919633A28EF1C /* Np3BitmapFilter.swift */; };
-		D0F6124E37A58C9BE413F705 /* Np3ExactApply.cpp in Sources */ = {isa = PBXBuildFile; fileRef = C9E5013D26F47B8AD302E6F4 /* Np3ExactApply.cpp */; settings = {COMPILER_FLAGS = "-std=c++17 -O2 -ffp-contract=off -fno-fast-math -fwrapv"; }; };
-		B8D4F02C15E36A79C2F1D5E3 /* PhotoLutBridge.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A7C3E91B04D25F68B1E0C4D2 /* PhotoLutBridge.cpp */; settings = {COMPILER_FLAGS = "-std=c++17 -O2 -ffp-contract=off -fno-fast-math -fwrapv"; }; };
 		05266BA778E3346924478E59 /* jdcolor-8.c in Sources */ = {isa = PBXBuildFile; fileRef = 391E7C1C994AFFFE1A2A1285 /* jdcolor-8.c */; };
 		05427A7B347ED28A25AD5375 /* PhotoFrameUniformBorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF1C3D196C8FC3D007C97549 /* PhotoFrameUniformBorder.swift */; };
 		05F220C304B1F3BE2D0430BD /* FreeUsageStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E5D3F75A8E65FDF84E1ED39 /* FreeUsageStore.swift */; };
@@ -69,6 +65,7 @@
 		12ACC8900A88AC9927EA63AB /* RemoteToolsInteractionHarness.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F8AF750CC99BF1A1C36EEBB /* RemoteToolsInteractionHarness.swift */; };
 		130D0D059E7A05672A3B50CA /* jdmarker.c in Sources */ = {isa = PBXBuildFile; fileRef = 0B09A6962A999D2E30CC871B /* jdmarker.c */; };
 		134C865E22C05925A5292EC4 /* ZTransferButtonPressState.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA1BFE54840B23AFF2DD72D4 /* ZTransferButtonPressState.swift */; };
+		135C70B6796A4DAE17C11FBB /* PhotoLibraryTransferTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00856A277B7B16DA309953BC /* PhotoLibraryTransferTests.swift */; };
 		1362144C44ECB45C8F20169A /* QueueRemovalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92674EB44659A462E6A91678 /* QueueRemovalTests.swift */; };
 		13B51A94A37BF769EE5EA6F9 /* RemoteAdaptiveToolLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F6EF3907674771C30A26106 /* RemoteAdaptiveToolLayout.swift */; };
 		13E04DD88FC6168D1041593C /* PhotoLUTParameterMemoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B5DB9C1F5A2C70F02EC63B /* PhotoLUTParameterMemoryTests.swift */; };
@@ -141,6 +138,7 @@
 		2F8314F4EEED6720CCAA6E86 /* jddiffct-16.c in Sources */ = {isa = PBXBuildFile; fileRef = 6622108B9DE40B82F278E573 /* jddiffct-16.c */; };
 		2FC713A59179DC44B058ECC6 /* PhotoNp3Recipe.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB47B4478317F49FCEB346E3 /* PhotoNp3Recipe.swift */; };
 		30146DB9556B2A1FACF06D2F /* RemoteLUTLoadQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C2A00CCF6BA2D73B89A2F32 /* RemoteLUTLoadQueue.swift */; };
+		305540A619D0F1699BA3CDCC /* AppStoreUpdateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78622BF99570FFDAD791ADD8 /* AppStoreUpdateTests.swift */; };
 		3064B1A97990B19A7524353D /* PhotoNp3SnapshotTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 495A830385EB0A94EF241559 /* PhotoNp3SnapshotTests.swift */; };
 		307D60C303D75C3EB71D6D5F /* RemoteToolModeTransitionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22E1D672B4733BD5BCDE786B /* RemoteToolModeTransitionTests.swift */; };
 		309F3C1CE60201091141FE56 /* AndroidX-motion-NOTICE.txt in Resources */ = {isa = PBXBuildFile; fileRef = 2A843DBA46468A9C2C95F0D5 /* AndroidX-motion-NOTICE.txt */; };
@@ -185,6 +183,7 @@
 		462BBC30D21DC27B02447F6A /* jcdiffct-16.c in Sources */ = {isa = PBXBuildFile; fileRef = 108B2E143BFD744A85D0F48F /* jcdiffct-16.c */; };
 		4636AAAC789531C8F151020F /* CropViewport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1051CDC3C40081D4B9C4FBA3 /* CropViewport.swift */; };
 		47438A024BBFE361F4D9D584 /* RemoteExposureAnalysisTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0955459F6F7ADE8BE7FAC73 /* RemoteExposureAnalysisTests.swift */; };
+		47B38F9D803BE54848859A09 /* AppStoreUpdatePrompt.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D6A8CCA36655B5AA1007CBC /* AppStoreUpdatePrompt.swift */; };
 		481FE39822F171E89584DA10 /* great_vibes_regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 3DE23631DD841D16961C9AA6 /* great_vibes_regular.ttf */; };
 		4850367112AD09B8A49520C0 /* jcprepct-8.c in Sources */ = {isa = PBXBuildFile; fileRef = 534446C951A2C67604CC345A /* jcprepct-8.c */; };
 		48991C0C29C0C4D300817BA6 /* LosslessCropTask.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1296F8C7D12744333924C160 /* LosslessCropTask.swift */; };
@@ -228,6 +227,7 @@
 		57A64316951E128337CD8D7A /* PhotoLUTEditorStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 059A019FEB97CAEB6E88DA6F /* PhotoLUTEditorStateTests.swift */; };
 		57CAAEE1F0E2A6C012D36E10 /* jdatasrc.c in Sources */ = {isa = PBXBuildFile; fileRef = 8DBF3647DFFF1AA3C5EA356D /* jdatasrc.c */; };
 		57D46B6D186F0B4BE7FF06A1 /* ZTransferShadowInset.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06EBB0AA4A32A107A613DF6C /* ZTransferShadowInset.swift */; };
+		57DE59034CDA11C4DEC1B343 /* AppStoreUpdate.swift in Sources */ = {isa = PBXBuildFile; fileRef = B988D8DF040FBB05D73B1723 /* AppStoreUpdate.swift */; };
 		5847B86DF637C69FB7A9E604 /* Np3FilterEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = F372F3899BF36619208BF340 /* Np3FilterEngine.swift */; };
 		588BB42D144D7E3C8BE692B1 /* RemoteEntryButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4A43D3CDCC85ED79FCF1B45 /* RemoteEntryButton.swift */; };
 		590C2EBEB987E20A7DEB995E /* jdphuff.c in Sources */ = {isa = PBXBuildFile; fileRef = 05D82805D3979526A0778D18 /* jdphuff.c */; };
@@ -421,10 +421,12 @@
 		9BB527A041D66562BAD9595E /* ZTransferFrostedButtonSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B88B158496541F1BB40D2AE /* ZTransferFrostedButtonSurface.swift */; };
 		9BD36C93DE99E708A9E68AF5 /* GPSProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = F669891731A2784158CAB73F /* GPSProtocol.swift */; };
 		9C138419D1790D0D7591271D /* RemoteLUTFolderAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F53F46271ABC60059BF9FB0 /* RemoteLUTFolderAccess.swift */; };
+		9CABBBE78CFF1CA5A5C57A53 /* PhotoLibraryTransfer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F336AB0C25058AC035F3069 /* PhotoLibraryTransfer.swift */; };
 		9CADBE13F32E8704DCAAF584 /* RemoteCameraToolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EC21072BA6F9C8F7609BC66 /* RemoteCameraToolTests.swift */; };
 		9CCE41D9F6C72F5B783C40B2 /* NativeAttentionMotionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1A1EA276EC9A7EA8F8B6F40 /* NativeAttentionMotionTests.swift */; };
 		9D2FA1400CA1F9B6632FFAF8 /* STATipsOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66D3FD27372D4F017D196970 /* STATipsOverlay.swift */; };
 		9D3DFDDB82CBADF50CC379C5 /* PhotoListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0994973567FB60B02328A65F /* PhotoListView.swift */; };
+		9D4A925E0B687C56AD420306 /* PhotoLutBridge.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 3A7C7331E660CE592AAA430C /* PhotoLutBridge.cpp */; settings = {COMPILER_FLAGS = "-std=c++17 -O2 -ffp-contract=off -fno-fast-math -fwrapv"; }; };
 		9DABC44FA0227371DD28F3DA /* jpeg_nbits.c in Sources */ = {isa = PBXBuildFile; fileRef = 48BD1D226D3EDFB117AE536B /* jpeg_nbits.c */; };
 		9E98584A4627E438EA934787 /* RemoteFramingGridOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF7E2304FF41DD0FEC3E95E0 /* RemoteFramingGridOverlay.swift */; };
 		9E9C7CEC7D8E590D7E6D38A5 /* RemoteLandscapeLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68D36380CA557498EFED7BF8 /* RemoteLandscapeLayoutTests.swift */; };
@@ -461,6 +463,7 @@
 		AB0ECA9F53BD259BAF111445 /* RemoteLandscapeLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4DCA594BEF961ED0607FA676 /* RemoteLandscapeLayout.swift */; };
 		AB23E9F74896A309B9AB7594 /* StoreKitPurchaseStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8F2B5547678C8346649CFDB /* StoreKitPurchaseStore.swift */; };
 		AB5AB5C57E111B1DC07279F2 /* PTPIPTransferRecoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F8A1710B51E9B245AE82470 /* PTPIPTransferRecoveryTests.swift */; };
+		ABAEF3537EC41EDB447A2A77 /* Np3ExactApply.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4D654C684E7159EF8FE9A815 /* Np3ExactApply.cpp */; settings = {COMPILER_FLAGS = "-std=c++17 -O2 -ffp-contract=off -fno-fast-math -fwrapv"; }; };
 		ABD477B9A99ED0F581232D3F /* AndroidLocalization.swift in Sources */ = {isa = PBXBuildFile; fileRef = E765A10B0340558B3B98D1E1 /* AndroidLocalization.swift */; };
 		AC70D216282814AF90EDD556 /* PhotoThumbnailStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 341299C34669842D43A516C0 /* PhotoThumbnailStoreTests.swift */; };
 		ACBCB31848967F1C7E83F6DC /* MonitorStorageSchedulingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6B51959B0CA4F46B1909760 /* MonitorStorageSchedulingTests.swift */; };
@@ -709,6 +712,7 @@
 
 /* Begin PBXFileReference section */
 		00753B4CE3A01EDD6487ABEA /* ModalPresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModalPresentationTests.swift; sourceTree = "<group>"; };
+		00856A277B7B16DA309953BC /* PhotoLibraryTransferTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoLibraryTransferTests.swift; sourceTree = "<group>"; };
 		00DFB5370FE62695737A8492 /* RemoteHorizonOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteHorizonOverlay.swift; sourceTree = "<group>"; };
 		0217CE88D9C38A7150F3C00E /* CameraIOGateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraIOGateTests.swift; sourceTree = "<group>"; };
 		02FA4635ABE0F5B79D477678 /* jdcolor-12.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "jdcolor-12.c"; sourceTree = "<group>"; };
@@ -815,8 +819,6 @@
 		2918BDFED6B200519B27259A /* CameraDisconnectedState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraDisconnectedState.swift; sourceTree = "<group>"; };
 		2A081B9E550720A763B8F5AD /* jdatadst.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = jdatadst.c; sourceTree = "<group>"; };
 		2A1340F3A8725A86350BCA3E /* TransferBusinessParityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferBusinessParityTests.swift; sourceTree = "<group>"; };
-		A11B22C33D44E55F66778802 /* PhotoLibraryTransfer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoLibraryTransfer.swift; sourceTree = "<group>"; };
-		A11B22C33D44E55F66778804 /* PhotoLibraryTransferTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoLibraryTransferTests.swift; sourceTree = "<group>"; };
 		2A843DBA46468A9C2C95F0D5 /* AndroidX-motion-NOTICE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "AndroidX-motion-NOTICE.txt"; sourceTree = "<group>"; };
 		2ABA708E06D3141226F21A83 /* PTPIPDiscoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PTPIPDiscoveryTests.swift; sourceTree = "<group>"; };
 		2AE380BDA9957E2233E810A6 /* ZTransferButtonMotion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZTransferButtonMotion.swift; sourceTree = "<group>"; };
@@ -871,6 +873,7 @@
 		3986666F059D579B295071CB /* jquant2-8.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "jquant2-8.c"; sourceTree = "<group>"; };
 		3A3C750EEC9F2C3167D6CEFE /* CameraDownloadTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraDownloadTests.swift; sourceTree = "<group>"; };
 		3A59F66DB4EC8A948C91E3D5 /* PictureControlRegisteredSlotsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PictureControlRegisteredSlotsTests.swift; sourceTree = "<group>"; };
+		3A7C7331E660CE592AAA430C /* PhotoLutBridge.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = PhotoLutBridge.cpp; sourceTree = "<group>"; };
 		3B379D3F720DA3A5E385AF8D /* ZTransferShadowConvexMesh.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZTransferShadowConvexMesh.swift; sourceTree = "<group>"; };
 		3B4EB11420A8EBF6E333D56D /* QueueItemAppearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QueueItemAppearance.swift; sourceTree = "<group>"; };
 		3B9326F326B0EE22E874CB7C /* CameraConnectionPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraConnectionPresentation.swift; sourceTree = "<group>"; };
@@ -923,10 +926,13 @@
 		4C31C90D73DDE407941D9C78 /* CameraSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraSession.swift; sourceTree = "<group>"; };
 		4D246AB34F9D8193AD689AC0 /* STAMediaMetadata.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = STAMediaMetadata.swift; sourceTree = "<group>"; };
 		4D5FDCA4F2FA53292AF348EA /* android15-shadow-inverses.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "android15-shadow-inverses.json"; sourceTree = "<group>"; };
+		4D654C684E7159EF8FE9A815 /* Np3ExactApply.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Np3ExactApply.cpp; sourceTree = "<group>"; };
+		4D6A8CCA36655B5AA1007CBC /* AppStoreUpdatePrompt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStoreUpdatePrompt.swift; sourceTree = "<group>"; };
 		4DCA594BEF961ED0607FA676 /* RemoteLandscapeLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteLandscapeLayout.swift; sourceTree = "<group>"; };
 		4E6F870D5A9832287D86A91E /* PhotoFramePlaceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoFramePlaceTests.swift; sourceTree = "<group>"; };
 		4F05214D44FF309865D6FFAB /* PhotoFilterEditorSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoFilterEditorSessionTests.swift; sourceTree = "<group>"; };
 		4F0B7C798712246B70C8C2D0 /* PhotoExifStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoExifStore.swift; sourceTree = "<group>"; };
+		4F336AB0C25058AC035F3069 /* PhotoLibraryTransfer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoLibraryTransfer.swift; sourceTree = "<group>"; };
 		4F53F46271ABC60059BF9FB0 /* RemoteLUTFolderAccess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteLUTFolderAccess.swift; sourceTree = "<group>"; };
 		4F87BF08E64A7971C070F719 /* jddiffct-8.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "jddiffct-8.c"; sourceTree = "<group>"; };
 		4F8A1710B51E9B245AE82470 /* PTPIPTransferRecoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PTPIPTransferRecoveryTests.swift; sourceTree = "<group>"; };
@@ -1031,6 +1037,7 @@
 		77D6B019E7298512E660CA74 /* QueueAnimatedValue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QueueAnimatedValue.swift; sourceTree = "<group>"; };
 		77FF345DD1F232661C243E4F /* ZTransferColors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZTransferColors.swift; sourceTree = "<group>"; };
 		783523F5D7750CF5D065F57A /* PreviewDeleteControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewDeleteControl.swift; sourceTree = "<group>"; };
+		78622BF99570FFDAD791ADD8 /* AppStoreUpdateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStoreUpdateTests.swift; sourceTree = "<group>"; };
 		78966E9706F5C8C280CCCE90 /* WiFiKeepaliveLoop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WiFiKeepaliveLoop.swift; sourceTree = "<group>"; };
 		78B40BD5B460FA10A033F40D /* STABrowsingSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = STABrowsingSession.swift; sourceTree = "<group>"; };
 		792B946134C85A2249E485F3 /* jclossls-12.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "jclossls-12.c"; sourceTree = "<group>"; };
@@ -1171,8 +1178,6 @@
 		AFB72B3D2D448CF46B0B15D3 /* android15-shadow-conics.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "android15-shadow-conics.json"; sourceTree = "<group>"; };
 		AFE97292ED423E1E36936CBD /* STAConnectionTrace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = STAConnectionTrace.swift; sourceTree = "<group>"; };
 		B088B7DE128919633A28EF1C /* Np3BitmapFilter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Np3BitmapFilter.swift; sourceTree = "<group>"; };
-		C9E5013D26F47B8AD302E6F4 /* Np3ExactApply.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = Np3ExactApply.cpp; sourceTree = "<group>"; };
-		A7C3E91B04D25F68B1E0C4D2 /* PhotoLutBridge.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = PhotoLutBridge.cpp; sourceTree = "<group>"; };
 		B0D26D7C4F1E5BCB5F08606F /* RemoteFrameParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteFrameParser.swift; sourceTree = "<group>"; };
 		B1BFF49AA970DADA3976BCB0 /* CubeLUTTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CubeLUTTests.swift; sourceTree = "<group>"; };
 		B1FC2E876EE810EA986CDE9E /* RemotePhotoReviewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemotePhotoReviewModel.swift; sourceTree = "<group>"; };
@@ -1196,6 +1201,7 @@
 		B7B75986641EDE5E24183EA9 /* QueuePillVisibilityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QueuePillVisibilityTests.swift; sourceTree = "<group>"; };
 		B82C7713844C4C72E0292FEE /* jdcoefct-12.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "jdcoefct-12.c"; sourceTree = "<group>"; };
 		B8E5F0504E1E56C59E21D761 /* ZTransferDesign.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZTransferDesign.swift; sourceTree = "<group>"; };
+		B988D8DF040FBB05D73B1723 /* AppStoreUpdate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStoreUpdate.swift; sourceTree = "<group>"; };
 		B9BE3422D34018D6F03279BE /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		BA1BFE54840B23AFF2DD72D4 /* ZTransferButtonPressState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZTransferButtonPressState.swift; sourceTree = "<group>"; };
 		BA5A5EB2EE3C624D2C951974 /* PhotoThumbnailStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoThumbnailStore.swift; sourceTree = "<group>"; };
@@ -1453,6 +1459,7 @@
 				9B0A747F71745F6539529D3A /* AndroidResourceFallbackTests.swift */,
 				B28D6B7F0AF35AB746053994 /* AndroidShadowMetricsTests.swift */,
 				D6A4EAE118D5934657060B46 /* AndroidThumbnailProcessorTests.swift */,
+				78622BF99570FFDAD791ADD8 /* AppStoreUpdateTests.swift */,
 				8169CD7CFC651D7AFB18AD5D /* AutoTransferModeTests.swift */,
 				F3A859C658BC826AB5B298A5 /* BuiltInPictureControlsTests.swift */,
 				2E69B17EE4738190BB1C2672 /* ButtonMaterialElevationTests.swift */,
@@ -1510,7 +1517,7 @@
 				DFCE274B28617B726971F013 /* PhotoGenerationTimingTests.swift */,
 				B4C5BBA336E50410D8D25962 /* PhotoGrainControlTests.swift */,
 				6E49DCB32B957F343A10EB9E /* PhotoGrainTests.swift */,
-				A11B22C33D44E55F66778804 /* PhotoLibraryTransferTests.swift */,
+				00856A277B7B16DA309953BC /* PhotoLibraryTransferTests.swift */,
 				31DAC772EDDF21E548CF81FF /* PhotoListScrollActivityTests.swift */,
 				059A019FEB97CAEB6E88DA6F /* PhotoLUTEditorStateTests.swift */,
 				C3B5DB9C1F5A2C70F02EC63B /* PhotoLUTParameterMemoryTests.swift */,
@@ -1614,8 +1621,8 @@
 			children = (
 				F4D2E49405678EF28B196622 /* libjpeg-8bit */,
 				45F247B736301EBA09B9891C /* PhotoGrain */,
-				E4B17C2A90F64D5E8A1B3C70 /* PhotoLUT */,
-				F5C28D3B01A75E6F9B2C4D81 /* PhotoNP3 */,
+				C274E64929D1C22881EEDE2A /* PhotoLUT */,
+				BD856B333245253339498012 /* PhotoNP3 */,
 			);
 			path = ThirdParty;
 			sourceTree = "<group>";
@@ -1748,22 +1755,6 @@
 			path = PhotoGrain;
 			sourceTree = "<group>";
 		};
-		E4B17C2A90F64D5E8A1B3C70 /* PhotoLUT */ = {
-			isa = PBXGroup;
-			children = (
-				A7C3E91B04D25F68B1E0C4D2 /* PhotoLutBridge.cpp */,
-			);
-			path = PhotoLUT;
-			sourceTree = "<group>";
-		};
-		F5C28D3B01A75E6F9B2C4D81 /* PhotoNP3 */ = {
-			isa = PBXGroup;
-			children = (
-				C9E5013D26F47B8AD302E6F4 /* Np3ExactApply.cpp */,
-			);
-			path = PhotoNP3;
-			sourceTree = "<group>";
-		};
 		4FA1CAF4109968AFCC0043BC /* Components */ = {
 			isa = PBXGroup;
 			children = (
@@ -1886,6 +1877,7 @@
 			isa = PBXGroup;
 			children = (
 				7014EFB81AA1037FAD74859E /* AndroidThumbnailProcessor.swift */,
+				B988D8DF040FBB05D73B1723 /* AppStoreUpdate.swift */,
 				DF75090392EAE250C293306C /* AutoTransferMode.swift */,
 				F7E4E42CE0C6B8BF610B6BA4 /* CachedThumbnailBatchPolicy.swift */,
 				3B9326F326B0EE22E874CB7C /* CameraConnectionPresentation.swift */,
@@ -1954,6 +1946,7 @@
 				F265CFFFCA5BE91B25DBEDD7 /* PhotoGenerationTiming.swift */,
 				F3ED2B6838507C906299359E /* PhotoGrain.swift */,
 				4086087A9D4AF9097A1C2130 /* PhotoGrainRenderer.swift */,
+				4F336AB0C25058AC035F3069 /* PhotoLibraryTransfer.swift */,
 				21FE65A239E26AF1D7198CF5 /* PhotoListViewModel.swift */,
 				FEA4A743875686F0F28005B2 /* PhotoLUTEditorState.swift */,
 				F8A0A2EEDBA784D994FC241C /* PhotoLUTParameterMemory.swift */,
@@ -2018,7 +2011,6 @@
 				4B2971CFDD3F6EBEF2ACA1A8 /* RemoteViewModel.swift */,
 				B2B5450D3E36390B61AA6D31 /* SharedPhotoFilterFavorites.swift */,
 				A8F2B5547678C8346649CFDB /* StoreKitPurchaseStore.swift */,
-				A11B22C33D44E55F66778802 /* PhotoLibraryTransfer.swift */,
 				B61EB2E2964B68484692D083 /* TransferDirectoryIndex.swift */,
 				5A30234EE301D747AB9BB83D /* TransferOriginalStore.swift */,
 				2CC18517971C48594EE448E6 /* TransferQueue.swift */,
@@ -2152,11 +2144,20 @@
 			path = Resources;
 			sourceTree = "<group>";
 		};
+		BD856B333245253339498012 /* PhotoNP3 */ = {
+			isa = PBXGroup;
+			children = (
+				4D654C684E7159EF8FE9A815 /* Np3ExactApply.cpp */,
+			);
+			path = PhotoNP3;
+			sourceTree = "<group>";
+		};
 		BE6EA59081100F30C7DA348C /* UI */ = {
 			isa = PBXGroup;
 			children = (
 				4FA1CAF4109968AFCC0043BC /* Components */,
 				3D3D1368E7A58C6452F8211F /* Connection */,
+				4D6A8CCA36655B5AA1007CBC /* AppStoreUpdatePrompt.swift */,
 				5D328616E8BD4A0E6052DD95 /* GeniePopupMotion.swift */,
 				721EE1E4462782AD6B669580 /* GeniePopupPanel.swift */,
 				B7580B5DC6E6B426AFDCD70C /* LocalPhotoEffectsView.swift */,
@@ -2194,6 +2195,14 @@
 				ECDEA795752767FBE8FFC99F /* ZTransferApp.swift */,
 			);
 			path = App;
+			sourceTree = "<group>";
+		};
+		C274E64929D1C22881EEDE2A /* PhotoLUT */ = {
+			isa = PBXGroup;
+			children = (
+				3A7C7331E660CE592AAA430C /* PhotoLutBridge.cpp */,
+			);
+			path = PhotoLUT;
 			sourceTree = "<group>";
 		};
 		DE00765EEE35F454836357AE /* FireworkReferenceFrames */ = {
@@ -2622,6 +2631,7 @@
 				FA745BD111D8204E5B787638 /* AndroidResourceFallbackTests.swift in Sources */,
 				3BD32121A7B5912509D6D118 /* AndroidShadowMetricsTests.swift in Sources */,
 				BD08A44BA78B8FCC84A6A283 /* AndroidThumbnailProcessorTests.swift in Sources */,
+				305540A619D0F1699BA3CDCC /* AppStoreUpdateTests.swift in Sources */,
 				2E8357A91E56559D251AB42B /* AutoTransferModeTests.swift in Sources */,
 				4CA650AED34EB21C692D5AE9 /* BuiltInPictureControlsTests.swift in Sources */,
 				60254533E562715333754FDA /* ButtonMaterialElevationTests.swift in Sources */,
@@ -2696,6 +2706,7 @@
 				57A64316951E128337CD8D7A /* PhotoLUTEditorStateTests.swift in Sources */,
 				13E04DD88FC6168D1041593C /* PhotoLUTParameterMemoryTests.swift in Sources */,
 				C95B148D877FE03E80C799F4 /* PhotoLUTStoreTests.swift in Sources */,
+				135C70B6796A4DAE17C11FBB /* PhotoLibraryTransferTests.swift in Sources */,
 				51346779425A82E6CF6266F6 /* PhotoListScrollActivityTests.swift in Sources */,
 				6B4E1397BB07ACCC3CF8B4A5 /* PhotoMetadataIdentityTests.swift in Sources */,
 				918AB59D0864820C06D19861 /* PhotoMetadataPreparationTests.swift in Sources */,
@@ -2793,7 +2804,6 @@
 				71679F2451184A5267164567 /* ShadowBoxBlurTests.swift in Sources */,
 				AFF0672B4051A7AC25E97378 /* SharedPhotoFilterFavoritesTests.swift in Sources */,
 				692EA3F5C6FDE27D01123A3C /* TestPhotoFilterCatalog.swift in Sources */,
-				A11B22C33D44E55F66778803 /* PhotoLibraryTransferTests.swift in Sources */,
 				396BF4260120CD46C988AD21 /* TransferBusinessParityTests.swift in Sources */,
 				4ED43F834D365789A7932C9A /* TransferOriginalVerificationTests.swift in Sources */,
 				AAEE96A7DB55FA3A774F6ED1 /* TransferSpeedQueueTests.swift in Sources */,
@@ -2832,6 +2842,8 @@
 				ABD477B9A99ED0F581232D3F /* AndroidLocalization.swift in Sources */,
 				068361B4BF60CFACA957C619 /* AndroidShadowView.swift in Sources */,
 				C47EE7A521C4554CB9D112FB /* AndroidThumbnailProcessor.swift in Sources */,
+				57DE59034CDA11C4DEC1B343 /* AppStoreUpdate.swift in Sources */,
+				47B38F9D803BE54848859A09 /* AppStoreUpdatePrompt.swift in Sources */,
 				B7E26AA94FF197578A633BE6 /* AsyncDeadline.swift in Sources */,
 				1F069ED71F8E352C34908B93 /* AutoTransferMode.swift in Sources */,
 				96DEA04E945E6D36C01F49F5 /* ButtonInteractionTestHarness.swift in Sources */,
@@ -2900,8 +2912,7 @@
 				C85E831899FE297C9D01D1B9 /* NikonPictureControlAccess.swift in Sources */,
 				BE82AC7AB79F3C99762297E5 /* NikonPictureControlSelection.swift in Sources */,
 				04FDA089E2E70E83E18527AD /* Np3BitmapFilter.swift in Sources */,
-				D0F6124E37A58C9BE413F705 /* Np3ExactApply.cpp in Sources */,
-				B8D4F02C15E36A79C2F1D5E3 /* PhotoLutBridge.cpp in Sources */,
+				ABAEF3537EC41EDB447A2A77 /* Np3ExactApply.cpp in Sources */,
 				CDA839B3BA3291E7FA00F976 /* Np3FilterCatalog.swift in Sources */,
 				5847B86DF637C69FB7A9E604 /* Np3FilterEngine.swift in Sources */,
 				6AE2F510FC97396C20F68EE1 /* PTPCodec.swift in Sources */,
@@ -2953,11 +2964,13 @@
 				5ABB13A544D8CD3BB0C7DEAF /* PhotoLUTParameterMemory.swift in Sources */,
 				5D9BC0CEB4B90256B431C24B /* PhotoLUTRuntime.swift in Sources */,
 				8CCA93635020531D7483F725 /* PhotoLUTStore.swift in Sources */,
+				9CABBBE78CFF1CA5A5C57A53 /* PhotoLibraryTransfer.swift in Sources */,
 				F4AE42628784C2832738BB79 /* PhotoListAdmissionHarness.swift in Sources */,
 				F8170B367BD71572C031D42E /* PhotoListHint.swift in Sources */,
 				976E4A7ED23DE481DD29FCF2 /* PhotoListScrollActivity.swift in Sources */,
 				9D3DFDDB82CBADF50CC379C5 /* PhotoListView.swift in Sources */,
 				AAC92E7A80B4911C1DA5126E /* PhotoListViewModel.swift in Sources */,
+				9D4A925E0B687C56AD420306 /* PhotoLutBridge.cpp in Sources */,
 				7087FEBB6FB1BD97D49A700F /* PhotoMetadataIdentity.swift in Sources */,
 				DCCD413F72FF786A58BF71F4 /* PhotoMetadataPreparation.swift in Sources */,
 				BEDB631D71DD6A6E7B68203E /* PhotoNP3Chooser.swift in Sources */,
@@ -3104,7 +3117,6 @@
 				5E9A339B8DCD4C1D4D876DF7 /* ThumbnailCache.swift in Sources */,
 				DFC4E7BF20645C6EDB939734 /* TipAttentionMotion.swift in Sources */,
 				3FA699D39934C67DCD4D5B47 /* TipLightbulbButton.swift in Sources */,
-				A11B22C33D44E55F66778801 /* PhotoLibraryTransfer.swift in Sources */,
 				2605D49FA9859E0E41665E82 /* TransferDirectoryIndex.swift in Sources */,
 				6946EDBE55935EBAEA29A0F8 /* TransferFileTitle.swift in Sources */,
 				93418912F62E1A4287786F47 /* TransferOriginalStore.swift in Sources */,

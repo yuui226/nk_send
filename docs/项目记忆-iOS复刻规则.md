@@ -1,3 +1,15 @@
+## 2026-12-01 连接页按钮高度核对
+
+对照 `HomeScreen.kt` 与 `SettingsScreen.kt` 的固定高度：顶栏 36、AP 灯泡 36、STA 灯泡/解除配对/热点图标 34、连接相机 42、GPS 入口 50、GPS 行内控件 42、照片效果 44、模式切换 30。iOS 对应控件用同一数值。2026-11-02 大屏截图里「连接相机」描边跨度约为 42pt。安卓 AP 的「Wi-Fi 设置」和 STA 的热点设置按钮 iOS 没有，跳转系统设置页的需求已明确跳过，这次不补按钮、不加高。未打包安装。
+
+## 2026-12-01 iOS 灯泡按下缩放
+
+安卓 `GlassButton` 按下 80ms 收到 0.965，松开走共用弹簧，视觉至少保持 90ms。iOS 26 液态玻璃原先把缩放固定为 1，灯泡因此没有按下反馈。灯泡现在走这套缩放，其他液态玻璃按钮仍不额外缩放。未读红点保持静止，不恢复呼吸。iPhone 17 Pro 模拟器 `testLiquidGlassLightbulbPressScalesLikeGlassButton` 通过，TEST SUCCEEDED，退出 0。未打包安装。
+
+## 2026-12-01 iOS App Store 更新提醒
+
+iOS 单独行为，不对照安卓安装包。冷启动后台查 `itunes.apple.com/lookup?id=6830945574&country=cn`，只比较商店版本和 `CFBundleShortVersionString`。分段整数比较，`2.09` 为 `[2, 9]`、`2.10` 为 `[2, 10]`。成功后按本地日历日记一次；失败不记，下次冷启动再试。更高版本弹轻量窗，稍后或点遮罩关闭，前往更新打开 `https://apps.apple.com/app/id6830945574`。弹窗沿用现有 220ms/150ms 对话框。iOS 26 卡片和按钮为液态玻璃，更低系统为毛玻璃，不跟随其他按钮皮肤。测试宿主和 `ui-test` 参数不检查。iPhone 17 Pro 模拟器 `AppStoreUpdateTests` 8/8 通过、TEST SUCCEEDED、退出 0。用户看过弹窗样式并确认可以。未再打包安装。详见 ios/docs/AppStore更新提醒-20261201.md。
+
 ## 2026-11-18 安卓增量复查
 
 对照 57ddcc83 回看 effect 的任务键和应用版本初值，iOS 预览新建时以当前跟随版本为初值，避免重复播放旧切图；任务改用目录快照 UUID、跟随版本、两个开关和连接状态，覆盖句柄相同但配对或元数据变化的刷新。回看 27 项重跑通过、TEST SUCCEEDED/退出 0，日志 /tmp/ztransfer-android-delta-recheck-20261118.log。语言拨轮、四工具尺寸、海拔规则源码复核，沿用前轮对应验证。开发侧 4/4，实体相机和实际连拍读失败仍待真机验证。
@@ -5015,3 +5027,66 @@ iPhone 17 Pro／iOS 26.5 模拟器 17 项 XCTest、2 项 UI 通过，覆盖实�
 5. 传输设置、文案和 Debug。逐字核对三套安卓资源各 28 项，均已同步到 iOS 的资源映射。通知文案仅同步资源，安卓前台服务的系统授权入口属于已记录的平台差异。新安装「选完再传」默认开启，已保存的开关值和取消态状态徽标沿用原规则。Debug 的分享、清空和正式版隔离仍待收尾核验。
 
 验证。阶段一 16 项 XCTest、1 项 UI 通过。阶段二 20 项 XCTest 通过，含目录回调期间的扫描与队列预留断言。最新构建 60 项 XCTest、1 项 UI 通过，含 45 项扫描回放和同卡重复、双卡部分成功的回归。结果 `/tmp/nk-full-review-1.xcresult`、`/tmp/nk-full-review-2b.xcresult`、`/tmp/nk-full-review-3.xcresult`。本机登记的实体 iPhone 此次均不可用，真机相机和触感未核验。整轮复核仍在进行。
+
+
+## 2026-12-01 安卓 8a042d9b 增量搬运与两轮逐行对抗复查（35/35 完成）
+
+先将前轮 `57ddcc83..c34fb9b2` 复刻本地提交为 `596fdc3a`（未推送），随后拉取最新 `origin/android`（`8a042d9b`，仅 `311006a4` 适用 iOS；`88e8de12`/`8a042d9b` 为安卓激活码与 `server/` 脚本）并执行两轮逐行对照审计与双卡删图/排序专项逐字核对（共 35/35 项修复），详见 [安卓增量复刻差异与8a042d9b对齐-20261201.md](../ios/docs/安卓增量复刻差异与8a042d9b对齐-20261201.md)。
+
+1. `311006a4` 与协议/目录/队列：补齐 Z5 II NEF/HIF 格式校验（`.hif`→`.heif`、`0x3000`/`0x3808`）、±4 秒 FAT32 双卡时间容差（覆盖目录合并、列表初始基线、`previewCanonicalRows`、新图入列、删后对账与删除目标构建）、多目录 handle 拆段归并（`splitNewestFirstHandleRuns` + 逐字对齐安卓 `requestBudget` 公式）、批次尾合并副本（`takeBackupCopyHeads`）、断点续扫剔除 `existingHandles`、以及 `PhotoListView.openPreview` 移除异步 `previewOpenTask` 改纯同步 `PreviewPhotoDelete.backupCopies` 消除双卡扫描期间丢点击竞态；补齐在途删图 `0x4003` 抑制及未下发回滚、`GetObjectInfo` 非 OK 意外载荷判 `transportLost`、聚合 StorageID 兼容校验、`DeleteObject` 发出后 `Task` 取消隔离、STA 直读跨槽重叠拦删（`directStorageLayoutReliable` → `storage-count=0`）、`STAObjectReader` 日志操作码 `0x9421` 与大头 EXIF `CGImageSource` 时间回退、`0xDC07`/`0xDC08` 基名归一化、刷新移除清理 epoch/pending/reader、双卡存活缩略图同键迁移发布与别名查表、`enqueueAutomatic` 预留先于去重、以及 `TransferQueueViewModel` 删图预留拒收入队时不误启动延迟队列。
+2. 删图控件、手势、HUD 与单图背景：全皮肤按钮底色对齐安卓 `GlassButtonSurface(tintColor, tintProgress)` 且移除结构性 `tintAmount > 0.001` 分支并新增 `PreviewDeleteResultTintPresentation` 连续插值武装/结果底色；对齐展开内边距 `[9|18|2|text|11]`、禁用重置触摸、`touches(for: self)` 局部多指校验、6pt 扩展命中区、`confirmedRetract` 与 `onDisappear` 清理；修复 `previewHint` 底部安全区重复叠加、`TransferredPhotoBadge` 叠层与透明度（暗 0.45/亮 0.85，对勾 0.60）、工作台单图预览黑遮罩 `0.90`、删图断连先同步 `suspend(session:)`。
+3. 预览状态机、自动方向与高清淡入：修复删图后数组压缩误重置控件导致下一张无法再删（改为按 `activeDeleteControlFileID` 判换图）；补齐断连态 `camera-session-closed`、失焦不重载、部分删除清过期目标、顶栏仅读当前页目标且回看隐藏传输徽标、`requestPreviewDelete` 严用 `armedDeleteTargets` 与断连先于关闭、上滑入队与删图手势互斥守卫；移除裁切全局旋转写回与残留 `targetRotationDegrees`，视频强制 `0°` 且旋转仅作用于视频缩略图不缩放暗层/徽标；修复 `PreviewRotationFrames` 复用与迟到磁盘缩略图幽灵旋转、高清加载转圈 `accentBlue` 与并发归属释放、EXIF 直接从 `exifByFile` 派生、自动方向入场 `rotation: nil` 容差 `0.1°` 与横屏回看 `8pt` 边距。
+4. 监看延时、快门、前台常亮与三语文案：修复 `RemoteShutterButton` 拍摄态与倒计时双转圈重叠、收窄动画作用域、移除已废除逐秒无障碍播报及残留 `0.40` 宽度动画；`RemoteSelfTimerPanel` 间隔行改为持续挂载动画退场禁用、`RemoteSelfTimerIcon` 补 `.fixedSize()`、移除 `RemoteToolPreferences.disable` 死分支；`RemoteViewModel` 物理切视频同步释放 `selfTimer.active`、`0xC10A` 录影取消延时、工具写忙纳入 `selfTimer.active`、`RemoteView` 复位 `selfTimerMenuClosing`；`ZTransferApp` 冷启动以 `scenePhase == .active` 单源同步 `ScreenAwakeCoordinator`；修正 `"曝光参数"` 英文为 `"Exposure controls"` 并移除 `"tip_sta_no_mobile_data"` 末尾多余句号。保留 2026-11-09 已确认的设置传输卡拨轮蓝标差异。
+
+验证：iPhone 17 Pro 模拟器二轮定向回归 **131/131 通过**（`/tmp/ztransfer-adversarial-final-20261201.log`）；双卡删图与加载顺序 3 项逐字对齐补充后复跑 `ScanBatchPolicyTests` + `TransferBusinessParityTests` **62/62 通过**（0 失败，`TEST SUCCEEDED`/exit 0，日志 `/tmp/ztransfer-dualcard-verbatim-20261201.log`）；`git diff --check` 通过。未跑全量 XCTest 套件与 UI 测试，未真机/实体相机验收，未打包、安装、提交或推送。
+
+## 2026-12-01 预览删除控件与入队按钮布局
+
+- 对照 Android `PreviewDeleteControl` 的 `expandHorizontally(Motion.bouncy())`、220ms 横向收起、150ms 文字淡出及拉动归零规则。iOS 先插值展开宽度，再应用跟手收窄比例，玻璃、文字裁剪和触控区共用实际宽度。上滑入队识别只在分页区接收触摸，删除按钮作为同级控件独立完成下拉，仍在松手时核对原有准入条件。
+- 对照 Android `PhotoPreview` 的底部锚点。iOS 入队按钮距右侧 20pt、距安全区底部 32pt，旋转按钮与其同轴且相隔 12pt。其余工具在同一底线上向左排列。效果编辑面板继续读取所在工具按钮的布局锚点。
+- iPhone 17 Pro／iOS 26.5 模拟器验证了展开和收起的中间宽度、超出收窄后的触控边界仍可拖动、过线松手确认、失焦取消、底栏两轴对齐与上滑入队后横向翻页。结果 `/tmp/nk-preview-lever-layout-2.xcresult`。实体相机上的删除结果尚未实测。
+- 效果入口回归确认面板可打开。附带的长按拖动强度用例区分同名的滤镜强度与颗粒强度后，滤镜强度仍停在 80%，该项未通过。本次未修改效果编辑器的手势实现。结果 `/tmp/nk-preview-effects-entry-retry.xcresult`。
+
+## 2026-12-01 预览删除触感
+
+对照 Android `PreviewDeleteControl` 与 `Haptics.kt`。展开、收起、拉回到阈值的 85% 以下及符合条件的松手确认共用轻触；达到阈值触发原生重击，阈值滞回区内不重复震动，退回后再次过线才重击。iOS 分别使用 UIKit selection 与 heavy impact。相机删除成功后的散落保留安卓的七次脉冲起点与振幅，失败沿用系统错误反馈，受应用触感设置控制。
+
+iPhone 17 Pro／iOS 26.5 模拟器通过 14 项定向 XCTest，包含原生控件触摸回调的震动顺序、滞回去重、结果波形参数与设置门控。结果 `/tmp/nk-preview-delete-haptics.xcresult`。真机马达体感未实测。
+
+## 2026-12-01 连续删图的提交前复检
+
+真机剪贴板日志中第一次相机返回 `DeleteObject=0x2001`，第二次在获取相机事务前记为 `selection-changed`。对照安卓 `PhotoPreview.isCurrentTarget`、`selectionIssue` 与 `submitPreviewCameraDelete`，iOS 删除准入仅将已识别的向上入队拖动视作活动手势。提交时原生分页锁不再额外调用 `setContentOffset`，焦点检查和失焦事件限于预览所属窗口。复检在诊断日志记录具体原因，区分手势、页位置、窗口焦点和请求许可失效。旧日志无法区分这几条判断。
+
+iPhone 17 Pro／iOS 26.5 模拟器 56 项 XCTest、1 项 UI 测试通过，覆盖分页锁、删除前后协议复检、双卡和上滑入队后翻页。结果 `/tmp/nk-preview-delete-selection.xcresult`。实体相机的连续第二次删除尚未复验。
+
+## 2026-12-01 删除后滑到相邻照片
+
+对照安卓 `animateDeletedPhoto`、`Motion.workspaceProgress`。散落总长 1100ms，680ms 时开始相邻页滚动，采用 300ms FastOutSlowIn。iOS 逐帧推动实际分页偏移，完成后按稳定页标识选中同一项，最终收紧索引。向右优先、右侧没有可用项则向左的既有规则保留。
+
+iPhone 17 Pro／iOS 26.5 模拟器 5 项 XCTest、2 项 UI 测试通过。真实 PageTabView 在锁住用户输入时左右两向均有持续的中间分页位置。普通入队后翻页和相册方向切换回归通过。结果 `/tmp/nk-preview-delete-slide.xcresult`，实体相机连删及实机动画待复验。第二次读取旧包剪贴板时，第 3 至 16 次删除均成功，第 17 次在发送前再次报 `selection-changed`，仍为旧版诊断。
+
+## 2026-12-01 连拍预览、删除触控与返场性能
+
+- 连拍顶栏复用 `BurstGlyph`。对照安卓 `BurstCollectionStack`，合集复用列表的 `PhotoThumbnailImage` 与计数徽标，卡片中心、最大 360pt、两张与三张叠片的旋转和偏移、数量标签内缩均按源码实现。入队和展开按钮属于当前页的预览底层控件，固定于安全区上方 112pt，间隔 22pt。
+- 删除控件在触摸开始、松手确认时读实时的分页和展示状态，避免翻页回位后仍沿用上一轮渲染的不可用快照。宽度跟随的原生触控区域按安卓最小 48pt，保留失焦、场景切换和多指取消。
+- 对照安卓 `ThumbnailGridItem.Photo`，返回高亮只挂在独立照片格，合集封面虽然与第一张共享代表文件，也不参与返场双脉冲。相册底层的选中值仅用于打开和关闭预览，页码和当前照片由预览内部跟踪；按缓存映射查找页标识，缓存退出窗口仅整理一次，跳过没有变化的字典和位图写回。
+- 模拟器已验证从连拍成员横滑回合集、按钮布局、合集离线入队、首张成员退出后仅其照片格收到一次高亮事件，以及删除下拉回位可重新响应。斜向上滑的 73 次移动回调中，跟手区间内预览根视图重算 0 次。结果 `/tmp/nk-burst-preview-final.xcresult` 和 `/tmp/nk-preview-performance-burst.xcresult`。前两次离线测试夹具未建立正确的目录和连接状态，最终改为目录加载后断开连接并通过。尚未在实体手机上采集帧率或复测掉帧。
+- 最终重编译后 7 项 XCTest 与 3 项 UI 测试通过，覆盖三千张分页映射、底层相册在横滑期间零次重算、缩放复位后翻页，以及返场高亮与删除控件。结果 `/tmp/nk-preview-performance-final.xcresult`。
+
+## 2026-12-01 连拍合集按钮和展开滑动
+
+Android 源码的入队按钮为 48dp、展开按钮为 44dp。按本次用户要求，iOS 两个合集按钮统一为 48pt，保留 22pt 间距。展开沿用 `expandPreviewBurstCollection` 的时序。首次插入成员后等一帧，叠片以 FastOutSlowIn 舒展 165ms，24ms 后启动实际分页滚动，滚动以同曲线持续 205ms。已展开的合集再次点击仍滑到第一张，不重复添加成员。
+
+iPhone 17 Pro／iOS 26.5 模拟器 4 项 XCTest、1 项 UI 测试通过。界面测试覆盖等尺寸、两次首次展开和两次横滑回已展开合集后的再次展开，四次均采到多个非零中间页偏移；删图后的双向滑动回归通过。结果 `/tmp/nk-burst-expand-motion.xcresult`。未在真机复测。
+
+## 2026-12-01 缩略图切换 FHD 的边缘跳变
+
+按 Android `PreviewImage` 保留各图独立旋转、缩略图在淡入下方保持不透明、300ms FastOutSlowIn 和半程图源交接。旧版渲染夹具用 4:3 缩略图与 3:2 FHD 复现了可见边缘从 274pt 直接跳到 244pt，淡入中间一直露出较高的缩略图边缘。iOS 在两层边界不同时，以同一淡入进度插值可见裁切框，让多余边缘逐步退去。回看关闭自动方向时，两层共享角度但独立计算各自的贴合尺寸，避免 FHD 到达时缩略图立即套用另一张图的尺寸。最终画面和同宽高比的图仍用原本的贴合规则。
+
+基线失败复现 `/tmp/nk-fhd-edge-baseline.xcresult`。修复后 iPhone 17 Pro／iOS 26.5 模拟器 28 项 XCTest、1 项 UI 测试通过，覆盖相册与回看实际中间像素高度、同宽高比稳定、旋转打断、缩放复位及关闭重开。结果 `/tmp/nk-fhd-edge-final.xcresult`。实体相机与真机显示未复验。
+
+## 2026-12-01 单张照片进入连拍合集
+
+删图时对照 Android 的 `removePreviewPhoto` 和按当前页类型绘制底栏的规则。删除结果在滑动前同时确定原列表目标、收紧后的位置和目标条目类型。自动滑向合集时，卸载单张工具、旋转、单张入队和删除按钮，合集页成为当前页才挂载其入队和展开按钮。普通手势的 180ms 工具栏交接沿用原时序。
+
+普通横滑过程中，合集图层只在图片、加载条件或叠片动效发生变化时需要重新计算。相邻合集仅预热已有缩略图缓存。分页每帧直接从各页坐标选最近页，省去临时偏移字典及过滤数组。翻页切换 EXIF 的显隐和页归属合并在一次处理，预读续流无需写回 SwiftUI 状态，缓存整理跟随原生分页选择完成。第一轮 trace 在跨过半页时有约 64ms 的分页回调间隔，期间合集绘制计算运行两次。

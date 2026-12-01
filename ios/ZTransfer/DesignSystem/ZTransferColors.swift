@@ -175,6 +175,12 @@ struct ZTransferGlassButtonStyle: PrimitiveButtonStyle {
     var frostedOpacityBoost: Double
     var shadowElevation: CGFloat?
     var textureSeed: Int32
+    /// When set, this button ignores the saved skin. Liquid Glass is still
+    /// normalized to frosted glass on systems that cannot draw it.
+    var skinOverride: ZTransferButtonSkin?
+    /// Lightbulb buttons use GlassButton's shared press scale on Liquid Glass.
+    /// Other Liquid Glass controls keep the native material without this scale.
+    var liquidGlassPressScale: Bool
 
     @AppStorage("skin_preset") private var skinPreset = ZTransferButtonSkin.defaultPreset.rawValue
     @Environment(\.colorScheme) private var colorScheme
@@ -199,6 +205,8 @@ struct ZTransferGlassButtonStyle: PrimitiveButtonStyle {
         frostedOpacityBoost: Double = 0,
         shadowElevation: CGFloat? = nil,
         textureSeed: Int32? = nil,
+        skinOverride: ZTransferButtonSkin? = nil,
+        liquidGlassPressScale: Bool = false,
         sourceFile: StaticString = #fileID,
         sourceLine: UInt = #line
     ) {
@@ -220,10 +228,15 @@ struct ZTransferGlassButtonStyle: PrimitiveButtonStyle {
         self.frostedOpacityBoost = frostedOpacityBoost
         self.shadowElevation = shadowElevation
         self.textureSeed = textureSeed ?? ZTransferTextureKey.stableSeed("\(sourceFile):\(sourceLine)")
+        self.skinOverride = skinOverride
+        self.liquidGlassPressScale = liquidGlassPressScale
     }
 
     private var skin: ZTransferButtonSkin {
-        followsSkin ? .init(storedValue: skinPreset) : .frostedGlass
+        if let skinOverride {
+            return ZTransferButtonSkin(storedValue: skinOverride.rawValue)
+        }
+        return followsSkin ? .init(storedValue: skinPreset) : .frostedGlass
     }
 
     func makeBody(configuration: Configuration) -> some View {
@@ -239,9 +252,10 @@ struct ZTransferGlassButtonStyle: PrimitiveButtonStyle {
         let resolvedDisabledAlpha = min(max(disabledAlpha, 0), 1)
         let needsDisabledLayer = !isEnabled && resolvedDisabledAlpha < 0.999
         let transformed = frame.scale != 1 || needsDisabledLayer
-        let scale: CGFloat = nativeGlass
-            ? (nativePressed && isEnabled && prominentPressFeedback ? 0.94 : 1)
-            : CGFloat(frame.scale)
+        let usesSharedPressScale = !nativeGlass || liquidGlassPressScale
+        let scale: CGFloat = usesSharedPressScale
+            ? CGFloat(frame.scale)
+            : (nativePressed && isEnabled && prominentPressFeedback ? 0.94 : 1)
         // Android omits the entire graphics layer once scale has returned to 1.
         let translation: CGFloat = physical && transformed
             ? (skin == .cameraControls ? 2.1 : 1.6) * CGFloat(frame.light) : 0
@@ -265,9 +279,10 @@ struct ZTransferGlassButtonStyle: PrimitiveButtonStyle {
             .offset(y: translation)
             .brightness(nativeGlass && nativePressed && prominentPressFeedback ? -0.035 : 0)
             .opacity(!isEnabled && (nativeGlass || transformed) ? resolvedDisabledAlpha : 1)
-            .animation(nativeGlass
-                ? (nativePressed ? .easeOut(duration: 0.08) : .spring(response: 0.34, dampingFraction: 0.72))
-                : nil, value: nativePressed)
+            .animation(usesSharedPressScale
+                ? nil
+                : (nativePressed ? .easeOut(duration: 0.08) : .spring(response: 0.34, dampingFraction: 0.72)),
+                       value: nativePressed)
     }
 
     @ViewBuilder
@@ -291,9 +306,12 @@ extension ZTransferGlassButtonStyle {
     /// inside a popup. Only embedded controls use the panel's flat face.
     static func iconControl(cornerRadius: CGFloat = 20,
                             tint: Color? = nil, materialContentColor: Color? = nil,
+                            liquidGlassPressScale: Bool = false,
                             sourceFile: StaticString = #fileID, sourceLine: UInt = #line) -> Self {
         Self(tint: tint, cornerRadius: cornerRadius,
-             materialContentColor: materialContentColor, sourceFile: sourceFile, sourceLine: sourceLine)
+             materialContentColor: materialContentColor,
+             liquidGlassPressScale: liquidGlassPressScale,
+             sourceFile: sourceFile, sourceLine: sourceLine)
     }
 }
 
@@ -344,7 +362,8 @@ private struct ZTransferAnimatedGlassButton: View {
         #if DEBUG
         motion.traceID = style.textureSeed
         #endif
-        motion.configure(skin: skin, panel: style.panel, active: style.active, enabled: enabled)
+        motion.configure(skin: skin, panel: style.panel, active: style.active, enabled: enabled,
+                         liquidGlassPressScale: style.liquidGlassPressScale)
     }
 
     private struct FeedbackStyle: ButtonStyle {
@@ -399,6 +418,8 @@ struct ZTransferButtonMaterialSurface: View, Animatable {
     var textureSeed: Int32 = 0
     var pressProgress: CGFloat? = nil
     var activeProgress: CGFloat? = nil
+    var tintColor: Color? = nil
+    var tintProgress: CGFloat = 0
 
     nonisolated var animatableData: AnimatablePair<CGFloat, CGFloat> {
         get { AnimatablePair(pressProgress ?? (pressed ? 1 : 0), activeProgress ?? (active && !panel ? 1 : 0)) }
@@ -406,6 +427,7 @@ struct ZTransferButtonMaterialSurface: View, Animatable {
     }
     private var pressAmount: CGFloat { min(max(pressProgress ?? (pressed ? 1 : 0), 0), 1) }
     private var activeAmount: CGFloat { panel ? 0 : min(max(activeProgress ?? (active ? 1 : 0), 0), 1) }
+    private var tintAmount: CGFloat { min(max(tintProgress, 0), 1) }
 
     @Environment(\.colorScheme) private var colorScheme
     private var dark: Bool { colorScheme == .dark }
@@ -476,8 +498,13 @@ struct ZTransferButtonMaterialSurface: View, Animatable {
                 .overlay(shape.fill(physicalHighlight))
                 .overlay {
                     ZTransferPhysicalMaterialFinish(skin: skin, cornerRadius: cornerRadius,
-                        dark: dark, panel: panel, activeColor: activeColor, showOutline: showOutline,
-                        pressProgress: pressAmount, activeProgress: activeAmount)
+                        dark: dark, panel: panel, activeColor: tintColor ?? activeColor, showOutline: showOutline,
+                        pressProgress: pressAmount, activeProgress: tintColor != nil ? tintAmount : activeAmount)
+                }
+                .overlay {
+                    if let tintColor {
+                        shape.fill(tintColor.opacity(0.88 * tintAmount))
+                    }
                 }
         }
     }
@@ -502,7 +529,8 @@ struct ZTransferButtonMaterialSurface: View, Animatable {
                                      showSheen: showSheen, opacityBoost: frostedOpacityBoost,
                                      activeColor: activeColor, active: active && !panel, pressed: pressed,
                                      surfaceColor: surfaceColor, showOutline: showOutline,
-                                     pressProgress: pressAmount, activeProgress: activeAmount)
+                                     pressProgress: pressAmount, activeProgress: activeAmount,
+                                     tintColor: tintColor, tintProgress: tintAmount)
     }
 
     @ViewBuilder private var nativeLiquidGlassMaterial: some View {
@@ -524,6 +552,11 @@ struct ZTransferButtonMaterialSurface: View, Animatable {
                 shape
                     .fill(.clear)
                     .glassEffect(glass, in: shape)
+                    .overlay {
+                        if let tintColor {
+                            shape.fill(tintColor.opacity(0.88 * tintAmount))
+                        }
+                    }
                     .clipShape(shape)
             }
         } else {

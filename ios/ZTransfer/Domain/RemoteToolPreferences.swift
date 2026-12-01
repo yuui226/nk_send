@@ -144,9 +144,8 @@ final class RemoteToolPreferences: ObservableObject {
         case .meter: meter = false
         case .selfTimer: selfTimer.enabled = false
         case .waveform: waveform = .off
-        case .lock: locked = false
         case .computerControl: computerControl = false
-        case .whiteBalance, .focusArea, .focusMode, .lut, .pictureControl, .rotate: break
+        case .lock, .whiteBalance, .focusArea, .focusMode, .lut, .pictureControl, .rotate: break
         }
     }
 }

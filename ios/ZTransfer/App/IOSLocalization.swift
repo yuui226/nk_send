@@ -99,5 +99,7 @@ enum IOSLocalization {
             "en": "Set the camera USB mode to MTP/PTP",
             "hant": "相機 USB 設定選擇 MTP/PTP",
         ],
+        // iOS App Store prompt (2026-12-01). Android installs its own package.
+        "app_store_update_open": ["zh": "前往更新", "en": "Update in App Store", "hant": "前往更新"],
     ]
 }

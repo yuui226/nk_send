@@ -67,13 +67,15 @@ final class ZTransferButtonMotionController: ObservableObject {
         self.automaticallySchedule = automaticallySchedule
     }
 
-    func configure(skin: ZTransferButtonSkin, panel: Bool, active: Bool, enabled: Bool) {
+    func configure(skin: ZTransferButtonSkin, panel: Bool, active: Bool, enabled: Bool,
+                   liquidGlassPressScale: Bool = false) {
         self.active = active
         if self.enabled != enabled {
             clearInput()
             self.enabled = enabled
         }
-        motion.configure(skin: skin, panel: panel, active: active, enabled: enabled)
+        motion.configure(skin: skin, panel: panel, active: active, enabled: enabled,
+                         liquidGlassPressScale: liquidGlassPressScale)
         publishAndSchedule()
     }
 

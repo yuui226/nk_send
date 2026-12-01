@@ -62,12 +62,14 @@ struct PhotoPreviewPlacement {
 /// safe-area/tool inset proposal. Only admit the matching renderer placement.
 func readyPhotoPreviewOpeningPlacement(_ placement: PhotoPreviewImagePlacement?,
                                       pageSize: CGSize, bottomPadding: CGFloat,
-                                      rotation: Double, infoBottom: CGFloat) -> PhotoPreviewImagePlacement? {
+                                      rotation: Double?, infoBottom: CGFloat) -> PhotoPreviewImagePlacement? {
     guard let placement, pageSize.width > 0, pageSize.height > bottomPadding,
           abs(placement.viewport.width - pageSize.width) < 0.5,
           abs(placement.viewport.height - (pageSize.height - bottomPadding)) < 0.5,
-          abs((placement.infoBottom ?? 0) - infoBottom) < 0.5,
-          abs(placement.rotation - rotation) < 0.001 else { return nil }
+          abs((placement.infoBottom ?? 0) - infoBottom) < 0.5 else { return nil }
+    if let rotation, abs(nearestRotationDegrees(from: placement.rotation, to: rotation) - placement.rotation) >= 0.1 {
+        return nil
+    }
     return placement
 }
 
@@ -91,7 +93,7 @@ func photoPreviewImagePlacement(imageSize: CGSize?, viewportSize: CGSize, rotati
 /// portrait lift and rotation all contribute to the actual resting geometry.
 func photoPreviewPlacement(imageSize: CGSize?, viewportSize: CGSize,
                            rotationDegrees: Double, infoBottom: CGFloat? = nil,
-                           targetRotationDegrees: Double? = nil, cropTop: CGFloat = 0,
+                           cropTop: CGFloat = 0,
                            cropProgress: CGFloat = 0) -> PhotoPreviewPlacement {
     let center = CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2)
     guard let imageSize, imageSize.width > 0, imageSize.height > 0,
@@ -104,7 +106,7 @@ func photoPreviewPlacement(imageSize: CGSize?, viewportSize: CGSize,
     let radians = rotationDegrees * .pi / 180
     let width = baseWidth * abs(cos(radians)) + baseHeight * abs(sin(radians))
     let height = baseWidth * abs(sin(radians)) + baseHeight * abs(cos(radians))
-    let turnSine = sin((targetRotationDegrees ?? rotationDegrees) * .pi / 180)
+    let turnSine = sin(radians)
     let quarterTurnWeight = turnSine * turnSine
     let portraitWeight = aspect == 1 ? 0 : (aspect < 1 ? 1 - quarterTurnWeight : quarterTurnWeight)
     let landscapeWeight = aspect == 1 ? 0 : 1 - portraitWeight

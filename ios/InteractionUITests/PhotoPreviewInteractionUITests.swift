@@ -351,7 +351,8 @@ final class PhotoPreviewInteractionUITests: XCTestCase {
         let effects = app.buttons["Edit photo effects"]
         XCTAssertTrue(effects.waitForExistence(timeout: 5))
         effects.tap()
-        let intensity = app.buttons["Intensity"]
+        let intensity = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@",
+            "Intensity", "photo-grain-intensity")).firstMatch
         XCTAssertTrue(intensity.waitForExistence(timeout: 5))
         XCTAssertEqual(intensity.value as? String, "80%")
         let initialY = intensity.frame.midY
@@ -385,12 +386,11 @@ final class PhotoPreviewInteractionUITests: XCTestCase {
         continueAfterFailure = false
         for preview in [false, true] {
             for allLocal in [false, true] {
-                let app = XCUIApplication()
-                app.launchArguments = ["--list-admission-ui-test", "--burst-admission", "--photo-preview-ui-test", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
-                if allLocal { app.launchArguments.append("--all-local-admission") }
-                app.launch()
+                let app = launchHoldFixture(["--burst-admission"] + (allLocal ? ["--all-local-admission"] : []))
                 let group = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "enqueue-burst-")).firstMatch
                 XCTAssertTrue(group.waitForExistence(timeout: 10))
+                app.buttons["admission-connection"].tap()
+                XCTAssertTrue(app.buttons["admission-connection"].waitForExistence(timeout: 5))
                 if preview {
                     let cell = app.descendants(matching: .any).matching(identifier: "burst-image-701").firstMatch
                     cell.press(forDuration: 0.8)
@@ -414,7 +414,7 @@ final class PhotoPreviewInteractionUITests: XCTestCase {
         }
     }
 
-    func testCollapsedBurstTapClosesAndExpandStaysIndependent() {
+    func testCollapsedBurstTapClosesAndExpandStaysIndependent() throws {
         continueAfterFailure = false
         let app = launchHoldFixture(["--burst-admission"])
         defer { app.terminate() }
@@ -423,19 +423,113 @@ final class PhotoPreviewInteractionUITests: XCTestCase {
         let collapse = app.buttons["Collapse"]
         let expand = app.buttons["Expand"]
 
+        func expandWithSlide() throws {
+            app.buttons["clear-trace"].tap()
+            expand.tap()
+            XCTAssertTrue(collapse.waitForExistence(timeout: 5))
+            let trace = try readHoldTrace(app, name: "burst-expand-paging-frames")
+            let intermediateOffsets = trace.compactMap { event -> Double? in
+                guard event.event.hasPrefix("preview-page:"),
+                      let offset = event.event.components(separatedBy: "offset=").last else { return nil }
+                return Double(offset)
+            }.filter { abs($0) > 0.02 }
+            XCTAssertGreaterThan(intermediateOffsets.count, 3, "Expansion must slide across real intermediate offsets")
+        }
+
         for location in [CGVector(dx: 0.5, dy: 0.5), CGVector(dx: 0.5, dy: 0.2)] {
             XCTAssertTrue(cell.waitForExistence(timeout: 5))
             cell.press(forDuration: 0.8)
             XCTAssertTrue(collapse.waitForExistence(timeout: 5))
             collapse.tap()
             XCTAssertTrue(expand.waitForExistence(timeout: 5))
-            expand.tap()
-            XCTAssertTrue(collapse.waitForExistence(timeout: 5))
+            let transfer = app.buttons["Transfer this group"]
+            XCTAssertEqual(transfer.frame.width, 48, accuracy: 1)
+            XCTAssertEqual(expand.frame.width, transfer.frame.width, accuracy: 1)
+            XCTAssertEqual(expand.frame.height, transfer.frame.height, accuracy: 1)
+            XCTAssertEqual(transfer.frame.midY, expand.frame.midY, accuracy: 1)
+            XCTAssertEqual(expand.frame.minX - transfer.frame.maxX, 22, accuracy: 1)
+            let stack = app.descendants(matching: .any).matching(identifier: "preview-burst-stack").firstMatch
+            XCTAssertTrue(stack.exists)
+            XCTAssertEqual(stack.frame.midX, app.frame.midX, accuracy: 2)
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = "burst-collection-preview"; shot.lifetime = .keepAlways; add(shot)
+            try expandWithSlide()
+            let left = app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.45))
+            let right = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.45))
+            left.press(forDuration: 0.05, thenDragTo: right)
+            XCTAssertTrue(expand.waitForExistence(timeout: 5), "Swiping from the first member reaches the collection")
+            XCTAssertTrue(stack.exists)
+            try expandWithSlide()
             collapse.tap()
             XCTAssertTrue(expand.waitForExistence(timeout: 5))
             app.coordinate(withNormalizedOffset: location).tap()
             XCTAssertTrue(preview.waitForNonExistence(timeout: 5), "Tap at \(location) should exit the collection preview")
         }
+    }
+
+    func testClosingFirstBurstMemberPulsesOnlyItsPhotoCell() throws {
+        continueAfterFailure = false
+        let app = launchHoldFixture(["--burst-admission"])
+        defer { app.terminate() }
+        let collection = app.descendants(matching: .any).matching(identifier: "burst-image-701").firstMatch
+        XCTAssertTrue(collection.waitForExistence(timeout: 5))
+        collection.press(forDuration: 0.8)
+        let preview = app.staticTexts["preview-state"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap()
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(collection.exists)
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "photo-cell-701").firstMatch.exists)
+        let trace = try readHoldTrace(app, name: "burst-member-return")
+        XCTAssertEqual(trace.filter { $0.event.hasPrefix("preview-return-photo:") }.map(\.event),
+            ["preview-return-photo:701"])
+    }
+
+    func testPagingDoesNotRebuildAlbumBehindPreview() throws {
+        continueAfterFailure = false
+        let app = launchHoldFixture(["--preview-admission", "--all-local-admission", "--preview-motion-fixture"])
+        defer { app.terminate() }
+        firstGridCenter(app).tap()
+        let preview = app.staticTexts["preview-state"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        app.buttons["clear-trace"].tap()
+        let right = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.45))
+        let left = app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.45))
+        right.press(forDuration: 0.05, thenDragTo: left)
+        XCTAssertTrue(preview.label.contains("page=1"))
+        let trace = try readHoldTrace(app, name: "paging-with-album-behind-preview")
+        XCTAssertTrue(trace.contains { $0.event.hasPrefix("preview-page:1:") })
+        XCTAssertFalse(trace.contains { $0.event == "files-workspace-body" },
+            "The album should not receive a selection update during paging")
+    }
+
+    func testHorizontalSwipeIntoBurstKeepsArtworkAndPagingResponsive() throws {
+        continueAfterFailure = false
+        let app = launchHoldFixture(["--preview-admission", "--burst-admission", "--single-before-burst"])
+        defer { app.terminate() }
+        let file = app.descendants(matching: .any).matching(identifier: "photo-cell-701").firstMatch
+        XCTAssertTrue(file.waitForExistence(timeout: 5))
+        file.tap()
+        let preview = app.staticTexts["preview-state"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        let right = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.45))
+        let left = app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.45))
+        app.buttons["clear-trace"].tap()
+        right.press(forDuration: 0.05, thenDragTo: left, withVelocity: .slow, thenHoldForDuration: 0.1)
+        XCTAssertTrue(app.buttons["Expand"].waitForExistence(timeout: 5))
+        let trace = try readHoldTrace(app, name: "single-photo-to-burst")
+        let pageOffsets = trace.filter { $0.event.hasPrefix("preview-page:") && !$0.event.hasSuffix("offset=0.0") }
+        XCTAssertGreaterThan(pageOffsets.count, 5)
+        let slideStart = try XCTUnwrap(pageOffsets.first?.milliseconds)
+        let slideEnd = try XCTUnwrap(pageOffsets.last?.milliseconds)
+        let artworkUpdates = trace.filter {
+            $0.event.hasPrefix("preview-burst-artwork:") && (slideStart...slideEnd).contains($0.milliseconds)
+        }
+        XCTAssertLessThanOrEqual(artworkUpdates.count, 1, "Mounting the incoming page may happen before the first offset")
+        XCTAssertFalse(trace.contains { $0.event == "files-workspace-body" })
+        left.press(forDuration: 0.05, thenDragTo: right)
+        XCTAssertTrue(app.buttons["preview-queue-action"].waitForExistence(timeout: 5))
+        XCTAssertTrue(preview.label.contains("page=0"))
     }
 
     func testRealListRejectsMissingAndMixedSourcesThenAcceptsLocalOriginal() {
@@ -633,6 +727,31 @@ final class PhotoPreviewInteractionUITests: XCTestCase {
         XCTAssertTrue(manual.isHittable)
         manual.tap()
         XCTAssertEqual(automatic.value as? String, "0")
+    }
+
+    func testPreviewToolsLineUpWithQueueAndManualRotation() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--photo-preview-ui-test", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        defer { app.terminate() }
+        let open = app.buttons["open-preview-0"]
+        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        open.tap()
+        let queue = app.buttons["preview-queue-action"]
+        let automatic = app.buttons["preview-auto-orientation"]
+        let rotation = app.buttons["preview-manual-rotation"]
+        XCTAssertTrue(queue.waitForExistence(timeout: 5))
+        XCTAssertTrue(automatic.isHittable)
+        XCTAssertTrue(rotation.isHittable)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "preview-queue-tool-alignment"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        XCTAssertEqual(automatic.frame.midY, queue.frame.midY, accuracy: 1)
+        XCTAssertEqual(queue.frame.minX - automatic.frame.maxX, 12, accuracy: 1)
+        XCTAssertEqual(rotation.frame.midX, queue.frame.midX, accuracy: 1)
+        XCTAssertEqual(queue.frame.minY - rotation.frame.maxY, 12, accuracy: 1)
     }
 
     func testSingleTapClosesFromPhotoAndEmptyViewport() {

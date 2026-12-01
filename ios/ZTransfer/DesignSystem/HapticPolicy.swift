@@ -7,7 +7,7 @@ enum HapticFeedback: CaseIterable, Hashable {
     case focusStarted, focusLocked, shutter, contentReady
     case connectionReady, transferComplete, failure, celebration, holdConfirmed, deleteThreshold, deleteDissolve
 
-    enum Impact: Hashable { case light, medium, soft, rigid }
+    enum Impact: Hashable { case light, medium, heavy, soft, rigid }
     enum Rendering: Equatable {
         case selection
         case impact(Impact, Float)
@@ -37,7 +37,8 @@ enum HapticFeedback: CaseIterable, Hashable {
             .init(time: 0.07, intensity: 0.45, sharpness: 0.50),
             .init(time: 0.16, intensity: 0.80, sharpness: 0.65),
         ])
-        case .deleteThreshold: return .impact(.rigid, 200 / 255)
+        // Android uses EFFECT_HEAVY_CLICK on current devices.
+        case .deleteThreshold: return .impact(.heavy, 1)
         case .deleteDissolve:
             let times: [TimeInterval] = [0, 0.060, 0.122, 0.189, 0.262, 0.344, 0.438]
             let amplitudes: [Float] = [54, 76, 98, 106, 84, 58, 34]

@@ -15,6 +15,8 @@ struct ZTransferFrostedButtonSurface: View, Animatable {
     var showOutline = true
     var pressProgress: CGFloat? = nil
     var activeProgress: CGFloat? = nil
+    var tintColor: Color? = nil
+    var tintProgress: CGFloat = 0
 
     nonisolated var animatableData: AnimatablePair<CGFloat, CGFloat> {
         get { AnimatablePair(pressProgress ?? (pressed ? 1 : 0), activeProgress ?? (active ? 1 : 0)) }
@@ -31,11 +33,15 @@ struct ZTransferFrostedButtonSurface: View, Animatable {
         let strength = panel ? 0.66 : 1.0
         let definition = showSheen ? 1.0 : 0.72
         let press = Double(min(max(pressProgress ?? (pressed ? 1 : 0), 0), 1))
-        let active = Double(min(max(activeProgress ?? (self.active ? 1 : 0), 0), 1))
+        let tint = min(max(tintProgress, 0), 1)
+        let active = tintColor != nil ? 0 : Double(min(max(activeProgress ?? (self.active ? 1 : 0), 0), 1))
         let volume = 1 - 0.48 * press
-        let base = panel ? ZTransferColors.primaryText.opacity(0.05)
+        let defaultBase = panel ? ZTransferColors.primaryText.opacity(0.05)
             : (surfaceColor ?? (dark ? Color(red: 137 / 255, green: 153 / 255, blue: 164 / 255) : .white))
                 .opacity(Self.baseAlpha(dark: dark, boost: opacityBoost))
+        let base = (tint > 0.001 && tintColor != nil)
+            ? defaultBase.mix(with: tintColor!.opacity(0.90), by: tint, scheme: dark ? .dark : .light)
+            : defaultBase
         shape.fill(base)
             .overlay(shape.fill((dark ? Color(red: 214 / 255, green: 226 / 255, blue: 232 / 255) : .white)
                 .opacity((dark ? 0.050 : 0.105) * strength)))

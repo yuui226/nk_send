@@ -1269,7 +1269,7 @@ struct PhotoEffectsExpandedPreview: View {
     var body: some View {
         GeometryReader { _ in
             ZStack {
-                Color.black.opacity(0.74 * presentationProgress).ignoresSafeArea()
+                Color.black.opacity(0.90 * presentationProgress).ignoresSafeArea()
                 PhotoEffectsExpandedImageSurface(image: image, comparison: comparison,
                     interaction: interaction, closing: closing, onClose: startClose)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

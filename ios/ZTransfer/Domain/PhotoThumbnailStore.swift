@@ -499,10 +499,33 @@ actor PhotoThumbnailStore {
     /// Android drops handle-scoped memory, negative and in-flight state as
     /// soon as an authoritative handle catalog removes an object. Disk files
     /// remain until the complete metadata scan can reconcile stable keys.
-    func invalidate(files: [CameraFile], identity: String, directSTA: Bool) {
+    func migrate(from previous: CameraFile, to survivor: CameraFile, identity: String, directSTA: Bool,
+                 decodedMigrated: Bool = false) {
+        beginSession(identity: identity)
+        let sourceKey = cacheKeys(for: previous, directSTA: directSTA).primary
+        let targetKey = cacheKeys(for: survivor, directSTA: directSTA).primary
+        if sourceKey == targetKey {
+            if decodedMigrated || memory.value(for: targetKey) != nil {
+                negative.remove(targetKey)
+                publish(handle: survivor.id)
+            }
+            return
+        }
+        if memory.value(for: targetKey) == nil, let bytes = memory.value(for: sourceKey) {
+            memory.insert(bytes, for: targetKey)
+            negative.remove(targetKey)
+            publish(handle: survivor.id)
+        } else if decodedMigrated {
+            negative.remove(targetKey)
+            publish(handle: survivor.id)
+        }
+    }
+
+    func invalidate(files: [CameraFile], preserving: [CameraFile] = [], identity: String, directSTA: Bool) {
         guard !files.isEmpty else { return }
         beginSession(identity: identity)
-        let keys = Set(files.map { cacheKeys(for: $0, directSTA: directSTA).primary })
+        let preservedKeys = Set(preserving.map { cacheKeys(for: $0, directSTA: directSTA).primary })
+        let keys = Set(files.map { cacheKeys(for: $0, directSTA: directSTA).primary }).subtracting(preservedKeys)
         for file in files { newObjectRetries.remove(file.id) }
         scheduleRetryWake()
         for key in keys {

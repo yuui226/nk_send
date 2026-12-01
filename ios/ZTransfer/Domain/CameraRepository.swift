@@ -182,6 +182,7 @@ struct PhotoScanSnapshot: Sendable {
     let handleQueriesSucceeded: Bool
     var filterStorageIDs: [UInt32] = []
     var directStorageIDsByHandle: [UInt32: Set<UInt32>] = [:]
+    var directStorageLayoutReliable: Bool = true
     var addedHandles: Set<UInt32> = []
 
     var remainingHandles: [(storageID: UInt32, handles: [UInt32])] {
@@ -253,27 +254,64 @@ private func mergeCameraStorageMembership(_ existing: CameraFile, _ duplicate: C
     return replacingStorageIDs(existing, with: existing.storageIDs.union(duplicate.storageIDs), backupCopies: copies)
 }
 
-private func catalogLogicalIdentity(_ file: CameraFile) -> String {
-    "\(file.fileName)|\(file.size)|\(file.captureDate ?? "")"
-}
-
 /// Keep a published logical row when one half of a dual-card backup disappears.
 /// If its primary handle vanished, switch the row to a surviving alias while
 /// preserving display order and combining all surviving card memberships.
 func reconcilePublishedCameraFiles(_ published: [CameraFile], currentHandles: Set<UInt32>,
                                    indexedByHandle: [UInt32: CameraFile], indexedOrder: [UInt32]) -> [CameraFile] {
-    var aliases: [String: [CameraFile]] = [:]
+    var aliasesByBucket: [String: [CameraFile]] = [:]
     for handle in indexedOrder where currentHandles.contains(handle) {
         guard let file = indexedByHandle[handle] else { continue }
-        aliases[catalogLogicalIdentity(file), default: []].append(file)
+        aliasesByBucket[PreviewPhotoDelete.logicalBucketKey(file), default: []].append(file)
     }
     return published.compactMap { existing in
-        guard let candidates = aliases[catalogLogicalIdentity(existing)], !candidates.isEmpty else {
+        let candidates = aliasesByBucket[PreviewPhotoDelete.logicalBucketKey(existing)]?
+            .filter { PreviewPhotoDelete.isDualCardBackupCopy(existing, $0) }
+        guard let candidates, !candidates.isEmpty else {
             return currentHandles.contains(existing.id) ? existing : nil
         }
         let primary = candidates.first(where: { $0.id == existing.id }) ?? candidates[0]
         return candidates.lazy.filter { $0.id != primary.id }.reduce(primary, mergeCameraStorageMembership)
     }
+}
+
+private let handleRunMaxStep: Int64 = 0x4000
+private let maxHandleRunsPerCard = 64
+
+/// Nikon multi-directory cards (e.g. Z5 II) list handles grouped by directory ID
+/// rather than shooting time. Split each card's newest-first handle list into
+/// per-directory runs so the date-ordered merge reads newest shots and their
+/// dual-card backup copy together.
+func splitNewestFirstHandleRuns(_ newestFirst: [UInt32]) -> [[UInt32]] {
+    guard newestFirst.count >= 2 else { return [newestFirst] }
+    var runs: [[UInt32]] = []
+    var start = 0
+    for index in 1..<newestFirst.count {
+        let step = Int64(newestFirst[index - 1] & 0x00FF_FFFF) - Int64(newestFirst[index] & 0x00FF_FFFF)
+        if step < 0 || step >= handleRunMaxStep {
+            runs.append(Array(newestFirst[start..<index]))
+            start = index
+            if runs.count >= maxHandleRunsPerCard { return [newestFirst] }
+        }
+    }
+    runs.append(Array(newestFirst[start..<newestFirst.count]))
+    return runs
+}
+
+/// Publish an already-read backup-copy head together with its twin at batch
+/// ends so opening preview right after the batch still sees both cards.
+func takeBackupCopyHeads(into output: inout [CameraFile], processed: inout [UInt32], heads: inout [CameraFile?]) -> Int {
+    var taken = 0
+    for index in heads.indices {
+        guard let head = heads[index] else { continue }
+        if output.contains(where: { PreviewPhotoDelete.isDualCardBackupCopy($0, head) }) {
+            output.append(head)
+            processed.append(head.id)
+            heads[index] = nil
+            taken += 1
+        }
+    }
+    return taken
 }
 
 private struct CatalogMetadataResult: Sendable {
@@ -387,6 +425,8 @@ actor CameraRepository {
     private var scanCatalogRevision: UInt64 = 0
     private var photoDeleteEpoch: UInt64 = 0
     private var photoDeleteFileEpochs: [UInt32: UInt64] = [:]
+    private var directStorageLayoutReliable = true
+    private var submittedPreviewDeleteHandles: Set<UInt32> = []
     private var activePreviewDelete: PTPCommandPermission?
     private var previewDeleteHold = 0
     private var scanSnapshot: PhotoScanSnapshot?
@@ -1807,6 +1847,7 @@ actor CameraRepository {
             batch.state.heads[selected] = nil
             batch.state.completed += 1
         }
+        batch.state.completed += takeBackupCopyHeads(into: &batch.files, processed: &batch.processed, heads: &batch.state.heads)
         return batch
     }
 
@@ -2451,6 +2492,7 @@ actor CameraRepository {
             catalogOrder.removeAll(keepingCapacity: true)
             knownHandles.removeAll(keepingCapacity: true)
             catalogStorageIDs.removeAll(keepingCapacity: true)
+            photoDeleteFileEpochs.removeAll(keepingCapacity: true)
             scanSnapshot = nil
         }
         var existingFiles = preserveExisting
@@ -2468,10 +2510,13 @@ actor CameraRepository {
         var handleQueriesSucceeded = true
         if let reusable {
             storageIDs = reusable.storageIDs
-            groups = reusable.remainingHandles.map { ($0.storageID, $0.handles) }
+            groups = reusable.remainingHandles.map {
+                ($0.storageID, $0.handles.filter { !existingHandles.contains($0) })
+            }
             handleQueriesSucceeded = reusable.handleQueriesSucceeded
             filterStorageIDs = reusable.filterStorageIDs
             directStorageIDsByHandle = reusable.directStorageIDsByHandle
+            directStorageLayoutReliable = reusable.directStorageLayoutReliable
             addedHandles = reusable.addedHandles
             scanSnapshot = reusable
         } else {
@@ -2545,8 +2590,10 @@ actor CameraRepository {
             if directReader != nil {
                 let layout = analyzeSTADirectStorageLayout(rawGroups.map { ($0.storage, $0.handles) })
                 directStorageIDsByHandle = layout.storageIDsByHandle
+                directStorageLayoutReliable = layout.crossSlotOverlapCount == 0
                 filterStorageIDs = layout.filterStorageIDs
             } else {
+                directStorageLayoutReliable = true
                 filterStorageIDs = storageIDs
             }
             var seenHandles = Set<UInt32>()
@@ -2557,7 +2604,12 @@ actor CameraRepository {
             if handleQueriesSucceeded {
                 if preserveExisting { removedHandles = knownHandles.subtracting(currentHandles) }
                 if detectNewHandles { addedHandles = currentHandles.subtracting(knownHandles) }
-                for handle in removedHandles { indexedCatalogFiles.removeValue(forKey: handle) }
+                for handle in removedHandles {
+                    indexedCatalogFiles.removeValue(forKey: handle)
+                    photoDeleteFileEpochs.removeValue(forKey: handle)
+                    pendingObjects.removeValue(forKey: handle)
+                    await directReader?.invalidate(handle: handle)
+                }
                 indexedCatalogOrder.removeAll(where: removedHandles.contains)
                 existingFiles = reconcilePublishedCameraFiles(existingFiles,
                                                                currentHandles: currentHandles,
@@ -2577,6 +2629,7 @@ actor CameraRepository {
                 handleQueriesSucceeded: handleQueriesSucceeded,
                 filterStorageIDs: filterStorageIDs,
                 directStorageIDsByHandle: directStorageIDsByHandle,
+                directStorageLayoutReliable: directStorageLayoutReliable,
                 addedHandles: addedHandles
             ) : nil
             // Preserve the Android refresh contract: metadata is requested only
@@ -2596,8 +2649,29 @@ actor CameraRepository {
             }
         }
 
+        let scanGroups: [(storage: UInt32, handles: [UInt32])]
+        if directReader != nil {
+            scanGroups = groups.filter { !$0.handles.isEmpty }
+        } else {
+            scanGroups = groups.flatMap { group -> [(storage: UInt32, handles: [UInt32])] in
+                guard !group.handles.isEmpty else { return [] }
+                return splitNewestFirstHandleRuns(group.handles).map { (group.storage, $0) }
+            }
+            #if DEBUG
+            if !scanGroups.isEmpty {
+                let heads = scanGroups.prefix(12)
+                    .compactMap { $0.handles.first.map { String(format: "0x%08X", $0) } }
+                    .joined(separator: ",")
+                PreviewPhotoDeleteDiagnostics.note("scan runs=\(scanGroups.count) heads=\(heads)")
+            }
+            #endif
+        }
+
         var files = existingFiles
-        var byIdentity = Dictionary(uniqueKeysWithValues: files.map { (logicalIdentity($0), $0) })
+        var indicesByBucket: [String: [Int]] = [:]
+        for (index, file) in files.enumerated() {
+            indicesByBucket[PreviewPhotoDelete.logicalBucketKey(file), default: []].append(index)
+        }
         var indexed = indexedCatalogFiles
         var indexedOrder = indexedCatalogOrder
         var batch: [CameraFile] = []
@@ -2614,13 +2688,16 @@ actor CameraRepository {
             let remaining = Set(files.map(\.id)).union(indexed.keys).subtracting(reconciledPreviewRemovals)
             files = reconcilePublishedCameraFiles(files, currentHandles: remaining,
                                                   indexedByHandle: indexed, indexedOrder: indexedOrder)
-            byIdentity = Dictionary(files.map { (logicalIdentity($0), $0) }, uniquingKeysWith: { first, _ in first })
+            indicesByBucket.removeAll(keepingCapacity: true)
+            for (index, file) in files.enumerated() {
+                indicesByBucket[PreviewPhotoDelete.logicalBucketKey(file), default: []].append(index)
+            }
             batch.removeAll { reconciledPreviewRemovals.contains($0.id) }
         }
         var metadataComplete = true
-        var mergeState = CatalogMergeState(cursors: Array(repeating: 0, count: groups.count),
-                                           heads: Array(repeating: nil, count: groups.count))
-        let totalCatalogHandles = groups.reduce(0) { $0 + $1.handles.count }
+        var mergeState = CatalogMergeState(cursors: Array(repeating: 0, count: scanGroups.count),
+                                           heads: Array(repeating: nil, count: scanGroups.count))
+        let totalCatalogHandles = scanGroups.reduce(0) { $0 + $1.handles.count }
         // A handle becomes resumable only after the batch containing it was
         // accepted by the list owner.  Android marks the snapshot in the same
         // accepted section; marking it when ObjectInfo returns would skip rows
@@ -2634,19 +2711,20 @@ actor CameraRepository {
             let requested = metadataComplete ? await nextBatchSize() : 12
             let batchLimit = directReader != nil && mergeState.completed > 0 && mergeState.completed < 4
                 ? 3 : fileScanBatchSize(processed: mergeState.completed, requested: requested, fastFirstBatch: true)
-            let requestBudget = directReader != nil || mergeState.completed < 4
-                ? max(groups.count, batchLimit + groups.count - 1)
+            // Mirror NikonCamera.kt:3915 (STA direct) and :5160-5161 (merged ObjectInfo) verbatim.
+            let requestBudget = (directReader != nil || mergeState.completed < 4)
+                ? max(scanGroups.count, batchLimit + max(0, scanGroups.count - 1))
                 : batchLimit
 
             let merged: CatalogMergeBatch
             do {
                 if staAlbum != nil || isUSBConnection {
-                    merged = try await readMergedCatalogBatch(groups: groups, state: mergeState,
+                    merged = try await readMergedCatalogBatch(groups: scanGroups, state: mergeState,
                         limit: batchLimit, budget: requestBudget, total: totalCatalogHandles, pauseBetweenCommands: true)
                 } else {
-                    let scanGroups = groups, scanState = mergeState
+                    let capturedGroups = scanGroups, scanState = mergeState
                     merged = try await ioGate.withCommand {
-                        try await self.readMergedCatalogBatch(groups: scanGroups, state: scanState,
+                        try await self.readMergedCatalogBatch(groups: capturedGroups, state: scanState,
                             limit: batchLimit, budget: requestBudget, total: totalCatalogHandles, pauseBetweenCommands: false)
                     }
                 }
@@ -2688,13 +2766,15 @@ actor CameraRepository {
                 : parsedOutput
             let acceptedIDs = Set(acceptedOutput.map(\.id))
             for file in acceptedOutput where !reconciledPreviewRemovals.contains(file.id) {
-                let key = logicalIdentity(file)
+                let bucketKey = PreviewPhotoDelete.logicalBucketKey(file)
                 if indexed.updateValue(file, forKey: file.id) == nil { indexedOrder.append(file.id) }
-                if let old = byIdentity[key] {
+                if let position = indicesByBucket[bucketKey]?.first(where: {
+                    PreviewPhotoDelete.isDualCardBackupCopy(files[$0], file)
+                }) {
+                    let old = files[position]
                     let merged = mergeCameraStorageMembership(old, file)
-                    if merged != old, let position = files.firstIndex(of: old) {
+                    if merged != old {
                         files[position] = merged
-                        byIdentity[key] = merged
                         if let pendingIndex = batch.firstIndex(where: { $0.id == old.id }) {
                             batch[pendingIndex] = merged
                         } else {
@@ -2704,7 +2784,7 @@ actor CameraRepository {
                         }
                     }
                 } else {
-                    byIdentity[key] = file
+                    indicesByBucket[bucketKey, default: []].append(files.count)
                     files.append(file)
                     batch.append(file)
                 }
@@ -2776,10 +2856,6 @@ actor CameraRepository {
                                loadingRangeAtStop: loadingRangeAtStop)
     }
 
-    private func logicalIdentity(_ file: CameraFile) -> String {
-        "\(file.fileName)|\(file.size)|\(file.captureDate ?? "")"
-    }
-
     /// Compatibility entry point used by non-list callers.
     func loadCatalog(onBatch: (@Sendable ([CameraFile]) async throws -> Void)? = nil) async throws -> [CameraFile] {
         try await scanCatalog(onBatch: onBatch).files
@@ -2839,6 +2915,7 @@ actor CameraRepository {
             activePreviewDelete?.invalidate()
         case 0x4003:
             pendingObjects.removeValue(forKey: event.handle)
+            if submittedPreviewDeleteHandles.contains(event.handle) { return }
             if event.handle != 0 && event.handle != .max && catalogReady && !knownHandles.contains(event.handle) { return }
             // Android requestHandleCatalogSync invalidates the paused/range-
             // limited cursor immediately, before idle reconciliation can run.
@@ -2883,22 +2960,17 @@ actor CameraRepository {
     }
     /// FileListScreen.buildPreviewSnapshot resolves each backup copy before
     /// any page requests an image, including the members of collapsed bursts.
-    func previewBackupCopies(for rows: [CameraFile], selectedStorage: Set<UInt32>?) -> [UInt32: CameraFile] {
-        var copies: [UInt32: CameraFile] = [:]
-        for row in rows where !row.backupCopies.isEmpty {
-            let matches = row.backupCopies.filter { file in
-                if let selectedStorage {
-                    return file.storageIDs.count == 1 && !file.storageIDs.isDisjoint(with: selectedStorage)
-                }
-                return file.id == row.id
-            }
-            if matches.count == 1 { copies[row.id] = matches[0] }
-        }
-        return copies
+    nonisolated func previewBackupCopies(for rows: [CameraFile], selectedStorage: Set<UInt32>?) -> [UInt32: CameraFile] {
+        PreviewPhotoDelete.backupCopies(for: rows, selectedStorage: selectedStorage)
     }
 
     func previewDeleteSelection(file: CameraFile, selectedSlot: UInt32?,
                                 storageBySlot: [UInt32: Set<UInt32>]) async -> PreviewPhotoDeleteSelection {
+        let context = previewPhotoDeleteContext()
+        func unavailable(_ issue: String) -> PreviewPhotoDeleteSelection {
+            .init(targets: [], supported: false, issue: issue, context: context)
+        }
+        if directReader != nil && !directStorageLayoutReliable { return unavailable("storage-count=0") }
         guard let published = catalogFiles[file.id] ?? catalogFiles.values.first(where: {
             $0.backupCopies.contains { $0.id == file.id }
         }),
@@ -2906,55 +2978,108 @@ actor CameraRepository {
              published.backupCopies.contains(where: { PreviewPhotoDelete.samePublishedObject(file, $0) })),
             let physical = indexedCatalogFiles[file.id],
             PreviewPhotoDelete.samePublishedObject(file, physical)
-        else { return .unavailable }
+        else { return unavailable("delete-target-unresolved") }
         let copies: [CameraFile]
         if selectedSlot == nil && !published.backupCopies.isEmpty {
             let backups = published.backupCopies
             guard backups.count == 2, backups[0].id != backups[1].id,
                   backups.contains(where: { PreviewPhotoDelete.samePublishedObject(file, $0) }),
-                  backups.allSatisfy({ catalogLogicalIdentity($0) == catalogLogicalIdentity(file) }) else { return .unavailable }
+                  backups.allSatisfy({ PreviewPhotoDelete.isDualCardBackupCopy($0, file) }) else {
+                return unavailable("delete-target-unresolved")
+            }
             copies = backups
         } else { copies = [physical] }
 
         let showSlots = storageBySlot.count > 1
         var targets: [PreviewPhotoDeleteTarget] = []
         for copy in copies {
-            guard copy.storageIDs.count == 1, let storage = copy.storageIDs.first else { return .unavailable }
+            guard copy.storageIDs.count == 1, let storage = copy.storageIDs.first else {
+                return unavailable("storage-count=\(copy.storageIDs.count)")
+            }
             let slot = PreviewPhotoDelete.reportedSlot(storage).flatMap { storageBySlot[$0]?.contains(storage) == true ? $0 : nil }
-            if let selectedSlot, slot != selectedSlot { return .unavailable }
-            if showSlots && slot == nil { return .unavailable }
+            if let selectedSlot, slot != selectedSlot { return unavailable("delete-target-unresolved") }
+            if showSlots && slot == nil { return unavailable("delete-target-unresolved") }
             targets.append(.init(file: copy, slot: showSlots ? slot : nil, epoch: photoDeleteEpoch))
         }
-        guard targets.count != 2 || (showSlots && targets[0].slot != targets[1].slot) else { return .unavailable }
-        let channelOpen = !(await session.isInvalidated)
-        return .init(targets: targets.sorted { ($0.slot ?? 0) < ($1.slot ?? 0) },
-                     supported: channelOpen && targets.allSatisfy(previewDeleteTargetIsCurrent))
+        guard targets.count != 2 || (showSlots && targets[0].slot != targets[1].slot) else {
+            return unavailable("delete-target-unresolved")
+        }
+        let sorted = targets.sorted { ($0.slot ?? 0) < ($1.slot ?? 0) }
+        if await session.isInvalidated {
+            return .init(targets: sorted, supported: false, issue: "camera-session-closed", context: context)
+        }
+        let issue = sorted.compactMap(previewDeleteTargetIssue).first
+        return .init(targets: sorted, supported: issue == nil, issue: issue, context: context)
     }
 
-    private func previewDeleteTargetIsCurrent(_ target: PreviewPhotoDeleteTarget) -> Bool {
-        guard cachedDeviceInfo?.operations.contains(PreviewPhotoDelete.operation) == true,
-              target.epoch == photoDeleteEpoch, photoDeleteFileEpochs[target.file.id] == target.epoch,
-              PreviewPhotoDelete.isValid(target.file, directSTA: directReader != nil),
-              let current = indexedCatalogFiles[target.file.id] else { return false }
-        return PreviewPhotoDelete.samePublishedObject(target.file, current)
+    func previewPhotoDeleteContext() -> String {
+        let mode = isUSBConnection ? "USB" : (staAlbum != nil ? "STA" : "AP")
+        let model = cachedDeviceInfo?.model ?? "unknown"
+        let advertised = cachedDeviceInfo?.operations.contains(PreviewPhotoDelete.operation) == true
+        return "mode=\(mode) model=\(model) deleteAdvertised=\(advertised)"
+    }
+
+    private func previewDeleteTargetIssue(_ target: PreviewPhotoDeleteTarget) -> String? {
+        if directReader != nil && !directStorageLayoutReliable {
+            return "storage-count=0"
+        }
+        guard cachedDeviceInfo?.operations.contains(PreviewPhotoDelete.operation) == true else {
+            return "delete-operation-not-advertised"
+        }
+        guard target.epoch == photoDeleteEpoch, photoDeleteFileEpochs[target.file.id] == target.epoch else {
+            return "catalog-epoch-changed"
+        }
+        if let issue = PreviewPhotoDelete.targetIssue(target.file, directSTA: directReader != nil) {
+            return issue
+        }
+        guard let current = indexedCatalogFiles[target.file.id],
+              PreviewPhotoDelete.samePublishedObject(target.file, current) else {
+            return "catalog-entry-changed"
+        }
+        return nil
     }
 
     func deletePreviewPhotos(_ targets: [PreviewPhotoDeleteTarget], permission: PTPCommandPermission,
+                             trace existingTrace: PreviewPhotoDeleteDiagnostics.Attempt? = nil,
                              onCatalogUpdated: (@Sendable ([CameraFile], [CameraFile]) async -> Void)? = nil,
                              stillSelected: @escaping @Sendable () async -> Bool) async -> [PreviewPhotoDeleteResult] {
-        let trace = PreviewPhotoDeleteDiagnostics.begin(
-            "photo=\(targets.first?.file.fileExtension ?? "") mode=\(staAlbum != nil ? "STA" : (isUSBConnection ? "USB" : "AP"))")
+        let trace = existingTrace ?? PreviewPhotoDeleteDiagnostics.begin(
+            "photo=\(targets.first?.file.fileExtension ?? "") \(previewPhotoDeleteContext())")
         let changed = Array(repeating: PreviewPhotoDeleteResult.changed, count: targets.count)
-        guard !(await session.isInvalidated), !targets.isEmpty, Set(targets.map { $0.file.id }).count == targets.count,
-              targets.allSatisfy(previewDeleteTargetIsCurrent), await stillSelected() else {
-            trace.record("blocked: stale selection or unsupported object")
+        guard !(await session.isInvalidated) else {
+            trace.record("blocked: camera-session-closed")
+            return changed
+        }
+        guard !targets.isEmpty, Set(targets.map { $0.file.id }).count == targets.count else {
+            trace.record("blocked: invalid-target-set")
+            return changed
+        }
+        if let issue = targets.compactMap(previewDeleteTargetIssue).first {
+            trace.record("blocked: \(issue)")
+            return changed
+        }
+        guard permission.isCurrent else {
+            trace.record("blocked: preview-delete-permission-invalidated")
+            return changed
+        }
+        guard await stillSelected() else {
+            trace.record("blocked: selection-changed")
             return changed
         }
         previewDeleteHold += 1
-        defer { previewDeleteHold -= 1 }
+        defer {
+            submittedPreviewDeleteHandles.removeAll()
+            previewDeleteHold -= 1
+        }
         let busy = Array(repeating: PreviewPhotoDeleteResult.busy, count: targets.count)
+        let entered = PTPCommandPermission()
         let results = await ioGate.withPriorityAdmission(owner: "PREVIEW_PHOTO_DELETE", wait: .seconds(4), busy: busy) { [self] in
-            await verifyAndDeletePreviewPhotos(targets, permission: permission, trace: trace, stillSelected: stillSelected)
+            entered.invalidate()
+            return await verifyAndDeletePreviewPhotos(targets, permission: permission, trace: trace, stillSelected: stillSelected)
+        }
+        if entered.isCurrent {
+            let owner = await ioGate.snapshot().activeOwner
+            trace.record("blocked: camera transaction busy owner=\(owner)")
         }
         trace.record("result=\(results)")
         let removed = Set(zip(targets, results).compactMap { target, result -> UInt32? in
@@ -2989,13 +3114,41 @@ actor CameraRepository {
     }
 
     func publishedRowsAfterPreviewDeletion(of files: [CameraFile]) -> [CameraFile] {
-        let identities = Set(files.map(PublishedPhotoIdentity.init))
-        return catalogOrder.compactMap { catalogFiles[$0] }.filter { identities.contains(PublishedPhotoIdentity($0)) }
+        var byBucket: [String: [CameraFile]] = [:]
+        for file in files { byBucket[PreviewPhotoDelete.logicalBucketKey(file), default: []].append(file) }
+        return catalogOrder.compactMap { catalogFiles[$0] }.filter { candidate in
+            byBucket[PreviewPhotoDelete.logicalBucketKey(candidate)]?
+                .contains { PreviewPhotoDelete.isDualCardBackupCopy(candidate, $0) } == true
+        }
     }
 
     private func verifyAndDeletePreviewPhotos(_ targets: [PreviewPhotoDeleteTarget], permission: PTPCommandPermission,
                                                trace: PreviewPhotoDeleteDiagnostics.Attempt,
                                                stillSelected: @escaping @Sendable () async -> Bool) async -> [PreviewPhotoDeleteResult] {
+        let requestActive = PTPCommandPermission()
+        if Task.isCancelled { requestActive.invalidate() }
+        // Mirror Android's `withContext(NonCancellable)`: external task
+        // cancellation stops further preflights/sends before the wire, while
+        // an already-dispatched DeleteObject drains its response or 5s timeout.
+        return await withTaskCancellationHandler {
+            await Task { [self] in
+                await self.runVerifyAndDeletePreviewPhotos(
+                    targets,
+                    permission: permission,
+                    requestActive: requestActive,
+                    trace: trace,
+                    stillSelected: stillSelected
+                )
+            }.value
+        } onCancel: {
+            requestActive.invalidate()
+        }
+    }
+
+    private func runVerifyAndDeletePreviewPhotos(_ targets: [PreviewPhotoDeleteTarget], permission: PTPCommandPermission,
+                                                  requestActive: PTPCommandPermission,
+                                                  trace: PreviewPhotoDeleteDiagnostics.Attempt,
+                                                  stillSelected: @escaping @Sendable () async -> Bool) async -> [PreviewPhotoDeleteResult] {
         var results = Array(repeating: PreviewPhotoDeleteResult.changed, count: targets.count)
         trace.record("camera transaction acquired")
         activePreviewDelete = permission
@@ -3003,25 +3156,54 @@ actor CameraRepository {
         for (index, target) in targets.enumerated() {
             var attemptingDelete = false
             do {
-                guard permission.isCurrent, targets.allSatisfy(previewDeleteTargetIsCurrent), await stillSelected() else {
+                if !requestActive.isCurrent {
+                    trace.record("blocked: request-cancelled")
+                    break
+                }
+                if let issue = targets.compactMap(previewDeleteTargetIssue).first {
+                    trace.record("blocked: \(issue)")
+                    break
+                }
+                guard permission.isCurrent else {
+                    trace.record("blocked: preview-delete-permission-invalidated")
+                    break
+                }
+                guard await stillSelected() else {
                     trace.record("blocked: request no longer current")
                     break
                 }
                 trace.record("preflight read slot=\(target.slot.map(String.init) ?? "single")")
-                guard try await verifyPreviewDeleteIdentity(target.file) else {
-                    trace.record("blocked: preflight identity unavailable or changed")
+                guard try await verifyPreviewDeleteIdentity(target.file, trace: trace) else {
                     break
                 }
-                guard permission.isCurrent, targets.allSatisfy(previewDeleteTargetIsCurrent), await stillSelected() else {
+                if !requestActive.isCurrent {
+                    trace.record("blocked: request-cancelled")
+                    break
+                }
+                if let issue = targets.compactMap(previewDeleteTargetIssue).first {
+                    trace.record("blocked: \(issue)")
+                    break
+                }
+                guard permission.isCurrent else {
+                    trace.record("blocked: preview-delete-permission-invalidated after preflight")
+                    break
+                }
+                guard await stillSelected() else {
                     trace.record("blocked: selection changed after preflight")
                     break
                 }
                 attemptingDelete = true
-                trace.record("DeleteObject (0x100B) send started")
+                submittedPreviewDeleteHandles.insert(target.file.id)
                 guard let reply = try await session.executeResponseIfCurrent(operation: PreviewPhotoDelete.operation,
-                    parameters: [target.file.id, 0], permission: permission, timeoutNanoseconds: PreviewPhotoDelete.timeout) else { break }
-                guard reply.data.isEmpty else { throw PTPSessionError.invalidResponse }
+                    parameters: [target.file.id, 0], permission: permission, timeoutNanoseconds: PreviewPhotoDelete.timeout) else {
+                    submittedPreviewDeleteHandles.remove(target.file.id)
+                    attemptingDelete = false
+                    trace.record("blocked: permission invalidated before DeleteObject send")
+                    break
+                }
+                trace.record("DeleteObject (0x100B) send started")
                 trace.record(String(format: "DeleteObject response=0x%04X", reply.code))
+                guard reply.data.isEmpty else { throw PTPSessionError.invalidResponse }
                 switch reply.code {
                 case PTPConstants.responseOK: results[index] = .deleted
                 case PTPConstants.deviceBusy: results[index] = .busy
@@ -3037,43 +3219,77 @@ actor CameraRepository {
         return results
     }
 
-    private func verifyPreviewDeleteIdentity(_ expected: CameraFile) async throws -> Bool {
-        if let directReader { return try await directReader.verifiesPreviewDeletion(expected) }
+    private func verifyPreviewDeleteIdentity(_ expected: CameraFile,
+                                             trace: PreviewPhotoDeleteDiagnostics.Attempt) async throws -> Bool {
+        if let directReader {
+            let ok = try await directReader.verifiesPreviewDeletion(expected, trace: trace)
+            if !ok { trace.record("blocked: preflight sta-direct identity unavailable or changed") }
+            return ok
+        }
         let info = try await session.executeResponse(operation: PTPConstants.getObjectInfo,
             parameters: [expected.id], timeoutNanoseconds: PreviewPhotoDelete.timeout)
+        if info.code != PTPConstants.responseOK, !info.data.isEmpty {
+            trace.record(String(format: "GetObjectInfo (0x1008) response=0x%04X unexpected payload bytes=%d", info.code, info.data.count))
+            throw PTPSessionError.invalidResponse
+        }
         if info.code == PTPConstants.responseOK {
             let parsed = PTPDatasetParser.parseObjectInfoResult(handle: expected.id, info.data,
                                                                 protectionAvailable: staAlbum == nil)
+            trace.record(String(format: "GetObjectInfo (0x1008) response=0x%04X decoded=%@ hasPhoto=%@",
+                                info.code, parsed.successful ? "true" : "false", parsed.file != nil ? "true" : "false"))
             if parsed.successful {
-                return parsed.file.map { PreviewPhotoDelete.matchesFreshObject(expected, $0) } ?? false
+                if let issue = PreviewPhotoDelete.identityIssue(expected: expected, fresh: parsed.file) {
+                    trace.record("blocked: preflight \(issue)")
+                    return false
+                }
+                return true
             }
+        } else {
+            trace.record(String(format: "GetObjectInfo (0x1008) response=0x%04X decoded=false hasPhoto=false", info.code))
         }
-        guard staAlbum != nil, info.code != 0x2009 else { return false }
-        guard let fresh = try await readSTAPreviewDeleteProperties(expected.id) else { return false }
-        return PreviewPhotoDelete.matchesFreshObject(expected, fresh)
+        guard staAlbum != nil, info.code != 0x2009 else {
+            trace.record("blocked: preflight object-info-unavailable")
+            return false
+        }
+        guard let fresh = try await readSTAPreviewDeleteProperties(expected.id, trace: trace) else {
+            trace.record("blocked: preflight sta-properties-unavailable")
+            return false
+        }
+        if let issue = PreviewPhotoDelete.identityIssue(expected: expected, fresh: fresh) {
+            trace.record("blocked: preflight \(issue)")
+            return false
+        }
+        return true
     }
 
-    private func readSTAPreviewDeleteProperties(_ handle: UInt32) async throws -> CameraFile? {
+    private func readSTAPreviewDeleteProperties(_ handle: UInt32,
+                                                trace: PreviewPhotoDeleteDiagnostics.Attempt) async throws -> CameraFile? {
         func property(_ code: UInt16, _ type: UInt16) async throws -> PTPDataReader? {
             let reply = try await session.executeResponse(operation: PTPConstants.getObjectPropValue,
                 parameters: [handle, UInt32(code)], timeoutNanoseconds: PreviewPhotoDelete.timeout)
+            trace.record(String(format: "GetObjectPropValue (0x9803) property=0x%04X response=0x%04X bytes=%d",
+                                code, reply.code, reply.data.count))
             if reply.code == PTPConstants.responseOK { return PTPDataReader(reply.data) }
             guard reply.code != 0x2009, cachedDeviceInfo?.operations.contains(0x9805) == true else { return nil }
             let list = try await session.executeResponse(operation: 0x9805,
                 parameters: [handle, 0, UInt32(code), 0, 0], timeoutNanoseconds: PreviewPhotoDelete.timeout)
-            guard list.code == PTPConstants.responseOK,
-                  let value = PreviewPhotoDelete.singleProperty(list.data, handle: handle, property: code, type: type) else { return nil }
+            let value = list.code == PTPConstants.responseOK
+                ? PreviewPhotoDelete.singleProperty(list.data, handle: handle, property: code, type: type)
+                : nil
+            trace.record(String(format: "GetObjectPropList (0x9805) property=0x%04X response=0x%04X bytes=%d decoded=%@",
+                                code, list.code, list.data.count, value != nil ? "true" : "false"))
+            guard let value else { return nil }
             return PTPDataReader(value)
         }
 
-        guard var name = try await property(0xDC07, 0xFFFF), let fileName = name.readPTPString(requireNullTerminator: true),
-              name.remaining == 0,
+        guard var name = try await property(0xDC07, 0xFFFF), let rawName = name.readPTPString(requireNullTerminator: true),
+              name.remaining == 0, let fileName = STAMediaMetadata.cameraBaseFileName(rawName),
               var store = try await property(0xDC01, 0x0006), let storageID = store.readUInt32(), store.remaining == 0,
               var formatData = try await property(0xDC02, 0x0004), let format = formatData.readUInt16(), formatData.remaining == 0,
               var parentData = try await property(0xDC0B, 0x0006), let parent = parentData.readUInt32(), parentData.remaining == 0,
               var bytes = try await property(0xDC04, 0x0008), let size = bytes.readUInt64(), bytes.remaining == 0,
-              var date = try await property(0xDC08, 0xFFFF), let capture = date.readPTPString(requireNullTerminator: true),
-              date.remaining == 0 else { return nil }
+              var date = try await property(0xDC08, 0xFFFF), let rawDate = date.readPTPString(requireNullTerminator: true),
+              date.remaining == 0, let capture = STAMediaMetadata.cameraBaseFileName(rawDate) else { return nil }
         return CameraFile(id: handle, storageID: storageID, format: format, size: size, fileName: fileName,
                           captureDate: capture, isProtected: false, objectParentHandle: parent)
     }
@@ -3151,10 +3367,9 @@ actor CameraRepository {
                     knownHandles.insert(handle)
                     if indexedCatalogFiles.updateValue(file, forKey: handle) == nil { indexedCatalogOrder.append(handle) }
                     if eventDeleteEpoch == photoDeleteEpoch { photoDeleteFileEpochs[handle] = eventDeleteEpoch }
-                    let newIdentity = catalogLogicalIdentity(file)
                     if let existingIndex = catalogOrder.firstIndex(where: {
                         guard let existing = catalogFiles[$0] else { return false }
-                        return catalogLogicalIdentity(existing) == newIdentity
+                        return existing.id == handle || PreviewPhotoDelete.isDualCardBackupCopy(existing, file)
                     }), let existing = catalogFiles[catalogOrder[existingIndex]] {
                         catalogFiles[existing.id] = mergeCameraStorageMembership(existing, file)
                     } else {

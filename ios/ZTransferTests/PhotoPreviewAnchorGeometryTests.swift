@@ -81,6 +81,58 @@ final class PhotoPreviewOpeningRenderingTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(placement).rotation, -180, accuracy: 0.1)
     }
 
+    func testDifferentAspectThumbnailDoesNotSnapAtEndOfFHDReveal() async throws {
+        try await verifyDifferentAspectReveal(separateThumbnailRotation: true)
+    }
+
+    func testReviewWithSharedRotationDoesNotSnapAtEndOfFHDReveal() async throws {
+        try await verifyDifferentAspectReveal(separateThumbnailRotation: false)
+    }
+
+    private func verifyDifferentAspectReveal(separateThumbnailRotation: Bool) async throws {
+        let thumb = try XCTUnwrap(UIImage(data: fixture(width: 120, fhd: false, aspect: 4.0 / 3)))
+        let fhd = try XCTUnwrap(UIImage(data: fixture(width: 1200, fhd: true)))
+        let file = try XCTUnwrap(DebugCameraData.shared.files.first)
+        let session = CameraSession(repository: CameraRepository(debugData: .shared))
+        let input = RotationRevealInput()
+        let harness = RotationRevealHarness(input: input, session: session, file: file, thumb: thumb,
+            separateThumbnailRotation: separateThumbnailRotation,
+            onDisplay: { _ in }, onPlacement: { _ in }).background(Color.black)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 700)
+        window.rootViewController = UIHostingController(rootView: harness)
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+
+        func imageHeight() throws -> CGFloat {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let snapshot = UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
+            }
+            let image = try XCTUnwrap(snapshot.cgImage)
+            let column = try XCTUnwrap(image.cropping(to: CGRect(x: image.width / 2, y: 0, width: 1, height: image.height)))
+            return try XCTUnwrap(pixels(UIImage(cgImage: column)).0).height
+        }
+
+        try await Task.sleep(for: .milliseconds(150))
+        let startHeight = try imageHeight()
+        input.state.fhd = fhd
+        var heights: [CGFloat] = []
+        let start = ContinuousClock.now
+        while start.duration(to: .now) < .milliseconds(430) {
+            try await Task.sleep(for: .milliseconds(16))
+            heights.append(try imageHeight())
+        }
+        let finalHeight = try XCTUnwrap(heights.last)
+        XCTAssertGreaterThan(startHeight - finalHeight, 20)
+        XCTAssertTrue(heights.allSatisfy { $0 <= startHeight + 1 && $0 >= finalHeight - 1 })
+        XCTAssertGreaterThan(heights.filter { $0 < startHeight - 3 && $0 > finalHeight + 3 }.count, 2,
+            "The visible edges must move during the reveal instead of jumping at the endpoint: \(heights)")
+    }
+
     private func waitForPreview(_ ready: () -> Bool) async throws {
         let start = ContinuousClock.now
         while !ready() && start.duration(to: .now) < .seconds(2) {
@@ -103,13 +155,14 @@ final class PhotoPreviewOpeningRenderingTests: XCTestCase {
         let session: CameraSession
         let file: CameraFile
         let thumb: UIImage
+        var separateThumbnailRotation = true
         let onDisplay: (UIImage?) -> Void
         let onPlacement: (PhotoPreviewImagePlacement?) -> Void
         @State private var editor = PhotoCropEditingState()
 
         var body: some View {
             PreviewImage(session: session, file: file, highResolutionImage: input.state.fhd,
-                initialThumbnail: thumb, rotationDegrees: input.state.angle, separatesThumbnailTransform: true,
+                initialThumbnail: thumb, rotationDegrees: input.state.angle, separatesThumbnailTransform: separateThumbnailRotation,
                 infoBottom: 100, interactive: false, pinchEnabled: false, cropActive: false, cropTop: 90,
                 cropEditor: editor, zoomEnabled: true, loadEnabled: false, allowRemoteThumbnailFallback: false,
                 onDisplayImage: onDisplay, onTap: {}, onZoomedChange: { _ in }, onViewportChange: { _ in },
@@ -193,8 +246,8 @@ final class PhotoPreviewOpeningRenderingTests: XCTestCase {
         }
     }
 
-    private func fixture(width: CGFloat, fhd: Bool) throws -> Data {
-        let size = CGSize(width: width, height: width * 2 / 3)
+    private func fixture(width: CGFloat, fhd: Bool, aspect: CGFloat = 1.5) throws -> Data {
+        let size = CGSize(width: width, height: width / aspect)
         let format = UIGraphicsImageRendererFormat(); format.scale = 1
         let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
             UIColor.magenta.setFill(); context.fill(CGRect(origin: .zero, size: size))

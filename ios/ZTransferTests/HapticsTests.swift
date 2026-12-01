@@ -220,4 +220,13 @@ final class HapticsTests: XCTestCase {
         XCTAssertNotEqual(HapticFeedback.focusLocked.rendering, HapticFeedback.shutter.rendering)
     }
 
+    func testPreviewDeleteUsesHeavyThresholdAndAndroidDissolveCadence() {
+        XCTAssertEqual(HapticFeedback.deleteThreshold.rendering, .impact(.heavy, 1))
+        guard case let .success(pulses) = HapticFeedback.deleteDissolve.rendering else {
+            return XCTFail("Expected the deletion result waveform")
+        }
+        XCTAssertEqual(pulses.map { Int(($0.time * 1_000).rounded()) }, [0, 60, 122, 189, 262, 344, 438])
+        XCTAssertEqual(pulses.map { Int(($0.intensity * 255).rounded()) }, [54, 76, 98, 106, 84, 58, 34])
+    }
+
 }

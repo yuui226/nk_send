@@ -1136,9 +1136,9 @@ final class ScanBatchPolicyTests: XCTestCase {
         XCTAssertTrue(waiting)
         XCTAssertTrue(model.isLoadingFiles)
         XCTAssertEqual(model.availableStorageSlots, [1, 2])
-        XCTAssertEqual(model.sections.flatMap(\.files).map(\.id), [6, 4])
+        XCTAssertEqual(model.sections.flatMap(\.files).map(\.id), [6])
         let requested = await fetched.values
-        XCTAssertEqual(requested, [6, 4])
+        XCTAssertEqual(requested, [6])
         await gate.release()
         for _ in 0..<200 where model.isLoadingFiles { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertEqual(model.sections.flatMap(\.files).map(\.id), [6, 4, 2])
@@ -1167,7 +1167,8 @@ final class ScanBatchPolicyTests: XCTestCase {
         XCTAssertEqual(result.files.map(\.id), [6, 4, 2])
         XCTAssertTrue(result.files.allSatisfy { $0.storageIDs == [1, 0x10001] })
         let published = await batches.values
-        XCTAssertEqual(published.map { $0.map(\.id) }, [[6], [6, 4], [2]])
+        XCTAssertEqual(published.map { $0.map(\.id) }, [[6], [4], [2]])
+        XCTAssertEqual(published[0][0].storageIDs, [1, 0x10001])
         XCTAssertEqual(published[1][0].storageIDs, [1, 0x10001])
         XCTAssertEqual(published[2][0].storageIDs, [1, 0x10001])
         let remaining = await wire.remaining
@@ -1427,13 +1428,13 @@ final class ScanBatchPolicyTests: XCTestCase {
         let scan = try await repo.scanCatalog()
         let file = try XCTUnwrap(scan.files.first)
         let slots: [UInt32: Set<UInt32>] = [1: [firstStore], 2: [secondStore]]
-        let allCards = await repo.previewBackupCopies(for: scan.files, selectedStorage: nil)
+        let allCards = repo.previewBackupCopies(for: scan.files, selectedStorage: nil)
         XCTAssertEqual(allCards[file.id]?.id, file.id)
         XCTAssertEqual(allCards[file.id]?.storageIDs, [firstStore])
-        let filtered = await repo.previewBackupCopies(for: scan.files, selectedStorage: [secondStore])
+        let filtered = repo.previewBackupCopies(for: scan.files, selectedStorage: [secondStore])
         XCTAssertEqual(filtered[file.id]?.id, 3)
         XCTAssertEqual(filtered[file.id]?.storageIDs, [secondStore])
-        let unresolved = await repo.previewBackupCopies(for: scan.files, selectedStorage: [firstStore, secondStore])
+        let unresolved = repo.previewBackupCopies(for: scan.files, selectedStorage: [firstStore, secondStore])
         XCTAssertTrue(unresolved.isEmpty)
         let primary = try XCTUnwrap(allCards[file.id])
         let secondary = try XCTUnwrap(filtered[file.id])
@@ -1543,13 +1544,143 @@ final class ScanBatchPolicyTests: XCTestCase {
         XCTAssertEqual(refreshed.removedHandles, [1])
     }
 
-    func testPreviewDeleteUsesAndroidFormatMappingForJPEGAndHEIF() {
-        func photo(_ name: String) -> CameraFile {
-            CameraFile(id: 1, storageID: 0x10001, format: 0x3808, size: 42,
+    func testPreviewDeleteUsesAndroidFormatMappingForJPEGNEFAndHEIF() {
+        func photo(_ name: String, format: UInt16) -> CameraFile {
+            CameraFile(id: 1, storageID: 0x10001, format: format, size: 42,
                        fileName: name, captureDate: "20261130T120000", isProtected: false, objectParentHandle: 7)
         }
-        XCTAssertTrue(PreviewPhotoDelete.isValid(photo("DSC_0001.JPG"), directSTA: false))
-        XCTAssertFalse(PreviewPhotoDelete.isValid(photo("DSC_0001.HEIF"), directSTA: false))
+        XCTAssertTrue(PreviewPhotoDelete.isValid(photo("DSC_0001.JPG", format: 0x3808), directSTA: false))
+        XCTAssertEqual(PreviewPhotoDelete.targetIssue(photo("DSC_0001.JPG", format: 0x3000), directSTA: false),
+                       "format-extension-mismatch")
+        XCTAssertNil(PreviewPhotoDelete.targetIssue(photo("DSC_0001.NEF", format: 0x3000), directSTA: false))
+        XCTAssertNil(PreviewPhotoDelete.targetIssue(photo("DSC_0001.NEF", format: 0xB101), directSTA: false))
+        XCTAssertEqual(PreviewPhotoDelete.targetIssue(photo("DSC_0001.NEF", format: 0x3801), directSTA: false),
+                       "format-extension-mismatch")
+        XCTAssertNil(PreviewPhotoDelete.targetIssue(photo("DSC_0001.HIF", format: 0x3000), directSTA: false))
+        XCTAssertNil(PreviewPhotoDelete.targetIssue(photo("DSC_0001.HIF", format: 0x3808), directSTA: false))
+        XCTAssertNil(PreviewPhotoDelete.targetIssue(photo("DSC_0001.HEIF", format: 0x3808), directSTA: false))
+        XCTAssertEqual(PreviewPhotoDelete.targetIssue(photo("DSC_0001.HIF", format: 0x3801), directSTA: false),
+                       "format-extension-mismatch")
+    }
+
+    func testDualCardBackupDatesAllowSmallFat32ClockSkewButRejectDistantShots() {
+        XCTAssertTrue(PreviewPhotoDelete.dualCardBackupDatesMatch("20261130T193000", "20261130T193000"))
+        XCTAssertTrue(PreviewPhotoDelete.dualCardBackupDatesMatch("20261130T193000", "20261130T193002"))
+        XCTAssertTrue(PreviewPhotoDelete.dualCardBackupDatesMatch("20261130T193058", "20261130T193102"))
+        XCTAssertFalse(PreviewPhotoDelete.dualCardBackupDatesMatch("20261130T193000", "20261130T193005"))
+        XCTAssertFalse(PreviewPhotoDelete.dualCardBackupDatesMatch("20261130T193000", "20261201T193000"))
+        XCTAssertFalse(PreviewPhotoDelete.dualCardBackupDatesMatch("20261130T193000", nil))
+    }
+
+    func testBatchBoundaryKeepsBackupCopyWithItsPublishedTwin() {
+        let primary = CameraFile(id: 1, storageID: 0x10001, format: 0x3801, size: 100,
+                                 fileName: "A.JPG", captureDate: "20261129T152035", isProtected: false, objectParentHandle: 7)
+        let second = CameraFile(id: 2, storageID: 0x20001, format: 0x3801, size: 100,
+                                fileName: "A.JPG", captureDate: "20261129T152037", isProtected: false, objectParentHandle: 7)
+        let other = CameraFile(id: 40, storageID: 0x10001, format: 0x3801, size: 100,
+                               fileName: "B.JPG", captureDate: "20261129T152035", isProtected: false, objectParentHandle: 7)
+        var output = [second]
+        var processed: [UInt32] = [second.id]
+        var heads: [CameraFile?] = [primary, nil]
+        XCTAssertEqual(takeBackupCopyHeads(into: &output, processed: &processed, heads: &heads), 1)
+        XCTAssertEqual(output, [second, primary])
+        XCTAssertEqual(processed, [second.id, primary.id])
+        XCTAssertEqual(heads, [nil, nil])
+
+        var unrelatedOutput = [second]
+        var unrelatedProcessed: [UInt32] = [second.id]
+        var unrelatedHeads: [CameraFile?] = [other, nil]
+        XCTAssertEqual(takeBackupCopyHeads(into: &unrelatedOutput, processed: &unrelatedProcessed, heads: &unrelatedHeads), 0)
+        XCTAssertEqual(unrelatedHeads[0], other)
+    }
+
+    func testZ5IIDirectoriesSplitIntoNewestFirstRunsAndKeepInterleavedAndScatteredSafe() {
+        let dir558: [UInt32] = [0x0A8B8AAF, 0x2A8B8AAF, 0x0A8B8AB0, 0x2A8B8AB0, 0x0A8B8AB1, 0x2A8B8AB1]
+        let dir668: [UInt32] = [0x2AA705AC, 0x2AA705AD, 0x2AA705AE]
+        let newestFirst = Array((dir558 + dir668).reversed())
+        XCTAssertEqual(splitNewestFirstHandleRuns(newestFirst), [Array(dir668.reversed()), Array(dir558.reversed())])
+
+        let interleaved: [UInt32] = [0x09195C4D, 0x29195C4D, 0x61195C4C, 0x09195C4B, 0x29195C4B]
+        XCTAssertEqual(splitNewestFirstHandleRuns(interleaved), [interleaved])
+
+        let scattered: [UInt32] = (0..<200).map { index in
+            if index % 2 == 0 {
+                return UInt32(index) * 0x10000
+            } else {
+                return UInt32(0x7000000 - index)
+            }
+        }
+        XCTAssertEqual(splitNewestFirstHandleRuns(scattered), [scattered])
+    }
+
+    func testAggregateStorageIDMatchesConcreteFreshStorageForSTACatalogObject() {
+        let expected = CameraFile(id: 10, storageID: 0x0001_0000, format: 0x3801, size: 100,
+                                  fileName: "DSC_0010.JPG", captureDate: "20261130T120000",
+                                  isProtected: false, objectParentHandle: nil)
+        let fresh = CameraFile(id: 10, storageID: 0x0001_0001, format: 0x3801, size: 100,
+                               fileName: "DSC_0010.JPG", captureDate: "20261130T120000",
+                               isProtected: false, objectParentHandle: 7)
+        XCTAssertNil(PreviewPhotoDelete.identityIssue(expected: expected, fresh: fresh))
+        let wrongCard = CameraFile(id: 10, storageID: 0x0002_0001, format: 0x3801, size: 100,
+                                   fileName: "DSC_0010.JPG", captureDate: "20261130T120000",
+                                   isProtected: false, objectParentHandle: 7)
+        XCTAssertEqual(PreviewPhotoDelete.identityIssue(expected: expected, fresh: wrongCard), "storage-mismatch")
+    }
+
+    func testInFlightPreviewDeleteSuppressesObjectRemovedEventSnapshotInvalidation() async throws {
+        let storage: UInt32 = 0x10001
+        let photo1 = objectInfo(1, storage: storage, date: "20261130T120002", name: "1.JPG")
+        let photo2 = objectInfo(2, storage: storage, date: "20261128T120000", name: "2.JPG")
+        let device = PTPDeviceInfo(standardVersion: 100, vendorExtensionID: 10,
+            vendorExtensionVersion: 100, vendorExtensionDescription: "Nikon", functionalMode: 0,
+            manufacturer: "Nikon", model: "Z5 II", version: "1", serialNumber: "replay",
+            operations: [PreviewPhotoDelete.operation], events: [], properties: [], captureFormats: [], imageFormats: [])
+        let wire = STAScriptTransport([
+            .init(PTPConstants.getStorageIDs, payload: staU32Array([storage])),
+            .init(PTPConstants.getObjectHandles, [storage, .max, 0], payload: staU32Array([2, 1])),
+            .init(PTPConstants.getObjectInfo, [1], payload: photo1),
+            .init(PTPConstants.getObjectInfo, [2], payload: photo2),
+            .init(PTPConstants.getObjectInfo, [1], payload: photo1),
+            .init(PreviewPhotoDelete.operation, [1, 0]),
+        ])
+        let repo = CameraRepository(session: PTPSession(transport: wire), deviceInfo: device)
+        let scan = try await repo.scanCatalog(loadingRange: .one, nextBatchSize: { 1 })
+        XCTAssertTrue(scan.stoppedAtLoadingRange)
+        let beforeSnapshot = await repo.scanSnapshotForResume()
+        XCTAssertNotNil(beforeSnapshot)
+
+        let file = try XCTUnwrap(scan.files.first)
+        let selection = await repo.previewDeleteSelection(file: file, selectedSlot: nil, storageBySlot: [1: [storage]])
+        await wire.beforeNextReply(PreviewPhotoDelete.operation) {
+            await repo.receiveEvent(STAEvent(code: 0x4003, handle: 1))
+        }
+        let results = await repo.deletePreviewPhotos(selection.targets, permission: PTPCommandPermission()) { true }
+        XCTAssertEqual(results, [.deleted])
+        let afterSnapshot = await repo.scanSnapshotForResume()
+        XCTAssertNotNil(afterSnapshot)
+        XCTAssertEqual(afterSnapshot?.catalogRevision, beforeSnapshot?.catalogRevision)
+        XCTAssertTrue(afterSnapshot?.processedHandles.contains(1) == true)
+    }
+
+    func testGetObjectInfoNonOKWithUnexpectedPayloadReturnsTransportLost() async throws {
+        let storage: UInt32 = 0x10001
+        let photo = objectInfo(1, storage: storage)
+        let device = PTPDeviceInfo(standardVersion: 100, vendorExtensionID: 10,
+            vendorExtensionVersion: 100, vendorExtensionDescription: "Nikon", functionalMode: 0,
+            manufacturer: "Nikon", model: "Z5 II", version: "1", serialNumber: "replay",
+            operations: [PreviewPhotoDelete.operation], events: [], properties: [], captureFormats: [], imageFormats: [])
+        let wire = STAScriptTransport([
+            .init(PTPConstants.getStorageIDs, payload: staU32Array([storage])),
+            .init(PTPConstants.getObjectHandles, [storage, .max, 0], payload: staU32Array([1])),
+            .init(PTPConstants.getObjectInfo, [1], payload: photo),
+            .init(PTPConstants.getObjectInfo, [1], response: PTPConstants.deviceBusy, payload: Data([1, 2, 3, 4])),
+        ])
+        let repo = CameraRepository(session: PTPSession(transport: wire), deviceInfo: device)
+        let scan = try await repo.scanCatalog()
+        let file = try XCTUnwrap(scan.files.first)
+        let selection = await repo.previewDeleteSelection(file: file, selectedSlot: nil, storageBySlot: [1: [storage]])
+        let results = await repo.deletePreviewPhotos(selection.targets, permission: PTPCommandPermission()) { true }
+        XCTAssertEqual(results, [.transportLost])
     }
 
     func testPreviewDeleteRemovalPrefersRightAndDropsSingleMemberBurstCover() {
@@ -1560,11 +1691,97 @@ final class ScanBatchPolicyTests: XCTestCase {
         let items: [PhotoPreviewEntry] = [.burst(.init(id: "burst", files: [first, second])),
                                           .photo(first, burstID: "burst"), .photo(second, burstID: "burst")]
         let firstRemoved = photoPreviewRemovingPhoto(items, at: 1)
-        XCTAssertEqual(firstRemoved.nextPage, 2)
+        XCTAssertEqual(firstRemoved.destination?.originalIndex, 2)
         XCTAssertEqual(firstRemoved.entries.map(\.id), ["photo_2"])
         let secondRemoved = photoPreviewRemovingPhoto(items, at: 2)
-        XCTAssertEqual(secondRemoved.nextPage, 1)
+        XCTAssertEqual(secondRemoved.destination?.originalIndex, 1)
         XCTAssertEqual(secondRemoved.entries.map(\.id), ["photo_1"])
+    }
+
+    func testPreviewDeleteResolvesCollectionDestinationBeforePaging() {
+        func photo(_ id: UInt32) -> CameraFile {
+            CameraFile(id: id, storageID: 1, format: 0x3801, size: 100,
+                fileName: "\(id).JPG", captureDate: nil, isProtected: false)
+        }
+        let group = BurstPhotoGroup(id: "burst", files: [photo(2), photo(3)])
+        let entries: [PhotoPreviewEntry] = [.photo(photo(1)), .burst(group), .photo(photo(4))]
+        let removed = photoPreviewRemovingPhoto(entries, at: 0)
+        XCTAssertEqual(removed.destination?.originalIndex, 1)
+        XCTAssertEqual(removed.destination?.remainingIndex, 0)
+        XCTAssertEqual(removed.destination?.entry, .burst(group))
+    }
+
+    func testSTADirectCrossSlotHandleOverlapBlocksPreviewDeleteWithStorageCountZero() async throws {
+        let slot1: UInt32 = 0x10001, slot2: UInt32 = 0x20001
+        let sharedHandle: UInt32 = 0x29000001
+        let device = PTPDeviceInfo(standardVersion: 100, vendorExtensionID: 10,
+            vendorExtensionVersion: 100, vendorExtensionDescription: "Nikon", functionalMode: 0,
+            manufacturer: "Nikon", model: "Z5 II", version: "1", serialNumber: "sta-overlap",
+            operations: [PreviewPhotoDelete.operation, 0x9805, PTPConstants.getObjectsMetadata, PTPConstants.getObjectSize],
+            events: [], properties: [], captureFormats: [], imageFormats: [])
+        let album = STAAlbumAccess(storageIDs: [slot1, slot2], prefetchedHandles: nil,
+            directObjectRead: true, deviceInfo: device)
+
+        // 0x9805 filename property list: count(1), handle, prop(0xDC07), datatype(0xFFFF), ptpString("DSC_0001.JPG")
+        var propList = staInteger(UInt32(1))
+        propList.append(staInteger(sharedHandle))
+        propList.append(staInteger(UInt16(0xDC07)))
+        propList.append(staInteger(UInt16(0xFFFF)))
+        propList.append(staString("DSC_0001.JPG"))
+
+        // 0x9434 indexedDates: version(100), count(1), handle, 5 pad bytes, sec, min, hour, day, month, year(UInt16)
+        var dateIndex = staInteger(UInt32(100))
+        dateIndex.append(staInteger(UInt32(1)))
+        dateIndex.append(staInteger(sharedHandle))
+        dateIndex.append(Data(repeating: 0, count: 5))
+        dateIndex.append(contentsOf: [0, 0, 12, 1, 12])
+        dateIndex.append(staInteger(UInt16(2026)))
+
+        // 0x9421 GetObjectSize: UInt64(100)
+        var sizeData = Data()
+        var size64 = UInt64(100).littleEndian
+        withUnsafeBytes(of: &size64) { sizeData.append(contentsOf: $0) }
+
+        let wire = STAScriptTransport([
+            .init(PTPConstants.getObjectHandles, [slot1, .max, 0], payload: staU32Array([sharedHandle])),
+            .init(PTPConstants.getObjectHandles, [slot2, .max, 0], payload: staU32Array([sharedHandle])),
+            .init(0x9805, [.max, 0, 0xDC07, 0, 0], payload: propList),
+            .init(PTPConstants.getObjectsMetadata, [slot1, 0, 0], payload: dateIndex),
+            .init(PTPConstants.getObjectsMetadata, [slot2, 0, 0], payload: dateIndex),
+            // Anchor header read in STAObjectReader.prepare (fails cleanly with unsupported/notFound -> skips anchor)
+            .init(PTPConstants.getObjectSize, [sharedHandle], response: PTPConstants.operationNotSupported),
+            // Actual file(handle:storage:) size lookup
+            .init(PTPConstants.getObjectSize, [sharedHandle], payload: sizeData),
+        ])
+
+        let repo = CameraRepository(session: PTPSession(transport: wire), staAlbum: album, deviceInfo: device)
+        let scan = try await repo.scanCatalog()
+        let file = try XCTUnwrap(scan.files.first)
+        let selection = await repo.previewDeleteSelection(
+            file: file, selectedSlot: nil, storageBySlot: [1: [slot1], 2: [slot2]])
+        XCTAssertFalse(selection.supported)
+        XCTAssertTrue(selection.targets.isEmpty)
+        XCTAssertEqual(selection.issue, "storage-count=0")
+    }
+
+    func testThumbnailMigrationPublishesSurvivorWhenCacheKeyMatches() async throws {
+        let store = PhotoThumbnailStore()
+        let primary = CameraFile(id: 10, storageID: 0x10001, format: 0x3801, size: 1234,
+                                 fileName: "DSC_0010.JPG", captureDate: "20261201T120000", isProtected: false)
+        let survivor = CameraFile(id: 20, storageID: 0x20001, format: 0x3801, size: 1234,
+                                  fileName: "DSC_0010.JPG", captureDate: "20261201T120000", isProtected: false)
+        let stream = await store.updates(handle: survivor.id)
+        let notified = expectation(description: "survivor thumbnail update published")
+        let waiter = Task {
+            for await _ in stream {
+                notified.fulfill()
+                break
+            }
+        }
+        defer { waiter.cancel() }
+        // Same non-direct cache key (name + size + date), migrated via decoded image cache
+        await store.migrate(from: primary, to: survivor, identity: "cam-test", directSTA: false, decodedMigrated: true)
+        await fulfillment(of: [notified], timeout: 1.0)
     }
 
     private func objectInfo(_ handle: UInt32, storage: UInt32 = 1, date: String = "20261001T120000", name: String? = nil) -> Data {

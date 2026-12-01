@@ -66,8 +66,13 @@ struct PreviewHUDTitle: View {
         HStack(spacing: gap) {
             ForEach(badges) { badge in
                 HStack(spacing: innerGap) {
-                    if let icon = badge.icon {
+                    if badge.id == "burst" {
+                        BurstGlyph(size: iconSide)
+                            .foregroundStyle(.white)
+                            .accessibilityHidden(true)
+                    } else if let icon = badge.icon {
                         Image(systemName: icon).font(.system(size: iconSide - 1, weight: .medium))
+                            .foregroundStyle(.white.opacity(badge.iconAlpha))
                             .frame(width: iconSide, height: iconSide)
                     }
                     Text(badge.text).zTransferTypography(.init(size: fontSize, lineHeight: lineHeight), weight: .medium)
@@ -88,19 +93,25 @@ struct PreviewHUDTitle: View {
         let text: String
         let fill: Color
         var icon: String?
+        var iconAlpha: Double = 1
         var border = false
     }
 
     private func badgeData() -> [Badge] {
         var output: [Badge] = []
-        let pair = Color(red: 92 / 255, green: 107 / 255, blue: 192 / 255).opacity(fillAlpha)
+        let pairBase = Color(red: 92 / 255, green: 107 / 255, blue: 192 / 255)
+        let pair = pairBase.opacity(fillAlpha)
         if slots.count == 2 {
             output.append(.init(id: "pair",
                 text: String(format: AppLocalized.resource("preview_storage_slots_pair"), Int(slots[0]), Int(slots[1])),
                 fill: pair.mix(with: ZTransferColors.statusError.opacity(0.92), by: min(max(motion.distance / PreviewDeleteControl.threshold, 0), 1), scheme: scheme)))
         } else if let slot = slots.first {
-            let fill = slot == 1 ? Color(red: 30 / 255, green: 136 / 255, blue: 229 / 255)
-                : Color(red: 239 / 255, green: 108 / 255, blue: 0)
+            let fill: Color
+            switch slot {
+            case 1: fill = Color(red: 30 / 255, green: 136 / 255, blue: 229 / 255)
+            case 2: fill = Color(red: 239 / 255, green: 108 / 255, blue: 0)
+            default: fill = pairBase
+            }
             output.append(.init(id: "slot", text: String(format: AppLocalized.resource("preview_storage_slot"), Int(slot)),
                                 fill: fill.opacity(fillAlpha)))
         }
@@ -110,12 +121,11 @@ struct PreviewHUDTitle: View {
         }
         if burst {
             output.append(.init(id: "burst", text: AppLocalized.resource("burst_label"),
-                               fill: Color(red: 38 / 255, green: 166 / 255, blue: 154 / 255).opacity(fillAlpha),
-                               icon: "square.on.square"))
+                               fill: burstBadgeColor.opacity(fillAlpha)))
         }
         if protected {
             output.append(.init(id: "protected", text: AppLocalized.resource("filter_protected"),
-                                fill: .black.opacity(0.45), icon: "key.fill", border: true))
+                                fill: .black.opacity(0.45), icon: "key.fill", iconAlpha: 0.9, border: true))
         }
         return output
     }

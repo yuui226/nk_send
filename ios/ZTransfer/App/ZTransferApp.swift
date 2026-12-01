@@ -31,41 +31,46 @@ struct ZTransferApp: App {
 
     var body: some Scene {
         WindowGroup {
-            #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("--gps-permission-ui-test") {
-                GPSPermissionAuditHarness()
-            } else if ProcessInfo.processInfo.arguments.contains("--gps-gesture-ui-test") {
-                GPSGestureAuditHarness()
-            } else if ProcessInfo.processInfo.arguments.contains("--filter-gesture-ui-test") {
-                FilterGestureAuditHarness()
-            } else if ProcessInfo.processInfo.arguments.contains("--gesture-audit-ui-test") {
-                EffectsGestureAuditHarness()
-            } else if ProcessInfo.processInfo.arguments.contains("--queue-pill-grace-test") {
-                QueuePillGraceHarness()
-            } else if ProcessInfo.processInfo.arguments.contains("--queue-top-pill-test") {
-                QueueTopPillPresentationHarness()
-            } else if ProcessInfo.processInfo.arguments.contains("--queue-card-presentation-test") {
-                QueueCardPresentationHarness()
-            } else if ProcessInfo.processInfo.arguments.contains("--queue-retry-ui-test") {
-                QueueRetryInteractionHarness()
-            } else if ProcessInfo.processInfo.arguments.contains("--queue-swipe-ui-test") {
-                QueueSwipeInteractionHarness()
-            } else if ProcessInfo.processInfo.arguments.contains("--list-admission-ui-test") {
-                PhotoListAdmissionHarness()
-            } else if ProcessInfo.processInfo.arguments.contains("--effects-master-ui-test") {
-                PhotoEffectsSettingsHarness()
-            } else if ProcessInfo.processInfo.arguments.contains("--remote-tools-ui-test") {
-                RemoteToolsInteractionHarness()
-            } else if ProcessInfo.processInfo.arguments.contains("--photo-preview-ui-test") {
-                PhotoPreviewInteractionHarness()
-            } else if ProcessInfo.processInfo.arguments.contains("--button-motion-ui-test") {
-                ButtonInteractionTestHarness()
-            } else {
+            Group {
+                #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("--gps-permission-ui-test") {
+                    GPSPermissionAuditHarness()
+                } else if ProcessInfo.processInfo.arguments.contains("--gps-gesture-ui-test") {
+                    GPSGestureAuditHarness()
+                } else if ProcessInfo.processInfo.arguments.contains("--filter-gesture-ui-test") {
+                    FilterGestureAuditHarness()
+                } else if ProcessInfo.processInfo.arguments.contains("--gesture-audit-ui-test") {
+                    EffectsGestureAuditHarness()
+                } else if ProcessInfo.processInfo.arguments.contains("--queue-pill-grace-test") {
+                    QueuePillGraceHarness()
+                } else if ProcessInfo.processInfo.arguments.contains("--queue-top-pill-test") {
+                    QueueTopPillPresentationHarness()
+                } else if ProcessInfo.processInfo.arguments.contains("--queue-card-presentation-test") {
+                    QueueCardPresentationHarness()
+                } else if ProcessInfo.processInfo.arguments.contains("--queue-retry-ui-test") {
+                    QueueRetryInteractionHarness()
+                } else if ProcessInfo.processInfo.arguments.contains("--queue-swipe-ui-test") {
+                    QueueSwipeInteractionHarness()
+                } else if ProcessInfo.processInfo.arguments.contains("--list-admission-ui-test") {
+                    PhotoListAdmissionHarness()
+                } else if ProcessInfo.processInfo.arguments.contains("--effects-master-ui-test") {
+                    PhotoEffectsSettingsHarness()
+                } else if ProcessInfo.processInfo.arguments.contains("--remote-tools-ui-test") {
+                    RemoteToolsInteractionHarness()
+                } else if ProcessInfo.processInfo.arguments.contains("--photo-preview-ui-test") {
+                    PhotoPreviewInteractionHarness()
+                } else if ProcessInfo.processInfo.arguments.contains("--button-motion-ui-test") {
+                    ButtonInteractionTestHarness()
+                } else {
+                    RootView()
+                }
+                #else
                 RootView()
+                #endif
             }
-            #else
-            RootView()
-            #endif
+            .onAppear {
+                ScreenAwakeCoordinator.shared.setForeground(scenePhase == .active)
+            }
         }
         .onChange(of: keepScreenOn) { ScreenAwakeCoordinator.shared.setPreference($0) }
         .onChange(of: scenePhase) { phase in

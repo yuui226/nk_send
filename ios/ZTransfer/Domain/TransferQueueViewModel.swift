@@ -69,16 +69,29 @@ final class TransferQueueViewModel: ObservableObject {
     func deletePreviewPhotos(_ targets: [PreviewPhotoDeleteTarget],
                              session: CameraSession, permission: PTPCommandPermission,
                              onCatalogUpdated: @escaping @MainActor @Sendable ([CameraFile], [CameraFile]) async -> Void,
-                             stillSelected: @escaping @MainActor @Sendable () -> Bool) async -> [PreviewPhotoDeleteResult] {
+                             selectionIssue: @escaping @MainActor @Sendable () -> String?) async -> [PreviewPhotoDeleteResult] {
         let handles = Set(targets.map { $0.file.id })
+        let context = await session.repository.previewPhotoDeleteContext()
+        let slots = targets.map { $0.slot.map(String.init) ?? "single" }.joined(separator: ",")
+        let trace = PreviewPhotoDeleteDiagnostics.begin(
+            "photo=\(targets.first?.file.fileExtension ?? "") \(context) slots=\(slots)")
         let queue = self.queue
-        return await queue.withPreviewDeleteReservation(handles: handles, targetCount: targets.count) {
-            await session.repository.deletePreviewPhotos(targets, permission: permission,
+        let results = await queue.withPreviewDeleteReservation(handles: handles, targetCount: targets.count, trace: trace) {
+            await session.repository.deletePreviewPhotos(targets, permission: permission, trace: trace,
                                                          onCatalogUpdated: onCatalogUpdated) {
-                guard !(await queue.snapshot()).blocksPreviewDeletion(handles: handles) else { return false }
-                return await stillSelected()
+                let blockedByQueue = await queue.snapshot().blocksPreviewDeletion(handles: handles)
+                if blockedByQueue {
+                    trace.record("blocked: transfer queue became active")
+                    return false
+                }
+                if let issue = await selectionIssue() {
+                    trace.record("blocked: \(issue)")
+                    return false
+                }
+                return true
             }
         }
+        return results
     }
 
     func enqueue(_ file: CameraFile, storageMode: TransferStorageMode, effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil) { Task { _ = await queue.enqueue(file, storageMode: storageMode, effects: effects, photoEffectsEnabled: photoEffectsEnabled) } }
@@ -98,7 +111,7 @@ final class TransferQueueViewModel: ObservableObject {
                      session: CameraSession? = nil, directory: URL? = nil,
                      effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil) {
         Task {
-            _ = await queue.enqueueCrop(file, selection: selection, storageMode: storageMode, effects: effects, photoEffectsEnabled: photoEffectsEnabled)
+            guard await queue.enqueueCrop(file, selection: selection, storageMode: storageMode, effects: effects, photoEffectsEnabled: photoEffectsEnabled) != nil else { return }
             if let directory { await queue.start(session: session, directory: directory) }
         }
     }
@@ -106,7 +119,7 @@ final class TransferQueueViewModel: ObservableObject {
                      session: CameraSession? = nil, directory: URL? = nil,
                      effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil) {
         Task {
-            _ = await queue.enqueueCrop(file, task: task, storageMode: storageMode, effects: effects, photoEffectsEnabled: photoEffectsEnabled)
+            guard await queue.enqueueCrop(file, task: task, storageMode: storageMode, effects: effects, photoEffectsEnabled: photoEffectsEnabled) != nil else { return }
             if let directory { await queue.start(session: session, directory: directory) }
         }
     }
@@ -122,7 +135,8 @@ final class TransferQueueViewModel: ObservableObject {
     func enqueue(_ files: [CameraFile], autoStart session: CameraSession?, directory: URL?, storageMode: TransferStorageMode, effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil) {
         guard !files.isEmpty else { return }
         Task {
-            await queue.enqueue(files, storageMode: storageMode, effects: effects, photoEffectsEnabled: photoEffectsEnabled)
+            let added = await queue.enqueue(files, storageMode: storageMode, effects: effects, photoEffectsEnabled: photoEffectsEnabled)
+            guard !added.isEmpty else { return }
             if let directory { await queue.start(session: session, directory: directory) }
         }
     }
@@ -156,7 +170,7 @@ final class TransferQueueViewModel: ObservableObject {
     }
     func enqueue(_ file: CameraFile, autoStart session: CameraSession?, directory: URL?, storageMode: TransferStorageMode, effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil) {
         Task {
-            _ = await queue.enqueue(file, storageMode: storageMode, effects: effects, photoEffectsEnabled: photoEffectsEnabled)
+            guard await queue.enqueue(file, storageMode: storageMode, effects: effects, photoEffectsEnabled: photoEffectsEnabled) != nil else { return }
             if let directory { await queue.start(session: session, directory: directory) }
         }
     }

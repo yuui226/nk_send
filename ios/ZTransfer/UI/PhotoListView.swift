@@ -71,11 +71,13 @@ private struct PhotoCellInput: ViewModifier {
 }
 
 private struct PhotoReturnFocusPulse: ViewModifier {
+    let fileID: UInt32?
     let trigger: Int
     @State private var progress: CGFloat = 0
 
-    func body(content: Content) -> some View {
-        content
+    @ViewBuilder func body(content: Content) -> some View {
+        if let fileID {
+            content
             // Android applies the return emphasis in the render layer: two
             // 5.5% scale pulses plus a faint white wash. Keeping it outside
             // layout prevents the surrounding grid from being remeasured.
@@ -89,6 +91,9 @@ private struct PhotoReturnFocusPulse: ViewModifier {
                 let reset = Transaction(animation: nil)
                 withTransaction(reset) { progress = 0 }
                 guard trigger > 0 else { return }
+                #if DEBUG
+                ButtonInteractionTrace.recordNow("preview-return-photo:\(fileID)")
+                #endif
                 for _ in 0..<2 {
                     withAnimation(.timingCurve(0.4, 0, 0.2, 1, duration: 0.11)) { progress = 1 }
                     do { try await Task.sleep(nanoseconds: 110_000_000) }
@@ -100,6 +105,9 @@ private struct PhotoReturnFocusPulse: ViewModifier {
                     catch { return }
                 }
             }
+        } else {
+            content
+        }
     }
 }
 
@@ -310,7 +318,6 @@ private struct PhotoListSessionTaskID: Equatable {
     @State private var previewFilesAtOpen: [CameraFile] = []
     @State private var previewBurstIDsAtOpen: [UInt32: String] = [:]
     @State private var previewCanonicalRows: [UInt32: CameraFile] = [:]
-    @State private var previewOpenTask: Task<Void, Never>?
     @State private var previewExpandedBurstIDs: Set<String> = []
     @Environment(\.displayScale) private var displayScale
     @Environment(\.scenePhase) private var scenePhase
@@ -622,7 +629,8 @@ private struct PhotoListSessionTaskID: Equatable {
                                             }
                                         }
                                         .modifier(PhotoReturnFocusPulse(
-                                            trigger: previewReturnFileID == file.id ? previewReturnNonce : 0
+                                            fileID: entry.isPhoto ? file.id : nil,
+                                            trigger: entry.isPhoto && previewReturnFileID == file.id ? previewReturnNonce : 0
                                         ))
                                         .modifier(PhotoTransferExit(exiting: transferExiting) {
                                             finishTransferredExit(file.id)
@@ -890,7 +898,6 @@ private struct PhotoListSessionTaskID: Equatable {
         .onChange(of: showingRemote) { remote in
             if remote {
                 showingQueue = false
-                previewOpenTask?.cancel()
                 cancelListQueueFlights()
             }
             // MainActivity.shouldPreferHighThroughputTransfers: both files and
@@ -898,7 +905,6 @@ private struct PhotoListSessionTaskID: Equatable {
             Task { await session?.setPreferHighThroughputTransfers(!remote) }
         }
         .onDisappear {
-            previewOpenTask?.cancel()
             cancelListQueueFlights()
             thumbnailEntrance.update(hasItems: false)
             signalAttention.stop()
@@ -1103,10 +1109,19 @@ private struct PhotoListSessionTaskID: Equatable {
                          deleteStorageBySlot: model.previewDeleteStorageBySlot, deleteSelectedSlot: previewDeleteSlot,
                          previewCanonicalRows: previewCanonicalRows,
                          onDeleteDismissHint: { admissionHint.show($0) },
-                         onDeleteTransportLost: { onTransportLost(session) },
+                         onDeleteTransportLost: {
+                             PhotoListViewModel.suspend(session: session)
+                             onTransportLost(session)
+                         },
                          onDeleteCatalogChanged: { removed, surviving in
-                             let affected = Set(removed.map(PublishedPhotoIdentity.init))
-                             previewCanonicalRows = previewCanonicalRows.filter { !affected.contains(PublishedPhotoIdentity($0.value)) }
+                             var removedByBucket: [String: [CameraFile]] = [:]
+                             for file in removed {
+                                 removedByBucket[PreviewPhotoDelete.logicalBucketKey(file), default: []].append(file)
+                             }
+                             previewCanonicalRows = previewCanonicalRows.filter { _, value in
+                                 removedByBucket[PreviewPhotoDelete.logicalBucketKey(value)]?
+                                     .contains { PreviewPhotoDelete.isDualCardBackupCopy(value, $0) } != true
+                             }
                              await model.applyConfirmedPreviewDeletion(removed, survivingRows: surviving)
                          },
                          onBurstChanged: { id, expanded in
@@ -1857,43 +1872,31 @@ private struct PhotoListSessionTaskID: Equatable {
         #if DEBUG
         ButtonInteractionTrace.recordNow("preview-request")
         #endif
-        previewOpenTask?.cancel()
         let files = model.previewFiles
         let burstIDs = model.burstIDByFile
         let filter = model.filter
         let expanded = expandedBurstIDs
         let bounds = photoPreviewAnchorBounds(anchor, bounds: scrollGeometry.cellBounds, viewport: photoListVisibleViewport)
-        func present(copies: [UInt32: CameraFile]) {
-            // FileListScreen expands the opening snapshot without changing the grid.
-            previewExpandedBurstIDs = expanded
-            if let expandingBurst { previewExpandedBurstIDs.insert(expandingBurst) }
-            previewDeleteSlot = filter.storageSlot
-            previewAnchor = bounds
-            previewFilesAtOpen = copies.isEmpty ? files : files.map { copies[$0.id] ?? $0 }
-            var projectedBurstIDs = burstIDs
-            var canonicalRows: [UInt32: CameraFile] = [:]
-            if !copies.isEmpty {
-                for row in files {
-                    guard let copy = copies[row.id] else { continue }
-                    projectedBurstIDs[copy.id] = burstIDs[row.id]
-                    if copy.id != row.id { canonicalRows[copy.id] = row }
-                }
-            }
-            previewBurstIDsAtOpen = projectedBurstIDs
-            previewCanonicalRows = canonicalRows
-            selectedFile = copies[file.id] ?? file
-        }
-        guard let session, files.contains(where: { !$0.backupCopies.isEmpty }) else {
-            present(copies: [:])
-            return
-        }
         let storage = filter.storageSlot.flatMap { model.previewDeleteStorageBySlot[$0] }
-        previewOpenTask = Task { @MainActor in
-            let copies = await session.repository.previewBackupCopies(for: files, selectedStorage: storage)
-            guard !Task.isCancelled, filter == model.filter, files == model.previewFiles, expanded == expandedBurstIDs,
-                  burstIDs == model.burstIDByFile else { return }
-            present(copies: copies)
+        let copies = PreviewPhotoDelete.backupCopies(for: files, selectedStorage: storage)
+        // FileListScreen expands the opening snapshot without changing the grid.
+        previewExpandedBurstIDs = expanded
+        if let expandingBurst { previewExpandedBurstIDs.insert(expandingBurst) }
+        previewDeleteSlot = filter.storageSlot
+        previewAnchor = bounds
+        previewFilesAtOpen = copies.isEmpty ? files : files.map { copies[$0.id] ?? $0 }
+        var projectedBurstIDs = burstIDs
+        var canonicalRows: [UInt32: CameraFile] = [:]
+        if !copies.isEmpty {
+            for row in files {
+                guard let copy = copies[row.id] else { continue }
+                projectedBurstIDs[copy.id] = burstIDs[row.id]
+                if copy.id != row.id { canonicalRows[copy.id] = row }
+            }
         }
+        previewBurstIDsAtOpen = projectedBurstIDs
+        previewCanonicalRows = canonicalRows
+        selectedFile = copies[file.id] ?? file
     }
 
     /// Measure both the ScrollView and the permanent top slot. Depending on the
@@ -3199,7 +3202,7 @@ private struct CameraThumbnailView: View {
                         .frame(width: 23, height: 13)
                         .foregroundStyle(.white)
                         .padding(.horizontal, 4).padding(.vertical, 2)
-                        .background(Color.teal.opacity(0.85), in: UnevenRoundedRectangle(cornerRadii: .init(bottomLeading: 6)))
+                        .background(burstBadgeColor.opacity(0.85), in: UnevenRoundedRectangle(cornerRadii: .init(bottomLeading: 6)))
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                 }
                 if file.isProtected {
@@ -3304,12 +3307,7 @@ private struct BurstThumbnailView: View {
                                         maximumDistance: 12, perform: onPreview)
                 VStack {
                     HStack {
-                        HStack(spacing: 4) {
-                            BurstGlyph(size: 13).frame(width: 23, height: 13)
-                            Text("\(group.files.count)")
-                        }.font(.system(size: 12, weight: .bold)).foregroundStyle(.white)
-                            .padding(.horizontal, 8).padding(.vertical, 5)
-                            .background(Color.teal.opacity(0.9), in: Capsule())
+                        BurstCollectionBadge(count: group.files.count)
                         Spacer(minLength: 0)
                     }
                     Spacer(minLength: 0)
@@ -3354,6 +3352,35 @@ private struct BurstThumbnailView: View {
         }.buttonStyle(ZTransferGlassButtonStyle(cornerRadius: size / 2))
     }
 
+}
+
+let burstBadgeColor = Color(red: 38 / 255, green: 166 / 255, blue: 154 / 255)
+
+/// Shared count badge used by both the grid and the preview collection.
+struct BurstCollectionBadge: View {
+    let count: Int
+    var iconSize: CGFloat = 13
+
+    var body: some View {
+        let numberSize = iconSize * 0.69
+        HStack(spacing: iconSize * 0.31) {
+            BurstGlyph(size: iconSize)
+            ZStack {
+                Text(String(format: AppLocalized.resource("burst_collection_count"), count))
+                    .font(.system(size: numberSize, weight: .semibold).monospacedDigit())
+                    .id(count)
+                    .transition(.asymmetric(
+                        insertion: .offset(y: numberSize / 2).combined(with: .opacity).animation(.easeOut(duration: 0.14)),
+                        removal: .offset(y: -numberSize / 2).combined(with: .opacity).animation(.easeIn(duration: 0.10))))
+            }
+            .clipped()
+            .animation(.easeInOut(duration: 0.14), value: count)
+        }
+        .foregroundStyle(ZTransferColors.onAccent)
+        .padding(.horizontal, iconSize * 0.46)
+        .padding(.vertical, iconSize * 0.23)
+        .background(burstBadgeColor.opacity(0.90), in: RoundedRectangle(cornerRadius: iconSize * 0.69))
+    }
 }
 
 /// Shared burst marker matching Android: stacked frames with motion trails.
@@ -3416,14 +3443,16 @@ struct TransferredPhotoBadge: View {
     var body: some View {
         let green = ZTransferColors.statusConnected
         return Image(systemName: "checkmark")
-            .font(.system(size: size * 0.625, weight: .semibold))
+            .font(.system(size: size * 0.60, weight: .semibold))
             .foregroundStyle(green)
             .frame(width: size, height: size)
             .background {
-                let base: Color = scheme == .dark ? Color(white: 30 / 255).opacity(0.92) : .white.opacity(0.95)
-                Circle().inset(by: 0.5).fill(base)
+                let fillBase: Color = scheme == .dark ? Color(white: 30 / 255).opacity(0.45) : .white.opacity(0.85)
+                let fillHeavy: Color = scheme == .dark ? Color(white: 30 / 255).opacity(0.92) : .white.opacity(0.95)
+                Circle().inset(by: 0.5).fill(fillBase)
                     .overlay(Circle().inset(by: 0.5).fill(
                         LinearGradient(colors: [green.opacity(0.30), green.opacity(0.12)], startPoint: .top, endPoint: .bottom)))
+                    .overlay(Circle().inset(by: 0.5).fill(fillHeavy))
                     .overlay(Circle().strokeBorder(green.opacity(0.72), lineWidth: 1))
             }
     }
@@ -3615,10 +3644,13 @@ private struct DebugPhotoProtectionPanel: View {
     }
 
     private func diagnosticColor(for line: String) -> Color {
-        if line.localizedCaseInsensitiveContains("failed") || line.localizedCaseInsensitiveContains("error") {
+        if line.localizedCaseInsensitiveContains("failed") ||
+            line.localizedCaseInsensitiveContains("error") ||
+            line.localizedCaseInsensitiveContains("blocked") {
             return .orange
         }
-        if line.localizedCaseInsensitiveContains("saved") {
+        if line.localizedCaseInsensitiveContains("saved") ||
+            (line.localizedCaseInsensitiveContains("result=") && line.localizedCaseInsensitiveContains("deleted")) {
             return .green
         }
         return .white.opacity(0.82)
