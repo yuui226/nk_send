@@ -1,4 +1,4 @@
-# Run on macOS: pwsh -NoProfile -File server/tests/admin-mac.test.ps1
+﻿# Run on macOS: pwsh -NoProfile -File server/tests/admin-mac.test.ps1
 # Native credential/network/clipboard/dialog commands are mocked: no remote state changes.
 $ErrorActionPreference = 'Stop'
 $env:ZT_ADMIN_TOKEN = 'mac-test-token'
@@ -25,7 +25,7 @@ try {
     $CurlExecutable = 'Mock-Curl'
     $result = Call 'POST' '/admin/codes' @{ note = "中文 空格`n第二行 📷"; count = 1 }
     Assert $result.ok 'Admin request failed'
-    Assert ($Server -eq 'https://www.au9999.net') 'Default server must be the temporary public host'
+    Assert ($Server -eq 'https://api.ztransfer.top') 'Default server must be the official public host'
     Assert (-not ($CapturedArgs -contains '-k')) 'Public certificate must not skip verification'
     Assert (-not ($CapturedArgs -contains '--pinnedpubkey')) 'Public certificate must not use the old self-signed pin'
     Assert ($CapturedArgs -contains 'X-Admin-Token: mac-test-token') 'Admin token missing'

@@ -29,7 +29,7 @@ if ($AdminIsMac) { $OutputEncoding = [System.Text.UTF8Encoding]::new($false) }
 # curl 输出是 UTF-8(备注可能含中文),让 PowerShell 按 UTF-8 解码
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
-$Server = if ($env:ZT_SERVER) { $env:ZT_SERVER } else { "https://www.au9999.net" }
+$Server = if ($env:ZT_SERVER) { $env:ZT_SERVER } else { "https://api.ztransfer.top" }
 $TokenFile = Join-Path $PSScriptRoot "admin-token.txt"
 $MaxPriceFen = 10000000
 $OssBucket = "ztransfer-hk"
