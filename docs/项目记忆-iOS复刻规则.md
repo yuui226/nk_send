@@ -1,3 +1,29 @@
+## 2026-12-01 设置窗保存位置过渡动画、页脚排版与手动更新按钮
+
+按用户要求改进 iOS 设置窗交互与页脚（iOS 专用体验项）：
+1. 保存位置选项改名为「保存到指定文件夹」（繁体「儲存到指定資料夾」、英文「Selected folder」，同步更新帮助说明）。
+2. 保存位置在「保存到相册」与「保存到指定文件夹」间切换不再跳变：目录选择行接入 `PhotoEffectModuleSection`（240ms `inlineExpansion` 高度展开/收起 + 200ms 透明度，逐帧经 `SettingsContentHeightKey` 驱动 `SettingsPopupOverlay` 弹窗高度双向平滑增减）；下方拨轮行新增 `SettingsTransferWheelRowLayout`（240ms 横向展开/收起 `storageModeWheel` 并遮罩保持其 1/3 完整宽度不压扁文字，其余两拨轮平滑在 2/3 列间过渡）；未选目录橙色描边同步 240ms 过渡。
+3. 页脚「隐私」「条款」「反馈」与新增左侧「更新」按钮统一改为 12pt medium（对齐安卓 `MaterialTheme.typography.labelMedium`，原 14pt semibold 在 28pt 高度下偏大），顺序为 `版本号 | 更新 | 隐私 | 条款 | 反馈`；超窄屏英文 compact 回退档收紧至 11pt / 4pt 水平内边距 / 2pt 间距确保 375pt 单行不截断。
+4. 点击「更新」调用 `AppStoreUpdateCenter.checkManually()`（绕过每日一次自动检查限制、合并连点、关闭设置时取消在途任务），检查中显示「检查中…」，有新版本直接弹出 `AppStoreUpdatePromptHost`，已是最新通过设置页通用底部玻璃气泡展示 `update_latest`（「已是最新版本」），网络不可达展示 `update_check_failed`（「检查失败」）。
+
+iPhone 17 Pro 模拟器定向 19/19 通过（含真宿主 `SettingsView` 双向中间高度单调采样、375pt 中/英页脚几何与顺序、手动检查更新全部状态及 `AppLegalLinksTests`/`PhotoEffectsMasterSwitchTests`），TEST SUCCEEDED、退出 0，日志 /tmp/ztransfer-settings-footer-update-final-20261201.log。注：既有的 `testPromptAppearsAndDismissesWithDialogMotion`（`28b9d6b3` 遗留 `state.patterned = true` 截图代码未还原）本次未改动且排除在 19 项外；全量套件、UI 测试与真机外观/触感未测，未打包、安装、提交或推送。
+
+## 2026-12-01 统一优雅报错重构与第三轮逐字对齐
+
+参考安卓断连/错误页方案并经用户确认，重构 iOS 报错分类与展示：新增共享 `PTPResponseTranslator`、`CameraUserFailure` 与 `CameraErrorPresentation`，覆盖 USB/AP/STA 断连（含 USB 关机触发 `PTPSessionError.invalidResponse`）、设备忙、存储异常、STA/ICC 错误，消除 `ZTransfer.*Error` /「未能完成操作」等原始描述外泄；照片列表扫描捕获断连直接回调 `onTransportLost` 切入断连态，非断连错误展示 64pt 红色模式图标 `CameraErrorStateView`、推断原因、排查提示、玻璃「重试」按钮，并在第二行展示紧凑错误码（用户明确批准的展示优化，三语文案同步补齐）；传输队列与连接页同步接入统一分类器。同步完成第三轮三切片逐字对齐（协议删图前置校验顺序/失效检查/预留先于上下文读取/`PublishedPhotoIdentity` 恢复、删图控件禁用态点击保留/部分失败切换保留结果态/拒滑防队列劫持、缺失 EXIF 方向标签返回 `nil`/`CancellationError` 不触发停监看/单次交互优先预订/手势几何与颜色对齐）及预览分页器稳定化（`ZStack` 固定根容器、`PhotoPreviewPageObserver` 保持外层全屏帧、`@State pagerSelectionID: String`、列表侧 `.constant(selectedFile)` 保持翻页不重建网格）。iPhone 17 Pro 模拟器定向 381/381 全通过，TEST SUCCEEDED、退出 0，日志 /tmp/ztransfer-error-and-parity-final-20261201.log。全量套件、交互 UI 测试及真机 USB 关机/实体相机未测；未打包、安装、提交或推送。详见 ios/docs/安卓增量复刻差异与8a042d9b对齐-20261201.md（M/N 节）。
+
+## 2026-12-01 设置照片效果简讯与总开关
+
+安卓照片效果卡的分区标题是 14pt 半粗橙色。两块简讯的标签是 10pt 半粗，滤镜用强调蓝，选中 LUT 时标签为 LUT、颜色是连接绿和强调蓝按 0.35 混合；说明正文是 12pt、次要文字色、最多两行。底色是强调色 7%，描边 18%，内边距左右 9、上下 7。总开关命中区域 56×32，轨道 48×28，圆头 22，内缩 3。iOS 简讯原先标签和正文都是 14pt，滤镜块用橙色，开关轨道只有 36×20。现按安卓的字号、颜色和开关尺寸。iPhone 17 Pro 模拟器开关几何 2/2 通过，TEST SUCCEEDED、退出 0，日志 /tmp/ztransfer-effects-summary-20261201.log。真机外观未看，未打包安装。
+
+## 2026-12-01 预览展开连拍时滑到第一张
+
+安卓展开合集是 165ms 堆叠展开，24ms 后用 205ms 翻到下一页，也就是第一张。iOS 原先把堆叠进度放在预览自己的状态上，每一帧都重建整页；TabView 仍选中合集，就会把内容偏移拉回去，第一张在滑入时来回抽搐。同时一次插入全部成员，远页的图片视图和列表刷新都挤在这 205ms 里。现在堆叠进度只由合集卡片观察，滑动过程中不发布页码。新插入的成员先只把分页器装到第一张，其余成员留在模型里，落地后再挂上。第一张的帧如果还叠在合集上，最多再等 4 帧，滑动距离改用一页宽度，不朝错误的帧滑动。分页器中途改写偏移时，当帧把它拉回插值位置。第一张在成为当前页之前不跑 300ms 高清淡入。堆叠卡片的缩略图不随 165ms 位移重建。列表展开通知放到滑动结束之后。高清和邻页读取仍等 `burstTransitionBusy` 结束。iPhone 17 Pro 模拟器 3 项通过，TEST SUCCEEDED、退出 0，日志 /tmp/ztransfer-burst-expand-20261201b.log。含合集展开后的挂载范围、叠在一起的目标帧不拿来当滑动距离，以及原有 300ms 删除滑动仍经过中间页。真机展开连拍未测，未打包安装。
+
+## 2026-12-01 预览删除后下一张仍可下拉
+
+安卓删除成功后不收起删除杆，下一张可以直接再拉。iOS 把被删页抽走后，选中页的 id 常常不变，TabView 不会把内容偏移收回；删除过程里关掉的翻页手势也可能让滚动视图一直报正在拖动。页面看起来已经换到下一张，但 `pagingSettled` 停在 false，展开的删除杆再次下拉时确认被静默拒绝。交接现在先打开全部翻页手势并把这一页视为已停稳，下一帧再把存活页居中；之后的布局回声继续拉回，直到对齐。用户自己开始滑动则立刻放开。删除杆保持展开。下一张的删除目标若还不是当前选择，只重载这一次。单帧等待最多 80ms，显示帧不来时滑动仍会结束，删除状态不会停住。iPhone 17 Pro 模拟器相关 5/5 通过，TEST SUCCEEDED、退出 0，日志 /tmp/ztransfer-delete-pull-20261201.log。含交接后禁用手势被打开、偏移被拉回、用户滑动不再被拉回，以及展开的杆在可以确认后连续两次下拉。真机连续删图未测，未打包安装。
+
 ## 2026-12-01 连接页按钮高度核对
 
 对照 `HomeScreen.kt` 与 `SettingsScreen.kt` 的固定高度：顶栏 36、AP 灯泡 36、STA 灯泡/解除配对/热点图标 34、连接相机 42、GPS 入口 50、GPS 行内控件 42、照片效果 44、模式切换 30。iOS 对应控件用同一数值。2026-11-02 大屏截图里「连接相机」描边跨度约为 42pt。安卓 AP 的「Wi-Fi 设置」和 STA 的热点设置按钮 iOS 没有，跳转系统设置页的需求已明确跳过，这次不补按钮、不加高。未打包安装。

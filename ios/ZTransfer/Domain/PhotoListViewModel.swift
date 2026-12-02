@@ -5,7 +5,7 @@ enum PhotoListLoadState: Equatable, Sendable {
     case idle
     case loading
     case loaded
-    case failed(String)
+    case failed(CameraUserFailure)
 }
 
 @MainActor
@@ -142,7 +142,10 @@ final class PhotoListViewModel: ObservableObject {
         Self.latestEffectPreviewFile(in: allFiles)
     }
 
+    private let presentationMode: CameraPresentationMode
+
     init(session: CameraSession, onTransportLost: (() -> Void)? = nil) {
+        presentationMode = CameraPresentationMode(isUSB: session.isUSB, wirelessMode: session.wirelessMode)
         sequentialLoading = session.wirelessMode == .sta
         thumbnailFillQueue = PhotoThumbnailFillQueue(sequential: session.wirelessMode == .sta)
         ratingScanController = PhotoRatingScanController(io: PhotoRatingScanIO(session: session))
@@ -227,7 +230,8 @@ final class PhotoListViewModel: ObservableObject {
     /// It cannot start a scan, manufacture files or claim a completed scan.
     convenience init(disconnected: CameraPresentationMode) {
         self.init(scanCatalog: nil, setRemoteGate: { _ in },
-                  sequentialLoading: disconnected == .sta)
+                  sequentialLoading: disconnected == .sta,
+                  presentationMode: disconnected)
         self.filter = PhotoFilterPersistence.load()
     }
 
@@ -249,9 +253,11 @@ final class PhotoListViewModel: ObservableObject {
         stopThumbnailRetries: @escaping @Sendable () async -> Void = {},
         setRemoteGate: @escaping @Sendable (Bool) async -> Void,
         sequentialLoading: Bool = false,
+        presentationMode: CameraPresentationMode? = nil,
         ratingIO: PhotoRatingScanIO = .noop,
         onTransportLost: (() -> Void)? = nil
     ) {
+        self.presentationMode = presentationMode ?? (sequentialLoading ? .sta : .ap)
         self.sequentialLoading = sequentialLoading
         self.thumbnailFillQueue = PhotoThumbnailFillQueue(sequential: sequentialLoading)
         self.ratingScanController = PhotoRatingScanController(io: ratingIO)
@@ -343,6 +349,9 @@ final class PhotoListViewModel: ObservableObject {
             // either consumer may immediately request the first thumbnail.
             await registerNewThumbnailObjects(additions)
             guard !Task.isCancelled, generation == loadGeneration else { return }
+            if !removals.isEmpty && files != allFiles {
+                confirmedPreviewRemovalRevision &+= 1
+            }
             catalog.replaceAll(files)
             publishSections()
             newMediaHandler?(additions.filter(Self.isAutoTransferMedia))
@@ -435,6 +444,12 @@ final class PhotoListViewModel: ObservableObject {
         loadTask = Task { [weak self] in
             await self?.reload(generation: generation, resumeSnapshot: nil, preserve: false)
         }
+    }
+
+    func retryFailedLoad() {
+        guard transportAvailable, scanCatalog != nil, case .failed = loadState else { return }
+        loadState = .idle
+        load()
     }
 
     /// Explicit refresh for non-STA owners. The list has no pull-to-refresh;
@@ -608,19 +623,22 @@ final class PhotoListViewModel: ObservableObject {
             isLoadingFiles = false
             loadState = allFiles.isEmpty ? .idle : .loaded
             hasCompletedFileScan = false
-        } catch CameraRepositoryError.transportLost {
-            guard generation == loadGeneration else { return }
-            isLoadingFiles = false
-            hasCompletedFileScan = false
-            loadState = allFiles.isEmpty ? .failed(AppLocalized.resource("connection_failed_short")) : .loaded
-            onTransportLost?()
         } catch {
-            guard !Task.isCancelled, generation == loadGeneration else { return }
+            guard generation == loadGeneration else { return }
+            let failure = CameraErrorPresentation.classify(error, mode: presentationMode)
+            if failure.isDisconnected {
+                isLoadingFiles = false
+                hasCompletedFileScan = false
+                loadState = allFiles.isEmpty ? .failed(failure) : .loaded
+                onTransportLost?()
+                return
+            }
+            guard !Task.isCancelled else { return }
             // Preserve any already published files. A failed/incomplete scan
             // must not be treated as authoritative empty storage and must not
             // trigger disk-cache reconciliation.
             isLoadingFiles = false
-            loadState = .failed(error.localizedDescription)
+            loadState = allFiles.isEmpty ? .failed(failure) : .loaded
         }
     }
 

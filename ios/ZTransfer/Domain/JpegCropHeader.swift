@@ -2,6 +2,16 @@ import Foundation
 
 /// Android parseJpegCropOrientation can finish at EXIF before SOF/SOS arrives.
 func parseJpegCropOrientation(_ bytes: Data) -> Int? {
+    parseJpegOrientation(bytes, defaultWhenMissing: 1)
+}
+
+/// Returns the explicit EXIF Orientation tag (1..8) without fabricating 1 when
+/// the tag or EXIF segment is absent, matching Android `ExifInterface.TAG_ORIENTATION`.
+func parseJpegExplicitOrientation(_ bytes: Data) -> Int? {
+    parseJpegOrientation(bytes, defaultWhenMissing: nil)
+}
+
+private func parseJpegOrientation(_ bytes: Data, defaultWhenMissing: Int?) -> Int? {
     let b = [UInt8](bytes)
     guard b.count >= 4, b[0] == 0xff, b[1] == 0xd8 else { return nil }
     var at = 2
@@ -11,14 +21,14 @@ func parseJpegCropOrientation(_ bytes: Data) -> Int? {
         while at < b.count && b[at] == 0xff { at += 1 }
         guard at < b.count else { return nil }
         let marker = b[at]; at += 1
-        if marker == 0xda || marker == 0xd9 { return 1 }
+        if marker == 0xda || marker == 0xd9 { return defaultWhenMissing }
         if marker == 0x01 || (0xd0...0xd7).contains(marker) { continue }
         guard at + 2 <= b.count else { return nil }
         let length = Int(b[at]) << 8 | Int(b[at + 1])
         guard length >= 2, length <= b.count - at else { return nil }
         if marker == 0xe1, length >= 8,
            b[(at + 2)..<(at + 8)].elementsEqual([0x45, 0x78, 0x69, 0x66, 0, 0]) {
-            return parseJpegExifOrientation(b, start: at + 8, end: at + length)
+            return parseJpegExifOrientation(b, start: at + 8, end: at + length, defaultWhenMissing: defaultWhenMissing)
         }
         at += length
     }
@@ -84,7 +94,7 @@ func parseJpegCropHeader(_ bytes: Data) -> JpegCropSource? {
     return nil
 }
 
-private func parseJpegExifOrientation(_ b: [UInt8], start: Int, end: Int) -> Int? {
+private func parseJpegExifOrientation(_ b: [UInt8], start: Int, end: Int, defaultWhenMissing: Int? = 1) -> Int? {
     guard end - start >= 8 else { return nil }
     let little = b[start] == 0x49 && b[start + 1] == 0x49
     guard little || (b[start] == 0x4d && b[start + 1] == 0x4d) else { return nil }
@@ -105,5 +115,5 @@ private func parseJpegExifOrientation(_ b: [UInt8], start: Int, end: Int) -> Int
             let result = Int(value(entry + 8, 2)); return (1...8).contains(result) ? result : nil
         }
     }
-    return 1
+    return defaultWhenMissing
 }

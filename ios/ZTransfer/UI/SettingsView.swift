@@ -9,6 +9,15 @@ private struct SettingsContentHeightKey: PreferenceKey {
     }
 }
 
+#if DEBUG
+struct SettingsFooterFramesPreferenceKey: PreferenceKey {
+    static let defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, next in next })
+    }
+}
+#endif
+
 private extension View {
     func settingsHeight(_ key: String) -> some View {
         background {
@@ -71,6 +80,7 @@ private struct SettingsPanelSurface: View {
 
 struct SettingsView: View {
     @ObservedObject private var entitlements = PremiumEntitlementStore.shared
+    @ObservedObject private var updateCenter: AppStoreUpdateCenter
     @ObservedObject private var directory: DirectoryAccessStore
     @ObservedObject private var effectsStore: PhotoEffectsStore
     @StateObject private var photoFilterLifetime: PhotoFilterEditorLifetime
@@ -85,6 +95,7 @@ struct SettingsView: View {
     private var photoLUTStore: PhotoLUTStore { photoLUTEditor.store }
     @State private var showingPicker = false
     @State private var feedbackHint = false
+    @State private var updateCheckTask: Task<Void, Never>?
     #if DEBUG
     @State private var versionTaps = 0
     @State private var lastVersionTapAt: TimeInterval?
@@ -164,6 +175,7 @@ struct SettingsView: View {
          effectsDraft: Binding<PhotoEffectsSettings>,
          effectsHint: Binding<PhotoEffectsHint?>, dismissalRequested: Bool,
          photoLUTEditor: PhotoLUTEditorState? = nil, photoFilterSession: PhotoFilterEditorSession? = nil,
+         updateCenter: AppStoreUpdateCenter = .shared,
          popupMotionPaused: Bool = false, effectsOnly: Bool = false,
          effectPreviewInitialRotationQuarterTurns: Int = 0,
          requestTransferDirectoryAttention: Bool = false,
@@ -173,6 +185,7 @@ struct SettingsView: View {
          onContentHeightChange: @escaping (CGFloat) -> Void = { _ in },
          onShowPremium: @escaping () -> Void = {}, onPlayFireworks: @escaping () -> Void = {},
          onClose: (() -> Void)? = nil) {
+        _updateCenter = ObservedObject(wrappedValue: updateCenter)
         _photoLUTLifetime = StateObject(wrappedValue: PhotoLUTEditorLifetime(photoLUTEditor ?? PhotoLUTEditorState(role: .camera)))
         ownsPhotoFilterSession = photoFilterSession == nil
         _photoFilterLifetime = StateObject(wrappedValue: photoFilterSession.map(PhotoFilterEditorLifetime.init) ?? PhotoFilterEditorLifetime(store: effectsStore.np3Store, role: .transfer))
@@ -328,6 +341,7 @@ struct SettingsView: View {
         }
         .onChange(of: dismissalRequested) { closing in
             if closing {
+                updateCheckTask?.cancel(); updateCheckTask = nil
                 photoLUTEditor.close()
                 if settingsPage == .effects { commitEffectsDraft() }
                 if ownsPhotoFilterSession { photoFilterSession.end() }
@@ -347,7 +361,10 @@ struct SettingsView: View {
                 effectsDraft.selectedFilter = effectsDraft.rememberedBuiltinFilter
             }
         }
-        .onDisappear { if ownsPhotoFilterSession { photoFilterSession.end() } }
+        .onDisappear {
+            updateCheckTask?.cancel(); updateCheckTask = nil
+            if ownsPhotoFilterSession { photoFilterSession.end() }
+        }
         .coordinateSpace(name: "settings-panel")
         .animation(.timingCurve(0.2, 0.8, 0.2, 1, duration: 0.24), value: settingsPage)
         .onAppear {
@@ -485,47 +502,56 @@ struct SettingsView: View {
     }
 
     private var directoryCard: some View {
-        SettingsDirectoryAttentionCard(
-            borderColor: saveDestination == .folder && directory.directoryURL == nil
+        let missingDirectory = saveDestination == .folder && directory.directoryURL == nil
+        return SettingsDirectoryAttentionCard(
+            borderColor: missingDirectory
                 ? ZTransferColors.accentOrange.opacity(0.8)
                 : ZTransferColors.primaryText.opacity(0.10),
             active: directoryAttentionActive
         ) {
             destinationWheel
-            if saveDestination == .folder {
-                SettingsDivider()
-                HStack(spacing: 10) {
-                    Image(systemName: "location.fill").foregroundStyle(directory.directoryURL == nil ? ZTransferColors.accentOrange : .green)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(AppLocalized.resource("transfer_directory")).zTransferText(size: ZTransferMetrics.caption, weight: .semibold)
-                        Text(directory.directoryURL?.lastPathComponent ?? AppLocalized.resource(
-                            directoryAttentionActive ? "dir_please_set" : "dir_not_set"
-                        ))
-                        .zTransferText(size: ZTransferMetrics.caption,
-                                       weight: directoryAttentionActive ? .bold : .regular)
-                        .foregroundStyle(directory.directoryURL == nil
-                                         ? ZTransferColors.accentOrange : ZTransferColors.secondaryText)
-                        .lineLimit(1)
-                    }
-                    Spacer()
-                    Button { showingPicker = true } label: {
-                        Text(directory.directoryURL == nil ? AppLocalized.resource("choose_directory") : AppLocalized.resource("change_directory"))
-                            .zTransferText(size: ZTransferMetrics.caption, weight: .semibold)
-                            .lineLimit(1)
-                            .padding(.horizontal, 12)
-                            .frame(height: 30)
-                    }
-                    .buttonStyle(ZTransferGlassButtonStyle(cornerRadius: 12, panel: true))
+            PhotoEffectModuleSection(visible: saveDestination == .folder, spacing: 0) {
+                VStack(spacing: 0) {
+                    SettingsDivider()
+                    transferDirectoryRow
                 }
             }
             SettingsDivider()
-            HStack(spacing: 8) {
-                if saveDestination == .folder { storageModeWheel }
+            SettingsTransferWheelRow(showLeading: saveDestination == .folder, spacing: 8) {
+                storageModeWheel
+            } middle: {
                 autoTransferWheel
+            } trailing: {
                 ToggleWheel(label: AppLocalized.resource("defer_transfer_start"), isOn: $deferStart,
-                            disabled: saveDestination == .folder && directory.directoryURL == nil,
+                            disabled: missingDirectory,
                             labelColor: ZTransferColors.accentBlue)
             }
+        }
+    }
+
+    private var transferDirectoryRow: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "location.fill").foregroundStyle(directory.directoryURL == nil ? ZTransferColors.accentOrange : .green)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(AppLocalized.resource("transfer_directory")).zTransferText(size: ZTransferMetrics.caption, weight: .semibold)
+                Text(directory.directoryURL?.lastPathComponent ?? AppLocalized.resource(
+                    directoryAttentionActive ? "dir_please_set" : "dir_not_set"
+                ))
+                .zTransferText(size: ZTransferMetrics.caption,
+                               weight: directoryAttentionActive ? .bold : .regular)
+                .foregroundStyle(directory.directoryURL == nil
+                                 ? ZTransferColors.accentOrange : ZTransferColors.secondaryText)
+                .lineLimit(1)
+            }
+            Spacer()
+            Button { showingPicker = true } label: {
+                Text(directory.directoryURL == nil ? AppLocalized.resource("choose_directory") : AppLocalized.resource("change_directory"))
+                    .zTransferText(size: ZTransferMetrics.caption, weight: .semibold)
+                    .lineLimit(1)
+                    .padding(.horizontal, 12)
+                    .frame(height: 30)
+            }
+            .buttonStyle(ZTransferGlassButtonStyle(cornerRadius: 12, panel: true))
         }
     }
 
@@ -699,12 +725,13 @@ struct SettingsView: View {
             case .image: return AppLocalized.resource("photo_frame_image_watermark")
             }
         }()
+        let colorSummaryIsLut = settings.photoFilterEnabled && settings.colorEffectModule == .lut
         VStack(spacing: 8) {
-            HStack {
+            HStack(spacing: 0) {
                 Button(action: showEffectsSettings) {
                     HStack {
                         Text(AppLocalized.resource("photo_effects"))
-                            .font(.system(size: ZTransferMetrics.body, weight: .semibold))
+                            .zTransferTypography(.titleSmall, weight: .semibold)
                             .foregroundStyle(ZTransferColors.accentOrange)
                         Spacer()
                     }.contentShape(Rectangle())
@@ -717,15 +744,17 @@ struct SettingsView: View {
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(ZTransferColors.secondaryText)
                         .frame(width: 20, height: 20)
-                }.buttonStyle(.plain)
-                 .accessibilityLabel(AppLocalized.resource("photo_effects_open_editor"))
+                }
+                .buttonStyle(.plain)
+                .padding(.leading, 8)
+                .accessibilityLabel(AppLocalized.resource("photo_effects_open_editor"))
             }
-            Divider().opacity(0.35)
+            Divider().overlay(ZTransferColors.primaryText.opacity(0.10))
             Button(action: showEffectsSettings) {
-              HStack(spacing: 8) {
+              HStack(alignment: .top, spacing: 8) {
                 PhotoEffectsSummaryTile(
-                    accent: ZTransferColors.accentOrange,
-                    title: AppLocalized.resource("photo_filter"),
+                    accent: colorSummaryIsLut ? ZTransferColors.photoLUTAccent : ZTransferColors.accentBlue,
+                    title: colorSummaryIsLut ? "LUT" : AppLocalized.resource("photo_filter"),
                     values: [filterName] + (filterIntensity.map { [$0] } ?? []) + (settings.photoGrain.isEnabled ? [
                         AppLocalized.formattedResource("photo_grain_intensity_summary", ["%1$s": AppLocalized.resource(settings.photoGrain.style.localizationKey), "%2$d": String(settings.photoGrain.normalizedIntensity)]).replacingOccurrences(of: "%%", with: "%")
                     ] : [])
@@ -739,6 +768,7 @@ struct SettingsView: View {
                     ]
                 )
               }
+              .fixedSize(horizontal: false, vertical: true)
             }.buttonStyle(.plain)
              .accessibilityIdentifier("photo-effects-summary")
         }
@@ -786,22 +816,73 @@ struct SettingsView: View {
     }
 
     private func footerRow(compact: Bool) -> some View {
-        HStack(spacing: compact ? 2 : 8) {
-            VersionPlaque(text: versionPlaqueText, horizontalPadding: compact ? 4 : 8)
+        HStack(spacing: compact ? 2 : 6) {
+            VersionPlaque(text: versionPlaqueText, horizontalPadding: compact ? 4 : 8, dotSpacing: compact ? 3 : 5)
                 .fixedSize(horizontal: true, vertical: false)
                 #if DEBUG
+                .background(GeometryReader { proxy in
+                    Color.clear.preference(key: SettingsFooterFramesPreferenceKey.self,
+                                           value: ["version": proxy.frame(in: .named("settings-panel"))])
+                })
                 .contentShape(Rectangle())
                 .onTapGesture(perform: handleVersionTap)
                 #endif
-            Spacer(minLength: 0)
+            Spacer(minLength: compact ? 0 : 4)
+            SettingsFooterButton(
+                AppLocalized.resource(updateCenter.isCheckingManually ? "checking_update" : "check_update"),
+                compact: compact,
+                action: handleCheckUpdateTap
+            )
+            .disabled(updateCenter.isCheckingManually)
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityIdentifier("settings-check-update")
+            #if DEBUG
+            .background(GeometryReader { proxy in
+                Color.clear.preference(key: SettingsFooterFramesPreferenceKey.self,
+                                       value: ["update": proxy.frame(in: .named("settings-panel"))])
+            })
+            #endif
             // User-approved iOS addition (2026-10-21): always one row to the
             // left of feedback. Narrow layouts reduce gaps/padding, not text.
             AppLegalLinks(compactSpacing: compact)
                 .fixedSize(horizontal: true, vertical: false)
-            SettingsFooterButton(AppLocalized.resource("feedback")) {
+                #if DEBUG
+                .background(GeometryReader { proxy in
+                    Color.clear.preference(key: SettingsFooterFramesPreferenceKey.self,
+                                           value: ["legal": proxy.frame(in: .named("settings-panel"))])
+                })
+                #endif
+            SettingsFooterButton(AppLocalized.resource("feedback"), compact: compact) {
                 UIPasteboard.general.string = "953000922"; feedbackHint = true
             }
             .fixedSize(horizontal: true, vertical: false)
+            .accessibilityIdentifier("settings-feedback")
+            #if DEBUG
+            .background(GeometryReader { proxy in
+                Color.clear.preference(key: SettingsFooterFramesPreferenceKey.self,
+                                       value: ["feedback": proxy.frame(in: .named("settings-panel"))])
+            })
+            #endif
+        }
+    }
+
+    static func manualUpdateHintResource(for verdict: AppStoreUpdateVerdict) -> String? {
+        switch verdict {
+        case .newer: nil
+        case .current: "update_latest"
+        case .unavailable: "update_check_failed"
+        }
+    }
+
+    private func handleCheckUpdateTap() {
+        guard !updateCenter.isCheckingManually else { return }
+        updateCheckTask?.cancel()
+        updateCheckTask = Task { @MainActor in
+            let verdict = await updateCenter.checkManually()
+            guard !Task.isCancelled, !dismissalRequested else { return }
+            if let resource = Self.manualUpdateHintResource(for: verdict) {
+                effectsHint = .init(resource: resource)
+            }
         }
     }
 
@@ -838,23 +919,25 @@ private struct PhotoEffectsSummaryTile: View {
     let values: [String]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 1) {
             Text(title)
-                .font(.system(size: ZTransferMetrics.caption, weight: .semibold))
+                .zTransferTypography(.labelSmall, weight: .semibold)
                 .foregroundStyle(accent)
+                .lineLimit(1)
+                .padding(.bottom, 2)
             ForEach(Array(values.enumerated()), id: \.offset) { _, value in
                 Text(value)
-                    .zTransferText(size: ZTransferMetrics.caption)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
+                    .zTransferTypography(.bodySmall, weight: .regular)
+                    .foregroundStyle(ZTransferColors.secondaryText)
+                    .lineLimit(2)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
-        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(.horizontal, 9)
         .padding(.vertical, 7)
-        .background(accent.opacity(0.075), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(accent.opacity(0.07), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .stroke(accent.opacity(0.28), lineWidth: 1))
+            .stroke(accent.opacity(0.18), lineWidth: 1))
     }
 }
 
@@ -941,7 +1024,8 @@ private struct SettingsCard<Content: View>: View {
             .padding(12)
             .background(RoundedRectangle(cornerRadius: 14).fill(ZTransferColors.primaryText.opacity(0.04)))
             .overlay(RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(borderColor ?? (scheme == .dark ? .white.opacity(0.15) : .black.opacity(0.10)), lineWidth: 1))
+                .strokeBorder(borderColor ?? (scheme == .dark ? .white.opacity(0.15) : .black.opacity(0.10)), lineWidth: 1)
+                .animation(ZTransferMotion.inlineExpansion, value: borderColor))
             .overlay {
                 if let attentionColor {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -987,18 +1071,164 @@ private struct SettingsDivider: View {
     }
 }
 
+private struct SettingsTransferWheelRow<Leading: View, Middle: View, Trailing: View>: View {
+    let showLeading: Bool
+    let spacing: CGFloat
+    let leading: Leading
+    let middle: Middle
+    let trailing: Trailing
+    @State private var mounted: Bool
+    @State private var progress: CGFloat
+    @State private var opacity: Double
+
+    init(showLeading: Bool, spacing: CGFloat = 8,
+         @ViewBuilder leading: () -> Leading,
+         @ViewBuilder middle: () -> Middle,
+         @ViewBuilder trailing: () -> Trailing) {
+        self.showLeading = showLeading
+        self.spacing = spacing
+        self.leading = leading()
+        self.middle = middle()
+        self.trailing = trailing()
+        _mounted = State(initialValue: showLeading)
+        _progress = State(initialValue: showLeading ? 1 : 0)
+        _opacity = State(initialValue: showLeading ? 1 : 0)
+    }
+
+    var body: some View {
+        SettingsTransferWheelRowAnimated(
+            progress: progress,
+            spacing: spacing,
+            leadingMounted: mounted || showLeading,
+            leadingInteractive: showLeading,
+            leadingOpacity: opacity,
+            leading: leading,
+            middle: middle,
+            trailing: trailing
+        )
+        .onChange(of: showLeading) { visible in
+            if visible { mounted = true }
+            withAnimation(ZTransferMotion.inlineExpansion) { progress = visible ? 1 : 0 }
+            withAnimation(.timingCurve(0.4, 0, 0.2, 1, duration: 0.2)) { opacity = visible ? 1 : 0 }
+        }
+        .task(id: showLeading) {
+            guard !showLeading, mounted else { return }
+            do { try await Task.sleep(for: .milliseconds(240)) } catch { return }
+            guard !Task.isCancelled else { return }
+            mounted = false
+        }
+    }
+}
+
+private struct SettingsTransferWheelRowAnimated<Leading: View, Middle: View, Trailing: View>: View, Animatable {
+    var progress: CGFloat
+    let spacing: CGFloat
+    let leadingMounted: Bool
+    let leadingInteractive: Bool
+    var leadingOpacity: Double
+    let leading: Leading
+    let middle: Middle
+    let trailing: Trailing
+
+    nonisolated var animatableData: AnimatablePair<CGFloat, Double> {
+        get { AnimatablePair(progress, leadingOpacity) }
+        set { progress = newValue.first; leadingOpacity = newValue.second }
+    }
+
+    var body: some View {
+        let clamped = min(1, max(0, progress))
+        SettingsTransferWheelRowLayout(leadingProgress: clamped, spacing: spacing) {
+            if leadingMounted {
+                leading
+                    .mask(alignment: .leading) {
+                        Rectangle().scaleEffect(x: max(0.0001, clamped), y: 1, anchor: .leading)
+                    }
+                    .opacity(min(1, max(0, leadingOpacity)))
+                    .allowsHitTesting(leadingInteractive)
+                    .accessibilityHidden(!leadingInteractive)
+            }
+            middle
+            trailing
+        }
+    }
+}
+
+/// Smoothly interpolates the transfer wheel row between 2 equal wheels
+/// (photo library) and 3 equal wheels (selected folder). The leading wheel
+/// keeps its full 1/3 width while masked so its label never squashes or wraps.
+struct SettingsTransferWheelRowLayout: Layout {
+    var leadingProgress: CGFloat
+    var spacing: CGFloat = 8
+
+    struct Metrics: Equatable {
+        let origins: [CGFloat]
+        let widths: [CGFloat]
+    }
+
+    func rowMetrics(totalWidth: CGFloat, count: Int) -> Metrics {
+        let p = min(1, max(0, leadingProgress))
+        if count == 3 {
+            let slot3 = max(0, (totalWidth - 2 * spacing) / 3)
+            let visibleLeading = slot3 * p
+            let leadingGap = spacing * p
+            let otherWidth = max(0, (totalWidth - visibleLeading - leadingGap - spacing) / 2)
+            let middleX = visibleLeading + leadingGap
+            let trailingX = middleX + otherWidth + spacing
+            return Metrics(
+                origins: [0, middleX, trailingX],
+                widths: [slot3, otherWidth, otherWidth]
+            )
+        }
+        let gaps = CGFloat(max(0, count - 1)) * spacing
+        let itemWidth = count > 0 ? max(0, (totalWidth - gaps) / CGFloat(count)) : 0
+        let origins = (0..<count).map { CGFloat($0) * (itemWidth + spacing) }
+        return Metrics(origins: origins, widths: Array(repeating: itemWidth, count: count))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard !subviews.isEmpty else { return .zero }
+        let width = proposal.width ?? subviews.reduce(CGFloat(max(0, subviews.count - 1)) * spacing) {
+            $0 + $1.sizeThatFits(.unspecified).width
+        }
+        let metrics = rowMetrics(totalWidth: max(0, width), count: subviews.count)
+        let maxHeight = subviews.enumerated().reduce(CGFloat(0)) { current, item in
+            let subviewWidth = item.offset < metrics.widths.count ? metrics.widths[item.offset] : 0
+            let size = item.element.sizeThatFits(ProposedViewSize(width: subviewWidth, height: proposal.height))
+            return max(current, size.height)
+        }
+        return CGSize(width: width, height: maxHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard !subviews.isEmpty else { return }
+        let metrics = rowMetrics(totalWidth: max(0, bounds.width), count: subviews.count)
+        for (index, subview) in subviews.enumerated() where index < metrics.origins.count {
+            let x = bounds.minX + metrics.origins[index]
+            subview.place(
+                at: CGPoint(x: x, y: bounds.minY),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: metrics.widths[index], height: bounds.height)
+            )
+        }
+    }
+}
+
 private struct SettingsFooterButton: View {
     let title: String
+    var compact = false
     let action: () -> Void
-    init(_ title: String, action: @escaping () -> Void) {
+    init(_ title: String, compact: Bool = false, action: @escaping () -> Void) {
         self.title = title
+        self.compact = compact
         self.action = action
     }
     var body: some View {
         Button(action: action) {
             Text(title)
-                .zTransferText(size: ZTransferMetrics.caption, weight: .semibold)
-                .padding(.horizontal, 10)
+                .font(.system(size: compact ? 11 : ZTransferTypography.labelMedium.size, weight: .medium))
+                .foregroundStyle(ZTransferColors.primaryText)
+                .lineLimit(1)
+                .padding(.horizontal, compact ? 4 : 10)
                 .frame(height: 28)
         }
         .buttonStyle(ZTransferGlassButtonStyle(cornerRadius: 14))
@@ -1008,8 +1238,9 @@ private struct SettingsFooterButton: View {
 private struct VersionPlaque: View {
     let text: String
     var horizontalPadding: CGFloat = 8
+    var dotSpacing: CGFloat = 5
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: dotSpacing) {
             Circle().fill(ZTransferColors.secondaryText.opacity(0.42)).frame(width: 3, height: 3)
             Text(text).zTransferTypography(.labelSmall, weight: .medium)
                 .foregroundStyle(ZTransferColors.secondaryText.opacity(0.82))

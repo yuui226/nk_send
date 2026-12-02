@@ -1469,6 +1469,11 @@ enum AndroidLocalization {
         "remote_self_timer_seconds": ["en": "%1$ds", "zh": "%1$d秒", "hant": "%1$d秒"],
         "remote_tool_self_timer": ["en": "Self-timer", "zh": "延时拍照", "hant": "延時拍照"],
         "reset_filters": ["en": "Reset filters", "zh": "重置筛选", "hant": "重設篩選"],
+        "camera_rejected_response": ["en": "Camera refused to respond", "zh": "相机已拒绝响应", "hant": "相機已拒絕回應"],
+        "camera_error_busy_hint": ["en": "Camera is busy with another task. Please retry shortly.", "zh": "相机正在处理其他操作，请稍后重试", "hant": "相機正在處理其他操作，請稍後重試"],
+        "camera_error_storage_hint": ["en": "Check the camera memory card and retry.", "zh": "请检查相机存储卡状态后重试", "hant": "請檢查相機記憶卡狀態後重試"],
+        "camera_error_rejected_hint": ["en": "Check the camera mode or reconnect and retry.", "zh": "请检查相机当前模式或重新连接后重试", "hant": "請檢查相機目前模式或重新連線後重試"],
+        "camera_error_code_format": ["en": "Error code %1$s", "zh": "错误码 %1$s", "hant": "錯誤碼 %1$s"],
     ]
     static let hant: [String: String] = [
         "%1$d": "%1$d",

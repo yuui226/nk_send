@@ -638,3 +638,13 @@
 "sta_camera_refused_repair" = "相机拒绝连接，请在相机上新建网络配置并重新配对。";
 
 "tip_sta_no_mobile_data" = "传图不消耗手机流量";
+
+"camera_rejected_response" = "相机已拒绝响应";
+
+"camera_error_busy_hint" = "相机正在处理其他操作，请稍后重试";
+
+"camera_error_storage_hint" = "请检查相机存储卡状态后重试";
+
+"camera_error_rejected_hint" = "请检查相机当前模式或重新连接后重试";
+
+"camera_error_code_format" = "错误码 %1$s";

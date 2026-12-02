@@ -21,8 +21,11 @@ struct PhotoEffectsSwitchMotion {
     mutating func advance(_ nanos: Int64) {
         position.advance(frameNanos: nanos); track.advance(nanos); thumb.advance(nanos)
     }
+    /// Center of the 22pt thumb inside the 56×32 control. The 48×28 track is
+    /// centered, with a 3pt inset, so the thumb travels 20pt.
     func thumbCenterX(rightToLeft: Bool) -> CGFloat {
-        10 + 16 * CGFloat(rightToLeft ? 1 - position.value : position.value)
+        let progress = rightToLeft ? 1 - position.value : position.value
+        return 18 + 20 * CGFloat(progress)
     }
 }
 
@@ -77,13 +80,18 @@ struct PhotoEffectsMasterSwitch: View {
             ZTransferHaptics.shared.play(.toggle)
             onCheckedChange(!checked)
         } label: {
-            Canvas { context, _ in
-                context.fill(Path(roundedRect: CGRect(x: 0, y: 0, width: 36, height: 20), cornerRadius: 10), with: .color(color(motion.track.value)))
+            Canvas { context, size in
+                let track = CGRect(x: (size.width - 48) / 2, y: (size.height - 28) / 2, width: 48, height: 28)
+                context.fill(Path(roundedRect: track, cornerRadius: 14), with: .color(color(motion.track.value)))
+                context.stroke(Path(roundedRect: track, cornerRadius: 14),
+                               with: .color(ZTransferColors.primaryText.opacity(0.10 * Double(1 - motion.position.value))), lineWidth: 0.75)
                 let center = motion.thumbCenterX(rightToLeft: layoutDirection == .rightToLeft)
-                context.fill(Path(ellipseIn: CGRect(x: center - 7, y: 3, width: 14, height: 14)), with: .color(color(motion.thumb.value)))
+                let thumb = CGRect(x: center - 11, y: track.minY + 3, width: 22, height: 22)
+                context.fill(Path(ellipseIn: thumb.offsetBy(dx: 0, dy: 0.75)),
+                             with: .color(.black.opacity(scheme == .dark ? 0.18 : 0.10)))
+                context.fill(Path(ellipseIn: thumb), with: .color(color(motion.thumb.value)))
             }
-            .frame(width: 36, height: 20)
-            .frame(width: 48, height: 32)
+            .frame(width: 56, height: 32)
             .contentShape(RoundedRectangle(cornerRadius: 16))
         }
         .buttonStyle(.plain)

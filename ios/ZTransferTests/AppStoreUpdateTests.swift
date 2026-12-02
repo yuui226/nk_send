@@ -237,6 +237,296 @@ final class AppStoreUpdateTests: XCTestCase {
         return defaults
     }
 
+    func testManualCheckBypassesDailyGateCoalescesDuplicatesAndReportsVerdicts() async {
+        let calendar = shanghaiCalendar()
+        let name = uniqueSuite()
+        let defaults = isolatedDefaults(name: name)
+        defer { defaults.removePersistentDomain(forName: name) }
+        let clock = MutableDate(calendar.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 9))!)
+        AppStoreUpdateLookup.recordSuccess(clock.date, in: defaults)
+
+        let fetches = FetchCount()
+        let store = MutableStoreVersion("2.10")
+        let gate = ManualCheckGate()
+        let updateCenter = AppStoreUpdateCenter(
+            defaults: defaults,
+            now: { clock.date },
+            calendar: calendar,
+            installedVersion: { "2.09" },
+            fetchVersion: {
+                fetches.increment()
+                await gate.waitIfArmed()
+                return store.value
+            },
+            allowsAutomaticCheck: { false }
+        )
+
+        // Coalesce concurrent taps even when daily automatic check already succeeded
+        // and automatic launch checks are disabled.
+        gate.arm()
+        async let first = updateCenter.checkManually()
+        async let second = updateCenter.checkManually()
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertTrue(updateCenter.isCheckingManually)
+        gate.release()
+        let (v1, v2) = await (first, second)
+        XCTAssertEqual(v1, .newer("2.10"))
+        XCTAssertEqual(v2, .newer("2.10"))
+        XCTAssertEqual(fetches.value, 1)
+        XCTAssertEqual(updateCenter.offeredVersion, "2.10")
+        XCTAssertFalse(updateCenter.isCheckingManually)
+
+        // Dismissing and tapping Update again on the same day still offers the prompt.
+        updateCenter.dismiss()
+        XCTAssertNil(updateCenter.offeredVersion)
+        let again = await updateCenter.checkManually()
+        XCTAssertEqual(again, .newer("2.10"))
+        XCTAssertEqual(updateCenter.offeredVersion, "2.10")
+        XCTAssertEqual(fetches.value, 2)
+
+        // Up-to-date clears prompt eligibility and returns .current.
+        updateCenter.dismiss()
+        store.value = "2.09"
+        let current = await updateCenter.checkManually()
+        XCTAssertEqual(current, .current)
+        XCTAssertNil(updateCenter.offeredVersion)
+
+        // Unreachable check returns .unavailable without touching lastSuccess on a fresh store.
+        let failName = uniqueSuite()
+        let failDefaults = isolatedDefaults(name: failName)
+        defer { failDefaults.removePersistentDomain(forName: failName) }
+        let failCenter = AppStoreUpdateCenter(
+            defaults: failDefaults,
+            now: { clock.date },
+            calendar: calendar,
+            installedVersion: { "2.09" },
+            fetchVersion: { nil },
+            allowsAutomaticCheck: { false }
+        )
+        let failed = await failCenter.checkManually()
+        XCTAssertEqual(failed, .unavailable)
+        XCTAssertNil(failCenter.offeredVersion)
+        XCTAssertNil(AppStoreUpdateLookup.lastSuccess(in: failDefaults))
+
+        // Cancelling an in-flight manual check leaves offeredVersion nil and clears busy state.
+        store.value = "2.11"
+        gate.arm()
+        let cancelTask = Task { @MainActor in await updateCenter.checkManually() }
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertTrue(updateCenter.isCheckingManually)
+        cancelTask.cancel()
+        gate.release()
+        let cancelledVerdict = await cancelTask.value
+        XCTAssertEqual(cancelledVerdict, .unavailable)
+        XCTAssertNil(updateCenter.offeredVersion)
+        XCTAssertFalse(updateCenter.isCheckingManually)
+    }
+
+    func testTransferSaveFolderCopyMatchesRequestedWording() {
+        let folder = IOSLocalization.byResource["transfer_save_folder"]
+        XCTAssertEqual(folder?["zh"], "保存到指定文件夹")
+        XCTAssertEqual(folder?["hant"], "儲存到指定資料夾")
+        XCTAssertEqual(folder?["en"], "Selected folder")
+        let summary = IOSLocalization.byResource["transfer_save_destination_summary"]
+        XCTAssertTrue(summary?["zh"]?.contains("保存到指定文件夹") == true)
+        XCTAssertTrue(summary?["hant"]?.contains("儲存到指定資料夾") == true)
+        XCTAssertTrue(summary?["en"]?.contains("Selected folder") == true)
+    }
+
+    func testSettingsTransferWheelRowLayoutInterpolatesTwoAndThreeColumnsSmoothly() {
+        let layout = SettingsTransferWheelRowLayout(leadingProgress: 0, spacing: 8)
+        let collapsed = layout.rowMetrics(totalWidth: 300, count: 3)
+        let slot3 = (300.0 - 16.0) / 3.0
+        XCTAssertEqual(collapsed.widths[0], slot3, accuracy: 0.001)
+        XCTAssertEqual(collapsed.origins[1], 0, accuracy: 0.001)
+        XCTAssertEqual(collapsed.widths[1], 146, accuracy: 0.001)
+        XCTAssertEqual(collapsed.origins[2], 154, accuracy: 0.001)
+        XCTAssertEqual(collapsed.widths[2], 146, accuracy: 0.001)
+
+        var previousOtherWidth = collapsed.widths[1]
+        for progress in [CGFloat(0.25), 0.5, 0.75, 1.0] {
+            let step = SettingsTransferWheelRowLayout(leadingProgress: progress, spacing: 8)
+                .rowMetrics(totalWidth: 300, count: 3)
+            XCTAssertEqual(step.widths[0], slot3, accuracy: 0.001, "Leading wheel keeps full 1/3 width while revealed")
+            let visibleLeading = slot3 * progress
+            XCTAssertEqual(step.origins[1], visibleLeading + 8 * progress, accuracy: 0.001)
+            XCTAssertEqual(step.origins[2] + step.widths[2], 300, accuracy: 0.001)
+            XCTAssertLessThan(step.widths[1], previousOtherWidth)
+            previousOtherWidth = step.widths[1]
+        }
+
+        let expanded = SettingsTransferWheelRowLayout(leadingProgress: 1, spacing: 8)
+            .rowMetrics(totalWidth: 300, count: 3)
+        XCTAssertEqual(expanded.widths[1], slot3, accuracy: 0.001)
+        XCTAssertEqual(expanded.widths[2], slot3, accuracy: 0.001)
+    }
+
+    func testSettingsViewSaveDestinationAnimatesHeightSmoothlyInBothDirections() async throws {
+        let previousDestination = UserDefaults.standard.object(forKey: TransferSaveDestination.persistenceKey)
+        defer {
+            if let previousDestination {
+                UserDefaults.standard.set(previousDestination, forKey: TransferSaveDestination.persistenceKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: TransferSaveDestination.persistenceKey)
+            }
+        }
+        TransferSaveDestination.photoLibrary.save()
+
+        let suite = uniqueSuite()
+        let defaults = isolatedDefaults(name: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let effectsStore = PhotoEffectsStore(defaults: defaults)
+        let directoryStore = DirectoryAccessStore(defaults: defaults)
+        var draft = PhotoEffectsSettings()
+        var hint: PhotoEffectsHint?
+        var heights: [CGFloat] = []
+
+        let view = SettingsView(
+            showPhotoEffectsEntry: true,
+            effectsStore: effectsStore,
+            directory: directoryStore,
+            effectsDraft: Binding(get: { draft }, set: { draft = $0 }),
+            effectsHint: Binding(get: { hint }, set: { hint = $0 }),
+            dismissalRequested: false,
+            onContentHeightChange: { heights.append($0) }
+        )
+        .frame(width: 366, height: 760, alignment: .top)
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKey = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let controller = UIHostingController(rootView: view)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previousKey?.makeKey() }
+        controller.view.layoutIfNeeded()
+
+        try await Task.sleep(for: .milliseconds(120))
+        let baseHeight = try XCTUnwrap(heights.last)
+        heights.removeAll()
+
+        // Expand: photoLibrary -> folder
+        TransferSaveDestination.folder.save()
+        try await Task.sleep(for: .milliseconds(360))
+        let expandedHeight = try XCTUnwrap(heights.last)
+        XCTAssertGreaterThan(expandedHeight, baseHeight + 20)
+        let expandIntermediates = heights.filter { $0 > baseHeight + 1 && $0 < expandedHeight - 1 }
+        XCTAssertGreaterThanOrEqual(expandIntermediates.count, 2,
+                                    "Expected smooth intermediate heights when expanding, got \(heights)")
+        for index in 1..<heights.count {
+            XCTAssertGreaterThanOrEqual(heights[index], heights[index - 1] - 0.5)
+        }
+
+        // Collapse: folder -> photoLibrary
+        heights.removeAll()
+        TransferSaveDestination.photoLibrary.save()
+        try await Task.sleep(for: .milliseconds(360))
+        let collapsedHeight = try XCTUnwrap(heights.last)
+        XCTAssertEqual(collapsedHeight, baseHeight, accuracy: 1.5)
+        let collapseIntermediates = heights.filter { $0 < expandedHeight - 1 && $0 > collapsedHeight + 1 }
+        XCTAssertGreaterThanOrEqual(collapseIntermediates.count, 2,
+                                    "Expected smooth intermediate heights when collapsing, got \(heights)")
+        for index in 1..<heights.count {
+            XCTAssertLessThanOrEqual(heights[index], heights[index - 1] + 0.5)
+        }
+    }
+
+    func testSettingsFooterHasUpdateLeftOfLegalAndTriggersPromptOrHintBubble() async throws {
+        let previousLanguage = UserDefaults.standard.string(forKey: "app_language")
+        defer {
+            if let previousLanguage { UserDefaults.standard.set(previousLanguage, forKey: "app_language") }
+            else { UserDefaults.standard.removeObject(forKey: "app_language") }
+        }
+
+        let suite = uniqueSuite()
+        let defaults = isolatedDefaults(name: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let effectsStore = PhotoEffectsStore(defaults: defaults)
+        let directoryStore = DirectoryAccessStore(defaults: defaults)
+        let storeVersion = MutableStoreVersion("2.09")
+        let updateCenter = AppStoreUpdateCenter(
+            defaults: defaults,
+            installedVersion: { "2.09" },
+            fetchVersion: { storeVersion.value },
+            allowsAutomaticCheck: { false }
+        )
+        let legal = AppLegalLinksConfiguration(infoDictionary: [
+            "ZTransferPrivacyPolicyURL": "https://example.com/privacy",
+            "ZTransferTermsOfUseURL": "https://example.com/terms",
+        ])
+
+        for language in ["zh-Hans", "en"] {
+            UserDefaults.standard.set(language, forKey: "app_language")
+            var draft = PhotoEffectsSettings()
+            var hint: PhotoEffectsHint?
+            var frames: [String: CGRect] = [:]
+            let panelWidth: CGFloat = 351 // 375pt iPhone SE minus 24pt horizontal overlay inset
+
+            let view = SettingsView(
+                showPhotoEffectsEntry: false,
+                effectsStore: effectsStore,
+                directory: directoryStore,
+                effectsDraft: Binding(get: { draft }, set: { draft = $0 }),
+                effectsHint: Binding(get: { hint }, set: { hint = $0 }),
+                dismissalRequested: false,
+                updateCenter: updateCenter
+            )
+            .environment(\.appLegalLinksConfiguration, legal)
+            .onPreferenceChange(SettingsFooterFramesPreferenceKey.self) { frames = $0 }
+            .frame(width: panelWidth, height: 700, alignment: .top)
+
+            let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let previousKey = scene.windows.first(where: \.isKeyWindow)
+            let window = UIWindow(windowScene: scene)
+            window.frame = CGRect(x: 0, y: 0, width: 375, height: 812)
+            let controller = UIHostingController(rootView: view)
+            window.rootViewController = controller
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true; window.rootViewController = nil; previousKey?.makeKey() }
+            controller.view.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(120))
+
+            let versionFrame = try XCTUnwrap(frames["version"], "Missing version frame for \(language)")
+            let updateFrame = try XCTUnwrap(frames["update"], "Missing update frame for \(language)")
+            let legalFrame = try XCTUnwrap(frames["legal"], "Missing legal frame for \(language)")
+            let feedbackFrame = try XCTUnwrap(frames["feedback"], "Missing feedback frame for \(language)")
+
+            XCTAssertLessThan(versionFrame.maxX, updateFrame.minX, "Version sits left of Update (\(language))")
+            XCTAssertLessThan(updateFrame.maxX, legalFrame.minX, "Update must sit left of Privacy/Terms (\(language))")
+            XCTAssertLessThan(legalFrame.maxX, feedbackFrame.minX, "Legal sits left of Feedback (\(language))")
+            XCTAssertEqual(updateFrame.midY, legalFrame.midY, accuracy: 1.5, "Footer pills share one row (\(language))")
+            XCTAssertEqual(legalFrame.midY, feedbackFrame.midY, accuracy: 1.5, "Footer pills share one row (\(language))")
+            XCTAssertEqual(updateFrame.height, 28, accuracy: 1, "Footer pill height stays 28pt (\(language))")
+            XCTAssertEqual(feedbackFrame.height, 28, accuracy: 1, "Footer pill height stays 28pt (\(language))")
+            XCTAssertLessThanOrEqual(feedbackFrame.maxX, panelWidth - 15.5,
+                                     "All 4 buttons must fit in 375pt viewport without clipping (\(language))")
+        }
+
+        // Verify manual update check routing for all three outcomes:
+        // 1. Up-to-date -> generic hint bubble with update_latest, no prompt
+        storeVersion.value = "2.09"
+        let currentVerdict = await updateCenter.checkManually()
+        XCTAssertEqual(currentVerdict, .current)
+        XCTAssertEqual(SettingsView.manualUpdateHintResource(for: currentVerdict), "update_latest")
+        XCTAssertNil(updateCenter.offeredVersion)
+
+        // 2. Newer version -> offers update prompt, no hint bubble
+        storeVersion.value = "2.10"
+        let newerVerdict = await updateCenter.checkManually()
+        XCTAssertEqual(newerVerdict, .newer("2.10"))
+        XCTAssertNil(SettingsView.manualUpdateHintResource(for: newerVerdict))
+        XCTAssertEqual(updateCenter.offeredVersion, "2.10")
+
+        // 3. Unreachable -> shows update_check_failed hint, no prompt
+        updateCenter.dismiss()
+        storeVersion.value = nil
+        let failedVerdict = await updateCenter.checkManually()
+        XCTAssertEqual(failedVerdict, .unavailable)
+        XCTAssertEqual(SettingsView.manualUpdateHintResource(for: failedVerdict), "update_check_failed")
+        XCTAssertNil(updateCenter.offeredVersion)
+    }
+
     private func center(
         defaults: UserDefaults,
         clock: MutableDate,
@@ -387,6 +677,51 @@ private final class MutableDate: @unchecked Sendable {
 private final class MutableVersion: @unchecked Sendable {
     var value: String
     init(_ value: String) { self.value = value }
+}
+
+private final class MutableStoreVersion: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: String?
+    init(_ value: String?) { self.storage = value }
+    var value: String? {
+        get { lock.withLock { storage } }
+        set { lock.withLock { storage = newValue } }
+    }
+}
+
+private final class ManualCheckGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var armed = false
+    private var continuations: [CheckedContinuation<Void, Never>] = []
+
+    func arm() {
+        lock.withLock { armed = true }
+    }
+
+    func waitIfArmed() async {
+        let shouldWait = lock.withLock { armed }
+        guard shouldWait else { return }
+        await withCheckedContinuation { continuation in
+            let resumeImmediately: Bool = lock.withLock {
+                if armed {
+                    continuations.append(continuation)
+                    return false
+                }
+                return true
+            }
+            if resumeImmediately { continuation.resume() }
+        }
+    }
+
+    func release() {
+        let waiting: [CheckedContinuation<Void, Never>] = lock.withLock {
+            armed = false
+            let pending = continuations
+            continuations.removeAll()
+            return pending
+        }
+        for continuation in waiting { continuation.resume() }
+    }
 }
 
 private final class FetchCount: @unchecked Sendable {

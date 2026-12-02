@@ -6,6 +6,64 @@ import UIKit
 
 /// Android DisconnectedCameraPresentationTest.kt; protocol state remains separate.
 final class CameraConnectionPresentationTests: XCTestCase {
+    func testCameraErrorPresentationClassifiesUSBPowerOffAsDisconnectedWithoutRawSwiftErrors() {
+        let disconnectErrors: [Error] = [
+            PTPSessionError.invalidResponse,
+            PTPSessionError.unexpectedResponseType(.data),
+            PTPSessionError.timeout,
+            PTPSessionError.invalidated,
+            CameraTransportError.disconnected,
+            CameraTransportError.unavailable,
+            CameraTransportError.timeout,
+            CameraRepositoryError.transportLost,
+        ]
+        for error in disconnectErrors {
+            let failure = CameraErrorPresentation.classify(error, mode: .usb)
+            XCTAssertTrue(failure.isDisconnected, "Expected transport loss for \(error)")
+            XCTAssertEqual(failure.title, AppLocalized.resource("usb_connection_lost"))
+            XCTAssertEqual(failure.message, AppLocalized.resource("reconnect_camera_usb"))
+            XCTAssertNil(failure.code)
+            XCTAssertFalse(failure.compactMessage.contains("PTPSessionError"))
+            XCTAssertFalse(failure.compactMessage.contains("ZTransfer."))
+        }
+
+        let busy = CameraErrorPresentation.classify(PTPSessionError.responseCode(0x2019), mode: .usb)
+        XCTAssertFalse(busy.isDisconnected)
+        XCTAssertEqual(busy.title, AppLocalized.resource("ptp_device_busy"))
+        XCTAssertEqual(busy.message, AppLocalized.resource("camera_error_busy_hint"))
+        XCTAssertEqual(busy.code, "PTP 0x2019")
+
+        let rejected = CameraErrorPresentation.classify(PTPSessionError.responseCode(0x2002), mode: .ap)
+        XCTAssertFalse(rejected.isDisconnected)
+        XCTAssertEqual(rejected.title, AppLocalized.resource("camera_rejected_response"))
+        XCTAssertFalse(rejected.compactMessage.contains("PTPSessionError"))
+    }
+
+    @MainActor
+    func testPhotoListViewModelRoutesUSBPowerOffPTPSessionErrorToTransportLost() async throws {
+        var losses = 0
+        let model = PhotoListViewModel(scanCatalog: { _, _, _, _, _ in
+            throw PTPSessionError.unexpectedResponseType(.event)
+        }, setRemoteGate: { _ in }, presentationMode: .usb, onTransportLost: { losses += 1 })
+        model.load()
+        for _ in 0..<200 where model.isLoadingFiles { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(losses, 1)
+        if case let .failed(failure) = model.loadState {
+            XCTAssertTrue(failure.isDisconnected)
+            XCTAssertEqual(failure.title, AppLocalized.resource("usb_connection_lost"))
+            XCTAssertEqual(failure.message, AppLocalized.resource("reconnect_camera_usb"))
+        } else {
+            XCTFail("Expected disconnected failure state, got \(model.loadState)")
+        }
+    }
+
+    func testExplicitJpegOrientationDoesNotFabricateOneWhenTagAbsent() {
+        // Minimal JPEG SOI + SOS + EOI without EXIF segment.
+        let bareJpeg = Data([0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x02, 0xFF, 0xD9])
+        XCTAssertNil(parseJpegExplicitOrientation(bareJpeg))
+        XCTAssertEqual(parseJpegCropOrientation(bareJpeg), 1)
+    }
+
     func testCompactConnectionSceneReservesGPSPanelBeforeExpansion() {
         let layout = ConnectionLayout(size: CGSize(width: 375, height: 647))
         // A 240 pt GPS footprint includes its 50 pt entry and real detail

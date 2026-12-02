@@ -2772,7 +2772,11 @@ actor CameraRepository {
                     PreviewPhotoDelete.isDualCardBackupCopy(files[$0], file)
                 }) {
                     let old = files[position]
-                    let merged = mergeCameraStorageMembership(old, file)
+                    // When STA direct storage layout is unreliable (cross-slot overlap),
+                    // Android leaves storageIds empty and never merges backupCopies.
+                    let merged = (directReader != nil && !directStorageLayoutReliable)
+                        ? old
+                        : mergeCameraStorageMembership(old, file)
                     if merged != old {
                         files[position] = merged
                         if let pendingIndex = batch.firstIndex(where: { $0.id == old.id }) {
@@ -3020,14 +3024,14 @@ actor CameraRepository {
     }
 
     private func previewDeleteTargetIssue(_ target: PreviewPhotoDeleteTarget) -> String? {
-        if directReader != nil && !directStorageLayoutReliable {
-            return "storage-count=0"
-        }
         guard cachedDeviceInfo?.operations.contains(PreviewPhotoDelete.operation) == true else {
             return "delete-operation-not-advertised"
         }
         guard target.epoch == photoDeleteEpoch, photoDeleteFileEpochs[target.file.id] == target.epoch else {
             return "catalog-epoch-changed"
+        }
+        if directReader != nil && !directStorageLayoutReliable {
+            return "storage-count=0"
         }
         if let issue = PreviewPhotoDelete.targetIssue(target.file, directSTA: directReader != nil) {
             return issue
@@ -3070,6 +3074,7 @@ actor CameraRepository {
         defer {
             submittedPreviewDeleteHandles.removeAll()
             previewDeleteHold -= 1
+            scheduleObjectResolver()
         }
         let busy = Array(repeating: PreviewPhotoDeleteResult.busy, count: targets.count)
         let entered = PTPCommandPermission()
@@ -3106,9 +3111,12 @@ actor CameraRepository {
             catalogFiles = Dictionary(reconciled.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             catalogOrder = reconciled.map(\.id)
             knownHandles.subtract(removed)
-            publishCatalog()
             let removedFiles = targets.map(\.file).filter { removed.contains($0.id) }
+            // Deliver confirmed preview removal before publishing the catalog
+            // stream so PhotoListViewModel increments confirmedPreviewRemovalRevision
+            // once instead of racing with applyCatalogUpdate.
             await onCatalogUpdated?(removedFiles, publishedRowsAfterPreviewDeletion(of: removedFiles))
+            publishCatalog()
         }
         return results
     }
@@ -3160,6 +3168,10 @@ actor CameraRepository {
                     trace.record("blocked: request-cancelled")
                     break
                 }
+                if await session.isInvalidated {
+                    trace.record("blocked: camera-session-closed")
+                    break
+                }
                 if let issue = targets.compactMap(previewDeleteTargetIssue).first {
                     trace.record("blocked: \(issue)")
                     break
@@ -3180,6 +3192,10 @@ actor CameraRepository {
                     trace.record("blocked: request-cancelled")
                     break
                 }
+                if await session.isInvalidated {
+                    trace.record("blocked: camera-session-closed")
+                    break
+                }
                 if let issue = targets.compactMap(previewDeleteTargetIssue).first {
                     trace.record("blocked: \(issue)")
                     break
@@ -3194,6 +3210,7 @@ actor CameraRepository {
                 }
                 attemptingDelete = true
                 submittedPreviewDeleteHandles.insert(target.file.id)
+                trace.record("DeleteObject (0x100B) send started")
                 guard let reply = try await session.executeResponseIfCurrent(operation: PreviewPhotoDelete.operation,
                     parameters: [target.file.id, 0], permission: permission, timeoutNanoseconds: PreviewPhotoDelete.timeout) else {
                     submittedPreviewDeleteHandles.remove(target.file.id)
@@ -3201,7 +3218,6 @@ actor CameraRepository {
                     trace.record("blocked: permission invalidated before DeleteObject send")
                     break
                 }
-                trace.record("DeleteObject (0x100B) send started")
                 trace.record(String(format: "DeleteObject response=0x%04X", reply.code))
                 guard reply.data.isEmpty else { throw PTPSessionError.invalidResponse }
                 switch reply.code {

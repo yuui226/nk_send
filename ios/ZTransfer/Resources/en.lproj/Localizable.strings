@@ -638,3 +638,13 @@
 "sta_camera_refused_repair" = "Camera refused the connection. Create a new network profile on the camera and pair again.";
 
 "tip_sta_no_mobile_data" = "Photo transfers do not use mobile data.";
+
+"camera_rejected_response" = "Camera refused to respond";
+
+"camera_error_busy_hint" = "Camera is busy with another task. Please retry shortly.";
+
+"camera_error_storage_hint" = "Check the camera memory card and retry.";
+
+"camera_error_rejected_hint" = "Check the camera mode or reconnect and retry.";
+
+"camera_error_code_format" = "Error code %1$s";

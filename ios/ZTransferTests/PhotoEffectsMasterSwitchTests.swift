@@ -37,8 +37,8 @@ final class PhotoEffectsMasterPreferenceTests: XCTestCase {
 final class PhotoEffectsSwitchMotionTests: XCTestCase {
     func testAndroidGeometryTimingAndRTL() {
         var motion = PhotoEffectsSwitchMotion(checked: false, accent: 0xFFFFB74D, foreground: 0xFFE0E0E0, secondary: 0xFFB0B0B0)
-        XCTAssertEqual(motion.thumbCenterX(rightToLeft: false), 10)
-        XCTAssertEqual(motion.thumbCenterX(rightToLeft: true), 26)
+        XCTAssertEqual(motion.thumbCenterX(rightToLeft: false), 18)
+        XCTAssertEqual(motion.thumbCenterX(rightToLeft: true), 38)
         XCTAssertEqual(motion.track.value, 0x29E0E0E0)
         motion.update(checked: true, accent: 0xFFFFB74D, foreground: 0xFFE0E0E0, secondary: 0xFFB0B0B0)
         motion.advance(0); motion.advance(90_000_000)
@@ -46,8 +46,8 @@ final class PhotoEffectsSwitchMotionTests: XCTestCase {
         XCTAssertTrue(motion.isRunning)
         motion.advance(180_000_000)
         XCTAssertFalse(motion.isRunning)
-        XCTAssertEqual(motion.thumbCenterX(rightToLeft: false), 26)
-        XCTAssertEqual(motion.thumbCenterX(rightToLeft: true), 10)
+        XCTAssertEqual(motion.thumbCenterX(rightToLeft: false), 38)
+        XCTAssertEqual(motion.thumbCenterX(rightToLeft: true), 18)
         XCTAssertEqual(motion.track.value, 0xFFFFB74D)
         XCTAssertEqual(motion.thumb.value, 0xFFFFFFFF)
     }

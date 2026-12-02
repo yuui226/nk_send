@@ -460,20 +460,41 @@ actor CameraSession {
     /// subsequent EXIF attempt.
     func previewAndExif(file: CameraFile, loadPreview: Bool = true, loadExif: Bool = true,
                         onPreviewLoaded: (@MainActor @Sendable (Data?) async -> Void)? = nil) async -> (Data?, PhotoExif?) {
-        await (try? repository.withInteractivePreviewPriority {
-            let image = loadPreview ? (try? await self.repository.preview(handle: file.id)) : nil
-            if loadPreview, !Task.isCancelled { await onPreviewLoaded?(image) }
-            guard !Task.isCancelled else { return (image, nil) }
-            let metadata: PhotoExif?
-            if loadExif {
-                metadata = try? await self.exifStore.load(file: file) { length in
-                    try await self.repository.readPrefix(handle: file.id, length: length)
+        do {
+            return try await repository.withInteractivePreviewPriority {
+                let image: Data?
+                if loadPreview {
+                    do {
+                        image = try await self.repository.preview(handle: file.id)
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        image = nil
+                    }
+                } else {
+                    image = nil
                 }
-            } else {
-                metadata = nil
+                if loadPreview, !Task.isCancelled { await onPreviewLoaded?(image) }
+                try Task.checkCancellation()
+                let metadata: PhotoExif?
+                if loadExif {
+                    do {
+                        metadata = try await self.exifStore.load(file: file) { length in
+                            try await self.repository.readPrefix(handle: file.id, length: length)
+                        }
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        metadata = nil
+                    }
+                } else {
+                    metadata = nil
+                }
+                return (image, metadata)
             }
-            return (image, metadata)
-        }) ?? (nil, nil)
+        } catch {
+            return (nil, nil)
+        }
     }
 
     /// Connected-settings sample load. Unlike an interactive photo preview,
@@ -492,6 +513,10 @@ actor CameraSession {
 
     func readPrefix(file: CameraFile, length: Int64, retryDeviceBusy: Bool = false) async throws -> Data {
         return try await repository.readPrefix(handle: file.id, length: length, retryDeviceBusy: retryDeviceBusy)
+    }
+
+    func cachedExif(file: CameraFile) async -> PhotoExif? {
+        await exifStore.cached(file: file)
     }
 
     func exif(file: CameraFile) async throws -> PhotoExif? {

@@ -580,6 +580,7 @@ private actor PreviewTimingTransport: PTPCommandTransport {
     init(order: PreviewReadOrder, previewData: Data = Data([1, 2, 3])) {
         self.order = order; self.previewData = previewData
     }
+    nonisolated var completesBufferedCommandsAfterCancellation: Bool { true }
     func sendPTP(command: Data, data: Data?) async throws -> (response: Data, payload: Data) {
         let request = try PTPCodec.decode(command)
         await MainActor.run {
@@ -635,23 +636,28 @@ extension CameraIOGateTests {
         window.rootViewController = controller; window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil; previousKey?.makeKey() }
         controller.view.layoutIfNeeded()
-        func waitFor(_ condition: () -> Bool) async throws {
+        func waitFor(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
             for _ in 0..<100 {
                 if condition() { return }
                 try await Task.sleep(for: .milliseconds(50))
             }
-            XCTFail("Preview page did not reach expected state; handles=\(order.previewHandles)")
+            XCTFail("Preview page did not reach expected state; selected=\(String(describing: selected?.id)) handles=\(order.previewHandles)", file: file, line: line)
         }
         try await waitFor { order.previewHandles.contains(2) }
         func descendants(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(descendants) }
         let pager = try XCTUnwrap(descendants(controller.view).compactMap { $0 as? UIScrollView }
             .first { $0.isPagingEnabled && $0.contentSize.width > $0.bounds.width })
         let initialOffset = pager.contentOffset
+        func waitForPagerSettled(file: StaticString = #filePath, line: UInt = #line) async throws {
+            try await waitFor({ abs(pager.contentOffset.x.remainder(dividingBy: pager.bounds.width)) < 1 }, file: file, line: line)
+        }
         pager.setContentOffset(CGPoint(x: initialOffset.x + pager.bounds.width, y: initialOffset.y), animated: true)
         try await waitFor { selected?.id == 2 && order.previewHandles.contains(3) }
+        try await waitForPagerSettled()
         let readsOfFirst = order.previewHandles.filter { $0 == 1 }.count
         pager.setContentOffset(CGPoint(x: pager.contentOffset.x - pager.bounds.width, y: pager.contentOffset.y), animated: true)
         try await waitFor { selected?.id == 1 }
+        try await waitForPagerSettled()
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(order.previewHandles.filter { $0 == 1 }.count, readsOfFirst)
         XCTAssertEqual(readsOfFirst, 1)
@@ -660,6 +666,7 @@ extension CameraIOGateTests {
             pager.setContentOffset(CGPoint(x: pager.contentOffset.x + direction * pager.bounds.width,
                                           y: pager.contentOffset.y), animated: true)
             try await waitFor { selected?.id == UInt32(target) }
+            try await waitForPagerSettled()
             // Give the real current-page decode and serial neighbor loader time
             // to publish, including after a page leaves the +/-2 cache window.
             try await Task.sleep(for: .milliseconds(300))

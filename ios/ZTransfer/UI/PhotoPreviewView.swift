@@ -32,6 +32,7 @@ struct PhotoPreviewLoadIdentity: Equatable {
     let index: Int
     let deferredLoadsEnabled: Bool
     let connected: Bool
+    let burstTransitionBusy: Bool
     var retry: Int = 0
 }
 
@@ -159,8 +160,22 @@ struct CameraPhotoPreviewContent: Sendable {
 func loadRemoteReviewPreview(_ review: RemotePhotoReviewModel,
                              read: () async throws -> Data) async throws -> CameraPhotoPreviewContent? {
     try await review.preview {
-        guard let data = try? await read(), !data.isEmpty else { return nil }
-        return try? await loadCameraPhotoPreviewContent(data)
+        let data: Data
+        do {
+            data = try await read()
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return nil
+        }
+        guard !data.isEmpty else { return nil }
+        do {
+            return try await loadCameraPhotoPreviewContent(data)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return nil
+        }
     }
 }
 
@@ -401,6 +416,7 @@ struct PhotoPreviewView: View {
     @State private var initialIndex: Int
     @State private var index: Int
     @State private var pagerSelection: Int
+    @State private var pagerSelectionID: String
     @State private var pageFeedback = PhotoPreviewPageFeedback()
     private var pageOffsetFraction: CGFloat {
         get { pageFeedback.offset }
@@ -529,7 +545,13 @@ struct PhotoPreviewView: View {
     @State private var isExpandingBurst = false
     @State private var burstTransitionTask: Task<Void, Never>?
     @State private var animatedBurstID: String?
-    @State private var burstStackMotion: CGFloat = 0
+    /// While members are inserted, the pager hosts only up through the first
+    /// photo. The remaining pages stay in `previewEntries` and join after the
+    /// slide, so their layout cannot yank that photo's frame.
+    @State private var burstSlidePageCount: Int?
+    /// The stack spread is observed only by the collection artwork. Animating it
+    /// on this view would rebuild the pager on every frame and fight the slide.
+    @State private var burstStack = PhotoPreviewBurstStackMotion()
     @State private var burstPagerScale: CGFloat = 1
     @State private var burstPagerAlpha: CGFloat = 1
     @State private var burstPagerSlide: CGFloat = 0
@@ -593,9 +615,14 @@ struct PhotoPreviewView: View {
         )
         _expandedBurstIDs = State(initialValue: initialExpandedBurstIDs)
         _initialIndex = State(initialValue: opening.index)
+        let initialPages = projection.pages(
+            opening.entries,
+            captureByHandle: review?.displaySnapshot.captureByHandle ?? [:]
+        ).values
         _previewEntries = State(initialValue: opening.entries)
         _index = State(initialValue: opening.index)
         _pagerSelection = State(initialValue: opening.index)
+        _pagerSelectionID = State(initialValue: initialPages.indices.contains(opening.index) ? initialPages[opening.index].id : "")
         let sourceFile = opening.entries.indices.contains(opening.index) ? opening.entries[opening.index].file : nil
         let sourceBounds = initialAnchor.map { PhotoPreviewAnchorBounds(image: $0, visible: initialVisibleAnchor) }
         _openingSource = State(initialValue: PhotoPreviewOpeningSource(anchor: sourceBounds, file: sourceFile,
@@ -625,15 +652,18 @@ struct PhotoPreviewView: View {
                 }
             }
             GeometryReader { pagerViewport in
-                TabView(selection: pagerPageSelection) {
-                    ForEach(previewPages) { page in
+                TabView(selection: $pagerSelectionID) {
+                    ForEach(pagerPages) { page in
                         let itemIndex = page.index
                         let entry = page.entry
-                        Group {
-                            switch entry {
-                            case .photo(let file, _):
-                                PreviewImage(session: session, file: file,
-                                             highResolutionImage: highResolutionImages[file.id],
+                        ZStack {
+                            Color.clear
+                            if photoPreviewPageIsMounted(itemIndex: itemIndex, currentIndex: index) {
+                                Group {
+                                    switch entry {
+                                    case .photo(let file, _):
+                                        PreviewImage(session: session, file: file,
+                                             highResolutionImage: holdIncomingBurstPreview(itemIndex) ? nil : highResolutionImages[file.id],
                                              initialThumbnail: file.id == openingSource.file?.id ? openingSource.thumbnail : nil,
                                              rotationDegrees: photoRotation(for: file),
                                              matchPhotoOrientation: review?.followPhotoOrientation == true,
@@ -710,14 +740,20 @@ struct PhotoPreviewView: View {
                                     .padding(.bottom, previewBottomPadding)
                                 .modifier(PreviewDeleteArtwork(file: file.id, deleted: dissolvingFileID,
                                                                dissolve: deletedDissolve, startedAt: lastDeleteStarted))
-                            case .burst(let group):
-                                BurstCollectionPreview(
-                                    session: session,
-                                    group: group,
-                                    loadEnabled: deferredLoadsEnabled && isSessionConnected,
-                                    stackMotion: animatedBurstID == group.id ? burstStackMotion : 0,
-                                    onTap: startClose
-                                )
+                                    case .burst(let group):
+                                        if animatedBurstID == group.id {
+                                            BurstCollectionAnimatedPreview(
+                                                session: session, group: group,
+                                                loadEnabled: deferredLoadsEnabled && isSessionConnected,
+                                                motion: burstStack, onTap: startClose)
+                                        } else {
+                                            BurstCollectionPreview(
+                                                session: session, group: group,
+                                                loadEnabled: deferredLoadsEnabled && isSessionConnected,
+                                                stackMotion: 0, onTap: startClose)
+                                        }
+                                    }
+                                }
                             }
                         }
                         // PageTabView can revise its safe-area proposal after
@@ -731,6 +767,13 @@ struct PhotoPreviewView: View {
                             PhotoPreviewPageObserver(observation: pagerObservation, index: itemIndex) { page, offset in
                                 guard !closing, effectsFile == nil, (!burstTransitionBusy || isExpandingBurst),
                                       previewEntries.indices.contains(page) else { return }
+                                // A compaction echo can report the pre-removal offset after
+                                // the surviving photo is already selected. Ignore it until
+                                // that photo is centered, or the open delete lever cannot be pulled.
+                                if pagerObservation.holdsSettledPage, page != index || abs(offset) >= 0.01 { return }
+                                // Publishing the page index or the per-frame offset rebuilds
+                                // chrome and makes TabView pull the offset back to the collection.
+                                if isExpandingBurst { return }
                                 if index != page { index = page }
                                 pageOffsetFraction = offset
                                 #if DEBUG
@@ -741,10 +784,16 @@ struct PhotoPreviewView: View {
                             }
                             .allowsHitTesting(false)
                         }
-                        .tag(Optional(page.id))
+                        .tag(page.id)
                     }
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
+                .onChange(of: pagerSelectionID) { pageID in
+                    guard dissolvingFileID == nil, !burstTransitionBusy,
+                          let newIndex = previewProjection.indexByID[pageID],
+                          pagerSelection != newIndex else { return }
+                    pagerSelection = newIndex
+                }
                 .onChange(of: pagerSelection) { index = $0 }
                 .frame(width: pagerViewport.size.width, height: pagerViewport.size.height)
                 .modifier(PhotoPreviewAnchorPresentation(
@@ -866,19 +915,23 @@ struct PhotoPreviewView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .allowsHitTesting(false)
             }
-            previewDeleteControl
-            if let deleteHint, !closing {
-                previewHint(deleteHint, lines: 3, centered: deleteHintCentered)
-            }
-            if review == nil && albumOrientationHintVisible && !cropPresented && !closing {
-                previewHint(AppLocalized.resource("remote_review_match_orientation_on"), lines: 1)
-            }
             PhotoPreviewHistogramLayer(model: histogram, mode: histogramMode,
                 currentPhoto: currentPhoto, cropPresented: cropPresented,
                 alpha: burstPagerAlpha, feedback: pageFeedback,
                 review: review != nil, landscapeReview: landscapeReview)
                 .modifier(PhotoPreviewPresentationOpacity(clock: presentation))
                 .modifier(PreviewDeleteClosingOpacity(startedAt: deletingLastPage ? lastDeleteStarted : nil))
+            previewDeleteControl
+            ZStack {
+                if let deleteHint, !closing {
+                    previewHint(deleteHint, lines: 3, centered: deleteHintCentered)
+                }
+                if review == nil && albumOrientationHintVisible && !cropPresented && !closing {
+                    previewHint(AppLocalized.resource("remote_review_match_orientation_on"), lines: 1)
+                }
+            }
+            .animation(.timingCurve(0.4, 0, 0.2, 1, duration: 0.18), value: closing)
+            .allowsHitTesting(false)
         }
         .overlay(alignment: .bottomLeading) {
             if let review {
@@ -1026,9 +1079,10 @@ struct PhotoPreviewView: View {
             }
             closeCrop()
             if previewEntries.indices.contains(value) {
-                // Album selection mounts the overlay. Publishing every page
-                // to the library would rebuild its entire grid during a swipe.
-                if review != nil { selectedFile = previewEntries[value].file }
+                selectedFile = previewEntries[value].file ?? {
+                    if case .burst(let group) = previewEntries[value] { return group.files.first }
+                    return nil
+                }()
                 if currentZoomed { currentZoomed = false }
                 if magnificationActive { magnificationActive = false }
                 updatePagerLock()
@@ -1036,7 +1090,7 @@ struct PhotoPreviewView: View {
             }
         }
         .modifier(PhotoPreviewRetentionObserver(
-            retainedIDs: retainedPhotoPreviewIDs(entries: previewEntries, currentIndex: pagerSelection),
+            retainedIDs: retainedPhotoPreviewIDs(entries: previewEntries, currentIndex: index),
             trim: trimPreviewState))
         .onChange(of: neighborPrefetchMode) { mode in
             pageWork.neighborUpdates?.yield(mode)
@@ -1055,18 +1109,18 @@ struct PhotoPreviewView: View {
                 resetDeleteControl()
                 pageWork.deleteControlFileID = file.id
             }
-            guard isSessionConnected else {
-                let context = await session.repository.previewPhotoDeleteContext()
-                guard !Task.isCancelled, currentPhoto == file else { return }
-                deleteSelection = .init(targets: [], supported: false, issue: "camera-session-closed", context: context)
-                deleteSelectionFileID = file.id
-                return
-            }
             guard scenePhase == .active else { return }
             let result = await session.repository.previewDeleteSelection(file: file, selectedSlot: deleteSelectedSlot,
                                                                          storageBySlot: deleteStorageBySlot)
             guard !Task.isCancelled, currentPhoto == file else { return }
-            deleteSelection = result
+            if !isSessionConnected {
+                // Keep resolved card-slot targets visible in the header after
+                // disconnect while marking deletion unsupported.
+                deleteSelection = .init(targets: result.targets, supported: false,
+                                        issue: "camera-session-closed", context: result.context)
+            } else {
+                deleteSelection = result
+            }
             deleteSelectionFileID = file.id
         }
         .task(id: deleteHintRevision) {
@@ -1091,7 +1145,9 @@ struct PhotoPreviewView: View {
                 deletePermission?.invalidate()
                 armedDeleteTargets = []
                 deleteMotion.distance = 0
-                deleteSelection = .init(targets: [], supported: false, issue: "camera-session-closed", context: deleteSelection.context)
+                let keptTargets = deleteSelectionFileID == currentPhoto?.id ? deleteSelection.targets : []
+                deleteSelection = .init(targets: keptTargets, supported: false,
+                                        issue: "camera-session-closed", context: deleteSelection.context)
                 deleteSelectionFileID = currentPhoto?.id
             }
         }
@@ -1114,7 +1170,7 @@ struct PhotoPreviewView: View {
             deferredLoadsEnabled = true
         }
         .task(id: previewLoadIdentity) {
-            guard deferredLoadsEnabled else { return }
+            guard deferredLoadsEnabled, !burstTransitionBusy else { return }
             await loadCurrentThenNeighbors()
         }
     }
@@ -1154,7 +1210,7 @@ struct PhotoPreviewView: View {
         withTransaction(transaction) {
             previewEntries = updated.map { .photo($0) }
             if index != nextIndex { index = nextIndex }
-            if pagerSelection != nextIndex { pagerSelection = nextIndex }
+            setPagerSelection(nextIndex)
         }
     }
 
@@ -1282,16 +1338,23 @@ struct PhotoPreviewView: View {
         previewProjection.values
     }
 
-    private var pagerPageSelection: Binding<String?> {
-        Binding {
-            let pages = previewPages
-            return pages.indices.contains(pagerSelection) ? pages[pagerSelection].id : nil
-        } set: { pageID in
-            guard dissolvingFileID == nil, !burstTransitionBusy, let pageID,
-                  let newIndex = previewProjection.indexByID[pageID],
-                  pagerSelection != newIndex else { return }
-            pagerSelection = newIndex
-        }
+    private var pagerPages: [PhotoPreviewPage] {
+        let pages = previewPages
+        guard let limit = burstSlidePageCount else { return pages }
+        return Array(pages.prefix(max(0, limit)))
+    }
+
+    /// The first member is created for the slide. Its FHD reveal samples alpha
+    /// every 16ms and resizes a clip; that fights the pager until the photo is current.
+    private func holdIncomingBurstPreview(_ itemIndex: Int) -> Bool {
+        burstSlidePageCount != nil && isExpandingBurst && itemIndex == index + 1
+    }
+
+    private func setPagerSelection(_ newIndex: Int) {
+        if pagerSelection != newIndex { pagerSelection = newIndex }
+        let pages = previewPages
+        let targetID = pages.indices.contains(newIndex) ? pages[newIndex].id : ""
+        if pagerSelectionID != targetID { pagerSelectionID = targetID }
     }
 
     private var currentPhoto: CameraFile? {
@@ -1316,6 +1379,7 @@ struct PhotoPreviewView: View {
                     if cropPresented { confirmCrop(file) }
                     else if pagingSettled && !deletingPhoto { startQueueFlight(for: file) }
                 }
+                .modifier(PhotoPreviewPresentationOpacity(clock: presentation, factor: burstPagerAlpha))
                 .accessibilityIdentifier("preview-queue-action")
             }
             .padding(.trailing, 20).padding(.bottom, 32)
@@ -1499,8 +1563,9 @@ struct PhotoPreviewView: View {
         review == nil && onDeleteDismissHint != nil && !isVideo(file)
     }
 
+    @ViewBuilder
     private func previewHint(_ text: String, lines: Int, centered: Bool = false) -> some View {
-        Text(text)
+        let content = Text(text)
             .zTransferTypography(.labelLarge)
             .foregroundStyle(ZTransferColors.primaryText)
             .lineLimit(lines)
@@ -1511,6 +1576,11 @@ struct PhotoPreviewView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: centered ? .center : .bottom)
             .transition(.opacity)
             .allowsHitTesting(false)
+        if centered {
+            content.ignoresSafeArea()
+        } else {
+            content
+        }
     }
 
     private struct PreviewDeleteBlockInfo {
@@ -1563,6 +1633,7 @@ struct PhotoPreviewView: View {
                 .modifier(PhotoPreviewInformationFade(feedback: pageFeedback, base: burstPagerAlpha))
                 .modifier(PhotoPreviewPresentationOpacity(clock: presentation, factor: cropPresented ? 0 : 1))
                 .modifier(PreviewDeleteClosingOpacity(startedAt: deletingLastPage ? lastDeleteStarted : nil))
+                .offset(x: UIScreen.main.bounds.width * burstPagerSlide)
                 .transition(.opacity)
                 .allowsHitTesting(!cropPresented && !cropRestoring && effectsFile == nil && !closing)
         }
@@ -1730,21 +1801,41 @@ struct PhotoPreviewView: View {
         dissolvingFileID = file.id
         ZTransferHaptics.shared.play(.deleteDissolve)
         defer {
+            let destination = removal.destination
             var update = Transaction(animation: nil)
             update.disablesAnimations = true
             withTransaction(update) {
                 dissolvingFileID = nil; deletedDissolve = nil; lastDeleteStarted = nil
                 deletingPhoto = false; deletingLastPage = false; deleteSlideBurstID = nil
-                if let destination = removal.destination {
+                if let destination {
                     // Keep the same TabView selection identity when original
                     // page indices are compacted after the native slide.
+                    // Android also leaves the lever expanded on the survivor.
                     previewEntries = removal.entries
                     index = destination.remainingIndex
-                    pagerSelection = destination.remainingIndex
+                    setPagerSelection(destination.remainingIndex)
+                    pageOffsetFraction = 0
+                    if currentZoomed { currentZoomed = false }
+                    if magnificationActive { magnificationActive = false }
+                    deleteMotion.ownsTouch = false
+                    deleteMotion.distance = 0
+                    if let file = destination.entry.file {
+                        pageWork.deleteControlFileID = file.id
+                        if deleteSelectionFileID != file.id { deleteSelectionRevision &+= 1 }
+                    }
                 }
             }
-            if removal.destination != nil {
+            if let destination {
                 updatePagerLock()
+                let settledIndex = destination.remainingIndex
+                pagerObservation.holdSettledPage(settledIndex)
+                Task { @MainActor in
+                    try? await ZTransferNextDisplayFrame.wait()
+                    guard previewMounted, !deletingPhoto, !closing, index == settledIndex,
+                          pagerObservation.holdsSettledPage else { return }
+                    pageOffsetFraction = 0
+                    pagerObservation.snapHeldPage()
+                }
             } else { onDismiss(nil) }
         }
         let clock = ContinuousClock()
@@ -1756,7 +1847,8 @@ struct PhotoPreviewView: View {
                 // handoff. It would keep photo actions visible on the collection.
                 if case .burst(let group) = destination.entry { deleteSlideBurstID = group.id }
                 try await pagerObservation.animatePage(from: deletedPage, to: destination.originalIndex, milliseconds: 300)
-                pagerSelection = destination.originalIndex
+                guard previewMounted else { return }
+                setPagerSelection(destination.originalIndex)
             }
             try await clock.sleep(until: started.advanced(by: .milliseconds(1100)))
         } catch {
@@ -1944,7 +2036,8 @@ struct PhotoPreviewView: View {
 
     private var previewLoadIdentity: PhotoPreviewLoadIdentity {
         PhotoPreviewLoadIdentity(entryIDs: previewProjection.loadIDs, index: index,
-            deferredLoadsEnabled: deferredLoadsEnabled, connected: isSessionConnected, retry: reviewRetry)
+            deferredLoadsEnabled: deferredLoadsEnabled, connected: isSessionConnected,
+            burstTransitionBusy: burstTransitionBusy, retry: reviewRetry)
     }
 
     @MainActor
@@ -1956,79 +2049,84 @@ struct PhotoPreviewView: View {
         }
         guard isSessionConnected else { return }
 
-        // A previous neighbor request may still own this handle while unwinding.
-        while highResolutionLoading.contains(file.id) {
-            do { try await Task.sleep(nanoseconds: 16_000_000) }
-            catch { return }
-        }
-        guard !Task.isCancelled else { return }
-        let needsPreview = !isVideo(file) && highResolutionImages[file.id] == nil
-        var holdsPreviewLoading = needsPreview
-        if needsPreview {
-            fhdUnavailable.remove(file.id)
-            highResolutionLoading.insert(file.id)
-        } else if isVideo(file) {
-            fhdUnavailable.insert(file.id)
-        }
-        defer {
-            if holdsPreviewLoading {
-                holdsPreviewLoading = false
-                highResolutionLoading.remove(file.id)
+        // Keep one interactive priority reservation across in-flight neighbor
+        // drain, current FHD read, and current EXIF read (Android PhotoPreview.kt:1293).
+        _ = try? await session.withInteractivePreviewPriority { @MainActor in
+            while highResolutionLoading.contains(file.id) {
+                try await Task.sleep(nanoseconds: 16_000_000)
             }
-        }
-        @MainActor func releasePreviewLoading() {
-            if holdsPreviewLoading {
-                holdsPreviewLoading = false
-                highResolutionLoading.remove(file.id)
+            try Task.checkCancellation()
+            let needsPreview = !isVideo(file) && highResolutionImages[file.id] == nil
+            var holdsPreviewLoading = needsPreview
+            if needsPreview {
+                fhdUnavailable.remove(file.id)
+                highResolutionLoading.insert(file.id)
+            } else if isVideo(file) {
+                fhdUnavailable.insert(file.id)
             }
-        }
-        let loadExifAfterFHD = !exifFinished.contains(file.id) && !exifLoadingIDs.contains(file.id)
-        var holdsExifLoading = loadExifAfterFHD
-        if loadExifAfterFHD { exifLoadingIDs.insert(file.id) }
-        defer {
+            defer {
+                if holdsPreviewLoading {
+                    holdsPreviewLoading = false
+                    highResolutionLoading.remove(file.id)
+                }
+            }
+            @MainActor func releasePreviewLoading() {
+                if holdsPreviewLoading {
+                    holdsPreviewLoading = false
+                    highResolutionLoading.remove(file.id)
+                }
+            }
+            let loadExifAfterFHD = !exifFinished.contains(file.id) && !exifLoadingIDs.contains(file.id)
+            var holdsExifLoading = loadExifAfterFHD
+            if loadExifAfterFHD { exifLoadingIDs.insert(file.id) }
+            defer {
+                if holdsExifLoading {
+                    holdsExifLoading = false
+                    exifLoadingIDs.remove(file.id)
+                }
+            }
+            let metadata: PhotoExif?
+            if let review, needsPreview {
+                let content: CameraPhotoPreviewContent?
+                do {
+                    content = try await loadRemoteReviewPreview(review) { try await session.preview(handle: file.id) }
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    content = nil
+                }
+                finishRemoteImageLoad(file: file, content: content)
+                releasePreviewLoading()
+                if loadExifAfterFHD {
+                    let (_, details) = await session.previewAndExif(file: file, loadPreview: false, loadExif: true)
+                    metadata = details
+                } else {
+                    metadata = nil
+                }
+            } else {
+                (_, metadata) = await session.previewAndExif(
+                    file: file, loadPreview: needsPreview, loadExif: loadExifAfterFHD,
+                    onPreviewLoaded: { data in
+                        await finishRemoteImageLoad(file: file, data: data)
+                        releasePreviewLoading()
+                    }
+                )
+                releasePreviewLoading()
+            }
             if holdsExifLoading {
                 holdsExifLoading = false
                 exifLoadingIDs.remove(file.id)
             }
-        }
-        let metadata: PhotoExif?
-        if let review, needsPreview {
-            metadata = try? await session.withInteractivePreviewPriority { @MainActor in
-                let content = try? await loadRemoteReviewPreview(review) { try await session.preview(handle: file.id) }
-                finishRemoteImageLoad(file: file, content: content)
-                releasePreviewLoading()
-                if !loadExifAfterFHD {
-                    while exifLoadingIDs.contains(file.id) {
-                        do { try await Task.sleep(nanoseconds: 16_000_000) } catch { return nil }
-                    }
-                    return nil
+            try Task.checkCancellation()
+            finishRemoteExifLoad(file: file, metadata: metadata, loadedExif: loadExifAfterFHD)
+            if !loadExifAfterFHD && !exifFinished.contains(file.id) {
+                while exifLoadingIDs.contains(file.id) {
+                    try await Task.sleep(nanoseconds: 16_000_000)
                 }
-                let (_, details) = await session.previewAndExif(file: file, loadPreview: false, loadExif: true)
-                return details
-            }
-        } else {
-            (_, metadata) = await session.previewAndExif(
-                file: file, loadPreview: needsPreview, loadExif: loadExifAfterFHD,
-                onPreviewLoaded: { data in
-                    await finishRemoteImageLoad(file: file, data: data)
-                    releasePreviewLoading()
+                try Task.checkCancellation()
+                if !exifFinished.contains(file.id) {
+                    await loadPreviewOrientation(file)
                 }
-            )
-            releasePreviewLoading()
-        }
-        if holdsExifLoading {
-            holdsExifLoading = false
-            exifLoadingIDs.remove(file.id)
-        }
-        guard !Task.isCancelled else { return }
-        finishRemoteExifLoad(file: file, metadata: metadata, loadedExif: loadExifAfterFHD)
-        if !loadExifAfterFHD && !exifFinished.contains(file.id) {
-            while exifLoadingIDs.contains(file.id) {
-                do { try await Task.sleep(nanoseconds: 16_000_000) } catch { return }
-            }
-            guard !Task.isCancelled else { return }
-            if !exifFinished.contains(file.id) {
-                await loadPreviewOrientation(file)
             }
         }
         guard !Task.isCancelled else { return }
@@ -2075,17 +2173,24 @@ struct PhotoPreviewView: View {
         highResolutionLoading.insert(id)
         defer { highResolutionLoading.remove(id) }
         let decoded: CameraPhotoPreviewContent?
-        if let review {
-            if interactivePriority {
-                decoded = try? await session.withInteractivePreviewPriority {
-                    try await loadRemoteReviewPreview(review) { try await session.preview(handle: id) }
+        do {
+            if let review {
+                if interactivePriority {
+                    decoded = try await session.withInteractivePreviewPriority {
+                        try await loadRemoteReviewPreview(review) { try await session.preview(handle: id) }
+                    }
+                } else {
+                    decoded = try await loadRemoteReviewPreview(review) { try await session.preview(handle: id) }
                 }
             } else {
-                decoded = try? await loadRemoteReviewPreview(review) { try await session.preview(handle: id) }
+                let data = try await session.preview(handle: id)
+                decoded = try await loadCameraPhotoPreviewContent(data)
             }
+        } catch is CancellationError {
+            return false
+        } catch {
+            decoded = nil
         }
-        else if let data = try? await session.preview(handle: id) { decoded = try? await loadCameraPhotoPreviewContent(data) }
-        else { decoded = nil }
         guard let content = decoded,
               !Task.isCancelled else {
             if !Task.isCancelled { fhdUnavailable.insert(id) }
@@ -2180,7 +2285,7 @@ struct PhotoPreviewView: View {
 
     @MainActor
     private func trimPreviewState() {
-        let keep = previewKeepIDs(around: pagerSelection)
+        let keep = previewKeepIDs()
         func pruned<Value>(_ values: [UInt32: Value]) -> [UInt32: Value]? {
             guard values.keys.contains(where: { !keep.contains($0) }) else { return nil }
             return values.filter { keep.contains($0.key) }
@@ -2210,8 +2315,9 @@ struct PhotoPreviewView: View {
                 if fhdUnavailable.contains(file.id) { throw CropPreparationError.previewRead() }
                 return nil // The existing page load will restart this task when FHD arrives.
             }
+            let sessionOrientation = await session.cachedExif(file: file)?.orientation
             let orientation = try await cropPreparationOrientation(
-                cached: exifByFile[file.id]?.orientation, connected: isSessionConnected) {
+                cached: exifByFile[file.id]?.orientation ?? sessionOrientation, connected: isSessionConnected) {
                     try await session.readPrefix(file: file, length: 128 * 1024, retryDeviceBusy: true)
                 }
             try Task.checkCancellation()
@@ -2313,7 +2419,7 @@ struct PhotoPreviewView: View {
         ZTransferHaptics.shared.play(.navigation)
         burstTransitionTask?.cancel()
         burstTransitionTask = Task { @MainActor in
-            burstStackMotion = 1
+            burstStack.value = 1
             withAnimation(.timingCurve(0.4, 0, 0.2, 1, duration: 0.12)) {
                 burstPagerScale = 0.985
                 burstPagerAlpha = 0
@@ -2323,17 +2429,17 @@ struct PhotoPreviewView: View {
             guard !Task.isCancelled else { return }
             let transaction = Transaction(animation: nil)
             withTransaction(transaction) {
-                index = collectionIndex
-                pagerSelection = collectionIndex
-                pageOffsetFraction = 0
                 previewEntries = collapsePhotoPreviewBurst(previewEntries, burstID: group.id)
+                index = collectionIndex
+                setPagerSelection(collectionIndex)
+                pageOffsetFraction = 0
                 expandedBurstIDs.remove(group.id)
                 burstPagerSlide = -0.22
             }
             onBurstChanged(group.id, false)
             await Task.yield()
             withAnimation(.spring(response: 0.28, dampingFraction: 0.7)) {
-                burstStackMotion = 0
+                burstStack.value = 0
                 burstPagerScale = 1
             }
             withAnimation(.timingCurve(0.4, 0, 0.2, 1, duration: 0.15)) {
@@ -2360,29 +2466,49 @@ struct PhotoPreviewView: View {
         ZTransferHaptics.shared.play(.navigation)
         burstTransitionTask?.cancel()
         burstTransitionTask = Task { @MainActor in
-            defer { resetBurstTransition() }
-            burstStackMotion = 0
+            var reportExpanded = false
+            defer {
+                let report = reportExpanded
+                resetBurstTransition()
+                // The grid rebuild is not visible under the preview. Doing it
+                // after the slide keeps that layout off the animation frames.
+                if report { onBurstChanged(group.id, true) }
+            }
+            burstStack.value = 0
             if !expandedBurstIDs.contains(group.id) {
+                reportExpanded = true
                 let transaction = Transaction(animation: nil)
                 withTransaction(transaction) {
+                    burstSlidePageCount = photoPreviewExpandSlidePageCount(collectionIndex: collectionIndex)
                     previewEntries = expandPhotoPreviewBurst(previewEntries, at: collectionIndex)
                     expandedBurstIDs.insert(group.id)
                 }
-                onBurstChanged(group.id, true)
-                do { try await ZTransferNextDisplayFrame.wait() } catch { return }
+                do { try await ZTransferNextDisplayFrame.wait(timeoutMilliseconds: 80) } catch { return }
             }
+            // The artwork owns this interpolation. Keeping it out of the pager
+            // state stops TabView from rebuilding and yanking the slide backward.
             withAnimation(.timingCurve(0.4, 0, 0.2, 1, duration: 0.165)) {
-                burstStackMotion = 1
+                burstStack.value = 1
             }
             let next = collectionIndex + 1
             do {
                 try await Task.sleep(for: .milliseconds(24))
+                if reportExpanded {
+                    var extraFrames = 0
+                    while !pagerObservation.slideTargetIsStable(from: collectionIndex, to: next), extraFrames < 4 {
+                        try await ZTransferNextDisplayFrame.wait(timeoutMilliseconds: 80)
+                        extraFrames += 1
+                    }
+                }
                 try await pagerObservation.animatePage(from: collectionIndex, to: next, milliseconds: 205)
             } catch { return }
             withTransaction(Transaction(animation: nil)) {
                 index = next
-                pagerSelection = next
+                setPagerSelection(next)
                 pageOffsetFraction = 0
+            }
+            if burstSlidePageCount != nil {
+                do { try await ZTransferNextDisplayFrame.wait(timeoutMilliseconds: 80) } catch { return }
             }
         }
     }
@@ -2390,10 +2516,11 @@ struct PhotoPreviewView: View {
     private func resetBurstTransition() {
         let transaction = Transaction(animation: nil)
         withTransaction(transaction) {
-            burstStackMotion = 0
+            burstStack.value = 0
             burstPagerScale = 1
             burstPagerAlpha = 1
             burstPagerSlide = 0
+            burstSlidePageCount = nil
             animatedBurstID = nil
             isExpandingBurst = false
             burstTransitionBusy = false
@@ -3087,6 +3214,45 @@ private func materialRotateLeftPath(scale: CGFloat) -> Path {
 
 /// Android's collapsed burst page uses the same thumbnail artwork and count
 /// badge as the grid, with the larger preview-specific offsets.
+@MainActor
+final class PhotoPreviewBurstStackMotion: ObservableObject {
+    @Published var value: CGFloat = 0
+}
+
+/// Observes the stack spread without subscribing the pager that owns the object.
+private struct BurstCollectionAnimatedPreview: View {
+    let session: CameraSession
+    let group: BurstPhotoGroup
+    let loadEnabled: Bool
+    @ObservedObject var motion: PhotoPreviewBurstStackMotion
+    let onTap: () -> Void
+
+    var body: some View {
+        BurstCollectionPreview(session: session, group: group, loadEnabled: loadEnabled,
+            stackMotion: motion.value, onTap: onTap)
+    }
+}
+
+/// Stack motion only changes the card transform. The thumbnail view stays
+/// equatable so the 165ms spread does not rebuild its loader every frame.
+private struct BurstStackCardImage: View, Equatable {
+    let session: CameraSession
+    let file: CameraFile
+    let loadEnabled: Bool
+    let showsPlaceholderIcon: Bool
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.session === rhs.session && lhs.file == rhs.file && lhs.loadEnabled == rhs.loadEnabled &&
+            lhs.showsPlaceholderIcon == rhs.showsPlaceholderIcon
+    }
+
+    var body: some View {
+        PhotoThumbnailImage(session: session, file: file, loadEnabled: loadEnabled,
+            allowRemote: true, transfersBusy: false, cornerRadius: 10,
+            showsPlaceholderIcon: showsPlaceholderIcon, stacked: true)
+    }
+}
+
 private struct BurstCollectionPreview: View {
     let session: CameraSession
     let group: BurstPhotoGroup
@@ -3130,9 +3296,9 @@ private struct BurstCollectionArtwork: View, Equatable {
                 ForEach(Array(files.enumerated().reversed()), id: \.element.id) { index, file in
                         let card = PhotoThumbnailStackCard(frontIndex: index, visibleCount: files.count,
                             horizontalSpacing: 12 + 6 * motion, frontYOffset: 2, backYOffset: 5)
-                        PhotoThumbnailImage(session: session, file: file, loadEnabled: loadEnabled,
-                            allowRemote: true, transfersBusy: false, cornerRadius: 10,
-                            showsPlaceholderIcon: index == 0, stacked: true)
+                        BurstStackCardImage(session: session, file: file, loadEnabled: loadEnabled,
+                            showsPlaceholderIcon: index == 0)
+                            .equatable()
                             .frame(width: side * 0.86, height: side * 0.86)
                             .scaleEffect(1 + 0.012 * motion)
                             .rotationEffect(.degrees(card.rotation))
@@ -3268,18 +3434,17 @@ struct PreviewImage: View {
         let fhdIdentity = highResolutionImage.map { ObjectIdentifier($0).hashValue } ?? 0
         let fhdTaskID = "\(file.id)|\(fhdIdentity)"
         GeometryReader { proxy in
-            let thumbnailIsForeground = cachedThumbnail != nil &&
-                (highResolutionImage == nil || fhdAlpha < 0.5)
-            let imageSize = (thumbnailIsForeground ? cachedThumbnail : (highResolutionImage ?? cachedThumbnail))?.size
-            let useThumbnailAngle = thumbnailIsForeground && separatesThumbnailTransform
-            let foregroundRotation = useThumbnailAngle ? thumbnailAngle : renderedRotation
-            let gestureRotation = useThumbnailAngle ? resolvedThumbnailTarget : rotationDegrees
+            // Mirror Android ZoomablePreviewViewport (PhotoPreview.kt:3584, 3849-4041):
+            // gesture geometry always follows `visibleBitmap` (`highResolutionImage ?? cachedThumbnail`)
+            // and `rotationDegrees`; `fhdAlpha < 0.5` switches displayed placement/texture only.
+            let visibleImage = highResolutionImage ?? cachedThumbnail
+            let imageSize = visibleImage?.size
             let interactiveImageSize = holdForOrientation ? nil : imageSize
             let cropViewport = PhotoPreviewCropViewport(size: proxy.size, scale: scale, offset: offset,
-                rotation: foregroundRotation, infoBottom: infoBottom ?? 0)
+                rotation: renderedRotation, infoBottom: infoBottom ?? 0)
             let placement = zoomEnabled ? photoPreviewImagePlacement(
                 imageSize: imageSize, viewportSize: proxy.size,
-                rotation: foregroundRotation, infoBottom: infoBottom, scale: scale, offset: offset,
+                rotation: renderedRotation, infoBottom: infoBottom, scale: scale, offset: offset,
                 cropTop: cropTop, cropProgress: cropProgress) : nil
             let reportFrame: (Bool) -> Void = { forceImage in
                 publishPreviewFrame(viewportSize: proxy.size, thumbnail: cachedThumbnail, thumbnailAngle: thumbnailAngle,
@@ -3297,17 +3462,17 @@ struct PreviewImage: View {
             .overlay {
                 PhotoEffectsImageInput(comparing: .constant(false), enabled: interactive && isCurrent,
                     comparisonEnabled: false, onTap: { _ in
-                        if interactive, isCurrent, (tapWhenZoomed || scale <= 1.01), !magnifying, !zoomAnimationActive { onTap() }
+                        if interactive, isCurrent, (tapWhenZoomed || scale <= 1.01), !magnifying { onTap() }
                     }, onDoubleTap: { location in
                         guard isCurrent, !magnifying else { return }
                         handleDoubleTap(at: location, viewportSize: proxy.size,
-                                        imageSize: interactiveImageSize, rotation: gestureRotation)
+                                        imageSize: interactiveImageSize, rotation: rotationDegrees)
                     })
             }
             .simultaneousGesture(panGesture(
                 viewportSize: proxy.size,
                 imageSize: interactiveImageSize,
-                rotation: gestureRotation
+                rotation: rotationDegrees
             ), including: zoomEnabled && interactiveImageSize != nil && scale > 1.01 ? .all : .subviews)
             .overlay {
                 PreviewPinchObserver(enabled: pinchEnabled && zoomEnabled && isCurrent && interactiveImageSize != nil,
@@ -3319,7 +3484,7 @@ struct PreviewImage: View {
                         applyPinch(factor: factor, centroid: centroid, pan: pan,
                                    viewportSize: proxy.size,
                                    imageSize: interactiveImageSize,
-                                   rotation: gestureRotation)
+                                   rotation: rotationDegrees)
                     })
             }
             .onAppear { if isCurrent { onViewportChange(cropViewport); reportFrame(false) } }
@@ -3535,13 +3700,17 @@ struct PreviewImage: View {
 
     @ViewBuilder
     private func statusOverlay(cachedThumbnail: UIImage?) -> some View {
+        // Fixed dark-surface Android AccentBlue (#4FC3F7) & DarkOnSurfaceVariant (#B0B0B0)
+        // because the preview backdrop is always black regardless of Light/Dark theme.
+        let spinnerTint = Color(red: 79 / 255, green: 195 / 255, blue: 247 / 255)
+        let emptyTint = Color(red: 176 / 255, green: 176 / 255, blue: 176 / 255)
         if !holdForOrientation {
             if zoomEnabled && cachedThumbnail == nil && highResolutionImage == nil {
                 if isLoadingFHD || !remoteThumbnailUnavailable {
-                    if showsLoadingSpinner { ProgressView().tint(ZTransferColors.accentBlue) }
+                    if showsLoadingSpinner { ProgressView().tint(spinnerTint) }
                 } else {
                     Text(AppLocalized.resource("no_preview"))
-                        .foregroundStyle(.white.opacity(0.8))
+                        .foregroundStyle(emptyTint)
                 }
             }
             if !zoomEnabled {
@@ -3549,7 +3718,7 @@ struct PreviewImage: View {
                     Color.black.opacity(0.28)
                     PreviewVideoBadge(fileExtension: file.fileExtension)
                 } else if isLoadingFHD || !remoteThumbnailUnavailable {
-                    if showsLoadingSpinner { ProgressView().tint(ZTransferColors.accentBlue) }
+                    if showsLoadingSpinner { ProgressView().tint(spinnerTint) }
                 } else {
                     PreviewVideoBadge(fileExtension: file.fileExtension)
                 }

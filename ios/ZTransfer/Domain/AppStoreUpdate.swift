@@ -140,7 +140,9 @@ final class AppStoreUpdateCenter: ObservableObject {
     static let shared = AppStoreUpdateCenter()
 
     @Published private(set) var offeredVersion: String?
+    @Published private(set) var isCheckingManually = false
     private var didStart = false
+    private var manualCheckTask: Task<AppStoreUpdateVerdict, Never>?
     private let defaults: UserDefaults
     private let now: () -> Date
     private let calendar: Calendar
@@ -186,19 +188,48 @@ final class AppStoreUpdateCenter: ObservableObject {
         finish(storeVersion: store)
     }
 
+    /// User-triggered check from Settings. Bypasses the daily automatic throttle
+    /// and test-launch gate, coalesces duplicate taps, and presents the prompt
+    /// directly when a newer store version is found.
+    func checkManually() async -> AppStoreUpdateVerdict {
+        if let existing = manualCheckTask {
+            return await existing.value
+        }
+        isCheckingManually = true
+        let task = Task<AppStoreUpdateVerdict, Never> { @MainActor in
+            let store = await fetchVersion()
+            guard !Task.isCancelled else { return .unavailable }
+            return finish(storeVersion: store)
+        }
+        manualCheckTask = task
+        let verdict = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        if manualCheckTask == task {
+            manualCheckTask = nil
+            isCheckingManually = false
+        }
+        return verdict
+    }
+
     func dismiss() {
         offeredVersion = nil
     }
 
-    private func finish(storeVersion: String?) {
-        switch AppStoreUpdateVerdict.make(installed: installedVersion(), storeVersion: storeVersion) {
+    @discardableResult
+    private func finish(storeVersion: String?) -> AppStoreUpdateVerdict {
+        let verdict = AppStoreUpdateVerdict.make(installed: installedVersion(), storeVersion: storeVersion)
+        switch verdict {
         case .unavailable:
-            return
+            break
         case .current:
             AppStoreUpdateLookup.recordSuccess(now(), in: defaults)
         case .newer(let version):
             AppStoreUpdateLookup.recordSuccess(now(), in: defaults)
             offeredVersion = version
         }
+        return verdict
     }
 }

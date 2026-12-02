@@ -35,12 +35,9 @@ func publishedCameraRemovalDays(
     let currentHandles = Set(current.map(\.id))
     let missing = previous.filter { !currentHandles.contains($0.id) }
     guard !missing.isEmpty else { return [] }
-    var currentByBucket: [String: [CameraFile]] = [:]
-    for file in current { currentByBucket[PreviewPhotoDelete.logicalBucketKey(file), default: []].append(file) }
+    let currentIdentities = Set(current.map(PublishedPhotoIdentity.init))
     return Set(missing.compactMap { file -> String? in
-        let survived = currentByBucket[PreviewPhotoDelete.logicalBucketKey(file)]?
-            .contains { PreviewPhotoDelete.isDualCardBackupCopy(file, $0) } == true
-        guard !survived else { return nil }
+        guard !currentIdentities.contains(PublishedPhotoIdentity(file)) else { return nil }
         guard let captureDate = file.captureDate, captureDate.count >= 8 else {
             return PhotoCatalogGrouping.unknownDay
         }
@@ -63,17 +60,16 @@ func reconciledExpandedBurstIDs(
     let previouslyExpanded = previousGroups.filter { expandedIDs.contains($0.id) }
     guard !previouslyExpanded.isEmpty else { return reconciled }
 
-    var successorsByBucket: [String: [(file: CameraFile, groupID: String)]] = [:]
+    var successorsByIdentity: [PublishedPhotoIdentity: [String]] = [:]
     for group in currentGroups {
         for file in group.files {
-            successorsByBucket[PreviewPhotoDelete.logicalBucketKey(file), default: []].append((file, group.id))
+            successorsByIdentity[PublishedPhotoIdentity(file), default: []].append(group.id)
         }
     }
     for group in previouslyExpanded {
         for file in group.files {
-            for candidate in successorsByBucket[PreviewPhotoDelete.logicalBucketKey(file)] ?? []
-                where PreviewPhotoDelete.isDualCardBackupCopy(file, candidate.file) {
-                reconciled.insert(candidate.groupID)
+            for groupID in successorsByIdentity[PublishedPhotoIdentity(file)] ?? [] {
+                reconciled.insert(groupID)
             }
         }
     }
@@ -183,6 +179,31 @@ func retainedPhotoPreviewIDs(
 func neighboringPhotoPreviewIndices(entries: [PhotoPreviewEntry], currentIndex: Int) -> [Int] {
     guard entries.indices.contains(currentIndex) else { return [] }
     return [currentIndex - 1, currentIndex + 1].filter(entries.indices.contains)
+}
+
+/// Android's preview pager composes one page beyond the viewport. Farther
+/// pages stay in the model so indices remain stable, without a photo view.
+func photoPreviewPageIsMounted(itemIndex: Int, currentIndex: Int, radius: Int = 1) -> Bool {
+    radius >= 0 && abs(itemIndex - currentIndex) <= radius
+}
+
+/// Pages hosted while a collapsed collection inserts its members and slides
+/// onto the first photo: everything up to and including that photo. The rest
+/// of the burst stays in the model, but putting it in the pager during the
+/// 205ms slide keeps moving the destination frame.
+func photoPreviewExpandSlidePageCount(collectionIndex: Int) -> Int {
+    collectionIndex + 2
+}
+
+/// A page inserted into TabView can report a stacked or zero frame for several
+/// layouts. Sliding toward that measurement stays put, then the final selection
+/// change snaps the photo into place. Use the real center only when it already
+/// sits about one page away.
+func photoPreviewSlideTarget(measuredCenter: CGFloat?, expectedCenter: CGFloat, pageWidth: CGFloat) -> CGFloat {
+    guard pageWidth > 0, let measuredCenter, abs(measuredCenter - expectedCenter) <= pageWidth * 0.25 else {
+        return expectedCenter
+    }
+    return measuredCenter
 }
 
 /// Reproduces Android's initial preview item list.  Only the first member of a

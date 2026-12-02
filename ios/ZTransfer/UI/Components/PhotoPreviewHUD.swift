@@ -41,6 +41,8 @@ struct PreviewHUDTitle: View {
     private var padding: CGFloat { compact ? 5 : 6 }
     private var fillAlpha: Double { compact ? 0.72 : 0.85 }
 
+    @Environment(\.displayScale) private var displayScale
+
     var body: some View {
         let badges = badgeData()
         // The Android row measures the badges first and gives the filename
@@ -59,7 +61,7 @@ struct PreviewHUDTitle: View {
             .lineLimit(1)
             .truncationMode(.tail)
             .foregroundStyle(.white.opacity(compact ? 0.94 : 0.88))
-            .shadow(color: .black.opacity(compact ? 0.35 : 0), radius: 6)
+            .shadow(color: .black.opacity(compact ? 0.35 : 0), radius: 6 / max(displayScale, 1))
     }
 
     private func badgeRow(_ badges: [Badge]) -> some View {
@@ -135,6 +137,8 @@ struct PreviewHUDDetail: View {
     let loading: Bool
     let text: String
 
+    @Environment(\.displayScale) private var displayScale
+
     var body: some View {
         ZStack(alignment: .leading) {
             if loading {
@@ -153,7 +157,7 @@ struct PreviewHUDDetail: View {
             } else if !text.isEmpty {
                 Text(text).zTransferTypography(.init(size: 12, lineHeight: 16))
                     .lineLimit(1).foregroundStyle(.white.opacity(0.72))
-                    .shadow(color: .black.opacity(0.35), radius: 6)
+                    .shadow(color: .black.opacity(0.35), radius: 6 / max(displayScale, 1))
                     .id(text).transition(.opacity)
             }
         }

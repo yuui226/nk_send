@@ -69,13 +69,75 @@ struct CameraDisconnectedState: View {
     }
 
     @ViewBuilder private var icon: some View {
+        CameraModeErrorIcon(mode: mode)
+    }
+}
+
+/// Shared 64pt mode icon in disconnected/error style, matching Android's
+/// `FileListEmptyState` so transport errors and camera rejections share one
+/// consistent visual language instead of raw single-line error text.
+struct CameraModeErrorIcon: View {
+    let mode: CameraPresentationMode
+    var tint: Color = ZTransferColors.statusError
+
+    var body: some View {
         switch mode {
-        case .usb: ClassicUSBIcon(tint: ZTransferColors.statusError)
-        case .sta: STASignalIcon(connected: false, tint: ZTransferColors.statusError)
+        case .usb:
+            ClassicUSBIcon(tint: tint)
+        case .sta:
+            STASignalIcon(connected: false, tint: tint)
         case .ap:
-            Image(systemName: "wifi.slash").resizable().scaledToFit()
-                .foregroundStyle(ZTransferColors.statusError)
+            Image(systemName: "wifi.slash")
+                .resizable()
+                .scaledToFit()
+                .foregroundStyle(tint)
         }
+    }
+}
+
+/// Android-aligned error placeholder for non-disconnect camera failures (e.g.
+/// camera busy, storage unavailable, or protocol rejection): 64pt mode icon,
+/// inferred cause title, friendly hint, optional compact error code, and retry.
+struct CameraErrorStateView: View {
+    let mode: CameraPresentationMode
+    let failure: CameraUserFailure
+    let onRetry: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            CameraModeErrorIcon(mode: mode)
+                .frame(width: 64, height: 64)
+            Spacer().frame(height: 16)
+            Text(failure.title)
+                .zTransferTypography(.titleMedium, weight: .medium)
+                .foregroundStyle(ZTransferColors.primaryText)
+                .multilineTextAlignment(.center)
+            Spacer().frame(height: 6)
+            Text(failure.message)
+                .zTransferTypography(.bodySmall)
+                .foregroundStyle(ZTransferColors.secondaryText)
+                .multilineTextAlignment(.center)
+            if let formattedCode = failure.formattedCode {
+                Spacer().frame(height: 6)
+                Text(formattedCode)
+                    .zTransferTypography(.labelSmall)
+                    .foregroundStyle(ZTransferColors.secondaryText.opacity(0.72))
+                    .multilineTextAlignment(.center)
+            }
+            Spacer().frame(height: 20)
+            Button(action: onRetry) {
+                HStack(spacing: 6) {
+                    Text(AppLocalized.resource("retry"))
+                        .zTransferTypography(.labelLarge, weight: .medium)
+                        .foregroundStyle(ZTransferColors.primaryText)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+            }
+            .buttonStyle(ZTransferGlassButtonStyle(cornerRadius: 22))
+            .accessibilityIdentifier("camera-error-retry")
+        }
+        .accessibilityIdentifier("camera-error-\(mode.rawValue)")
     }
 }
 

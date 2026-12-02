@@ -12,6 +12,11 @@ actor PhotoExifStore {
         negative.removeAll(keepingCapacity: true)
     }
 
+    func cached(file: CameraFile) -> PhotoExif? {
+        let captureDate = file.captureDate ?? "0"
+        return values["\(file.fileName)_\(file.size)_\(captureDate)"]
+    }
+
     func load(file: CameraFile, read: @escaping @Sendable (Int64) async throws -> Data) async throws -> PhotoExif? {
         let captureDate = file.captureDate ?? "0"
         let key = "\(file.fileName)_\(file.size)_\(captureDate)"

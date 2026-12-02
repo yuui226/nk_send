@@ -638,3 +638,13 @@
 "sta_camera_refused_repair" = "相機拒絕連線，請在相機上建立新的網路設定檔並重新配對。";
 
 "tip_sta_no_mobile_data" = "傳送照片不消耗行動數據";
+
+"camera_rejected_response" = "相機已拒絕回應";
+
+"camera_error_busy_hint" = "相機正在處理其他操作，請稍後重試";
+
+"camera_error_storage_hint" = "請檢查相機記憶卡狀態後重試";
+
+"camera_error_rejected_hint" = "請檢查相機目前模式或重新連線後重試";
+
+"camera_error_code_format" = "錯誤碼 %1$s";

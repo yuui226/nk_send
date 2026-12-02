@@ -40,10 +40,38 @@ struct PreviewDeleteControl: View {
     @State private var bounceVelocity: CGFloat = 0
     @State private var blinkStarted: ContinuousClock.Instant?
     @State private var lastBlinkAlpha: CGFloat = 1
-    @State private var resultAlpha: CGFloat = 0
-    @State private var resultScale: CGFloat = 0.55
-    @State private var resultSucceeded = false
+    @State private var resultAlpha: CGFloat
+    @State private var resultScale: CGFloat
+    @State private var resultSucceeded: Bool
     @State private var confirmedRetract = false
+
+    init(
+        motion: PreviewDeletePull,
+        expanded: Binding<Bool>,
+        eligible: Bool,
+        visualState: VisualState,
+        blockedKey: String?,
+        canConfirm: @escaping () -> Bool,
+        onPullStarted: @escaping () -> Void,
+        onBlocked: @escaping () -> Void,
+        onConfirm: @escaping () -> Void,
+        haptics: ZTransferHaptics = .shared
+    ) {
+        self.motion = motion
+        self._expanded = expanded
+        self.eligible = eligible
+        self.visualState = visualState
+        self.blockedKey = blockedKey
+        self.canConfirm = canConfirm
+        self.onPullStarted = onPullStarted
+        self.onBlocked = onBlocked
+        self.onConfirm = onConfirm
+        self.haptics = haptics
+        let isResult = visualState == .succeeded || visualState == .failed
+        _resultAlpha = State(initialValue: isResult ? 1 : 0)
+        _resultScale = State(initialValue: isResult ? 1 : 0.55)
+        _resultSucceeded = State(initialValue: visualState == .succeeded)
+    }
 
     private var progress: CGFloat { min(max(distance / Self.threshold, 0), 1) }
     private var armed: Bool { vertical && distance >= Self.threshold }
@@ -83,7 +111,17 @@ struct PreviewDeleteControl: View {
             .scaleEffect(x: scaleX, y: scaleY)
             .offset(y: y)
             .overlay(alignment: .leading) {
-                PreviewDeleteTouchInput(enabled: available, onMove: updatePull, onRelease: finishPull, onCancel: resetPull)
+                let horizontalSlop = min(6, max(0, (48 - (36 + visibleWidth)) / 2))
+                PreviewDeleteTouchInput(
+                    enabled: available,
+                    busy: busy,
+                    canPull: expanded && available,
+                    horizontalTapInset: 6 - horizontalSlop,
+                    onMove: updatePull,
+                    onRelease: finishPull,
+                    onCancel: resetPull,
+                    onTouchEnded: { motion.ownsTouch = false }
+                )
                     .frame(width: 48 + visibleWidth, height: 48)
                     .offset(x: -6)
                     .accessibilityHidden(true)
@@ -97,7 +135,10 @@ struct PreviewDeleteControl: View {
             : (armed ? AppLocalized.resource("preview_delete_release") : blockedKey.map { AppLocalized.resource($0) } ?? ""))
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("preview-delete")
-        .accessibilityAction { toggleExpanded() }
+        .accessibilityAction {
+            guard expanded || available else { return }
+            toggleExpanded()
+        }
         .accessibilityActions {
             if expanded && available {
                 Button(AppLocalized.resource("preview_delete_confirm")) {
@@ -116,7 +157,7 @@ struct PreviewDeleteControl: View {
                 resultSucceeded = state == .succeeded
             }
             withAnimation(.timingCurve(0.4, 0, 0.2, 1, duration: 0.24)) { resultAlpha = result ? 1 : 0 }
-            withAnimation(result ? Self.bouncy : .easeInOut(duration: 0.12)) { resultScale = result ? 1 : 0.55 }
+            withAnimation(result ? Self.bouncy : .timingCurve(0.4, 0, 0.2, 1, duration: 0.12)) { resultScale = result ? 1 : 0.55 }
         }
         .onChange(of: expanded) { if !$0 { confirmedRetract = false } }
         .onChange(of: available) { if !$0 && tracking { resetPull() } }
@@ -142,16 +183,16 @@ struct PreviewDeleteControl: View {
                         : (busy ? lastBlinkAlpha : (blockedKey == nil ? 0.76 + 0.24 * progress : 0.42))
                     Image(systemName: "trash.fill").font(.system(size: 16, weight: .medium))
                         .foregroundStyle(error.mix(with: .white, by: armedFraction, scheme: scheme))
-                        .opacity(alpha * (1 - resultAlpha))
-                        .scaleEffect((1 + 0.16 * progress + 0.10 * armedFraction) * (1 - 0.35 * resultAlpha))
-                        .rotationEffect(.degrees(-24 * resultAlpha))
+                        .opacity(alpha * (1 - animatedResultAlpha))
+                        .scaleEffect((1 + 0.16 * progress + 0.10 * armedFraction) * (1 - 0.35 * animatedResultAlpha))
+                        .rotationEffect(.degrees(-24 * animatedResultAlpha))
                 }
                 Image(systemName: resultSucceeded ? "checkmark" : "xmark")
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(tint)
                     .scaleEffect(resultScale)
-                    .opacity(resultAlpha)
-                    .rotationEffect(.degrees((resultSucceeded ? 18 : -18) * (1 - resultAlpha)))
+                    .opacity(animatedResultAlpha)
+                    .rotationEffect(.degrees((resultSucceeded ? 18 : -18) * (1 - animatedResultAlpha)))
             }
             .frame(width: 18, height: 36)
             .padding(.leading, 9)
@@ -313,13 +354,19 @@ private struct PreviewDeleteResultTintPresentation<Content: View>: View, Animata
 /// directly so a cancelled or multi-touch pull cannot commit a delete.
 struct PreviewDeleteTouchInput: UIViewRepresentable {
     var enabled: Bool = true
+    var busy: Bool = false
+    var canPull: Bool = true
+    var horizontalTapInset: CGFloat = 0
     let onMove: (CGSize) -> Void
     let onRelease: (CGSize) -> Void
     let onCancel: () -> Void
+    var onTouchEnded: () -> Void = {}
 
     func makeUIView(context: Context) -> Input {
         let view = Input()
         view.isMultipleTouchEnabled = true
+        view.lastEnabled = enabled
+        view.lastBusy = busy
         return view
     }
 
@@ -327,18 +374,33 @@ struct PreviewDeleteTouchInput: UIViewRepresentable {
         view.move = onMove
         view.release = onRelease
         view.cancel = onCancel
-        if !enabled && view.hasActiveTouch { view.reset() }
+        view.touchEnded = onTouchEnded
+        view.canPull = canPull
+        view.horizontalTapInset = horizontalTapInset
+        // Mirror Compose `.pointerInput(file, enabled, busy)`: only restart an
+        // in-progress gesture when `enabled` or `busy` transitions mid-touch,
+        // so tapping an already-disabled delete button still reaches `onRelease`.
+        let keyChanged = (view.lastEnabled != enabled) || (view.lastBusy != busy)
+        view.lastEnabled = enabled
+        view.lastBusy = busy
+        if keyChanged && view.hasActiveTouch { view.reset() }
     }
 
     final class Input: UIView {
         var move: (CGSize) -> Void = { _ in }
         var release: (CGSize) -> Void = { _ in }
         var cancel: () -> Void = {}
+        var touchEnded: () -> Void = {}
+        var canPull = true
+        var horizontalTapInset: CGFloat = 0
+        var lastEnabled = true
+        var lastBusy = false
         private var finger: UITouch?
         var hasActiveTouch: Bool { finger != nil }
         private var origin = CGPoint.zero
         private var boundsAtDown = CGRect.zero
         private var pulling = false
+        private var gestureRejected = false
 
         private func hasUnexpectedOtherTouches(_ event: UIEvent?, allowed: UITouch) -> Bool {
             guard let ownTouches = event?.touches(for: self) else { return false }
@@ -346,7 +408,7 @@ struct PreviewDeleteTouchInput: UIViewRepresentable {
         }
 
         private func withinTapBounds(_ point: CGPoint) -> Bool {
-            boundsAtDown.contains(point)
+            boundsAtDown.insetBy(dx: horizontalTapInset, dy: 0).contains(point)
         }
 
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -354,6 +416,8 @@ struct PreviewDeleteTouchInput: UIViewRepresentable {
                   !hasUnexpectedOtherTouches(event, allowed: touch),
                   let window, window.isKeyWindow else { reset(); return }
             finger = touch
+            gestureRejected = false
+            pulling = false
             origin = touch.location(in: window)
             boundsAtDown = convert(bounds, to: window)
             move(.zero)
@@ -363,13 +427,25 @@ struct PreviewDeleteTouchInput: UIViewRepresentable {
             guard let finger, touches.contains(finger),
                   !hasUnexpectedOtherTouches(event, allowed: finger),
                   let window, window.isKeyWindow else { reset(); return }
+            if gestureRejected { return }
             let point = finger.location(in: window)
             let delta = CGSize(width: point.x - origin.x, height: point.y - origin.y)
             if !pulling && hypot(delta.width, delta.height) > 8 {
-                guard delta.height > abs(delta.width) else { reset(); return }
+                guard canPull, delta.height > abs(delta.width) else {
+                    // Keep `finger` claimed until lift so the parent queue-swipe
+                    // recognizer cannot hijack a drag that started on the delete
+                    // button (matching Compose consuming `down`).
+                    gestureRejected = true
+                    move(delta)
+                    return
+                }
                 pulling = true
             }
-            guard pulling || withinTapBounds(point) else { reset(); return }
+            guard pulling || withinTapBounds(point) else {
+                gestureRejected = true
+                move(delta)
+                return
+            }
             move(delta)
         }
 
@@ -379,10 +455,14 @@ struct PreviewDeleteTouchInput: UIViewRepresentable {
                   let window, window.isKeyWindow else { reset(); return }
             let point = finger.location(in: window)
             let delta = CGSize(width: point.x - origin.x, height: point.y - origin.y)
+            let wasPulling = pulling
+            let wasRejected = gestureRejected
             self.finger = nil
-            if pulling || withinTapBounds(point) { release(delta) }
-            else { cancel() }
             pulling = false
+            gestureRejected = false
+            if !wasRejected, (wasPulling || withinTapBounds(point)) { release(delta) }
+            else { cancel() }
+            touchEnded()
         }
 
         override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { reset() }
@@ -403,7 +483,13 @@ struct PreviewDeleteTouchInput: UIViewRepresentable {
 
         deinit { NotificationCenter.default.removeObserver(self) }
 
-        func reset() { finger = nil; pulling = false; cancel() }
+        func reset() {
+            finger = nil
+            pulling = false
+            gestureRejected = false
+            cancel()
+            touchEnded()
+        }
     }
 }
 

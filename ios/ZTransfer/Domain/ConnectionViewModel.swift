@@ -501,16 +501,9 @@ final class ConnectionViewModel: ObservableObject {
         case STAConnectionError.pairingRequired, STAConnectionError.pairingNotConfirmed: return AppLocalized.resource("sta_camera_refused_repair")
         case STAConnectionError.noMedia: return AppLocalized.resource("sta_camera_no_media")
         case STAConnectionError.notFound: return AppLocalized.resource("sta_camera_not_found")
-        case is STAPairingCompleted: return "Nikon pairing completed; reconnect required"
-        case STAConnectionError.albumUnavailable(let response):
-            return String(format: "STA album access unavailable (0x%04X)", response)
-        case STAConnectionError.initializationFailed(let response):
-            return "Nikon STA initialization failed: 0x" + String(response, radix: 16)
-        case STAConnectionError.pairingQueryFailed(let response):
-            return "Nikon pairing query failed: 0x" + String(response, radix: 16)
-        case STAConnectionError.pairingResultFailed(let response):
-            return "Nikon pairing result failed: 0x" + String(response, radix: 16)
-        default: return cause.localizedDescription
+        default:
+            let mode: CameraPresentationMode = state.wirelessMode == .sta ? .sta : .ap
+            return CameraErrorPresentation.classify(error, mode: mode).compactMessage
         }
     }
 
@@ -944,20 +937,17 @@ final class ConnectionViewModel: ObservableObject {
         switch error {
         case let readiness as CameraPhotoReadinessError:
             return readiness.message
-        case CameraTransportError.timeout, PTPSessionError.timeout:
-            return AppLocalized.resource("usb_camera_not_ready")
         case CameraTransportError.permissionDenied:
             return AppLocalized.resource("usb_permission_required")
-        case CameraTransportError.disconnected, CameraTransportError.unavailable:
-            return AppLocalized.resource("usb_camera_not_ready")
-        case PTPSessionError.invalidated:
-            return AppLocalized.resource("usb_camera_not_ready")
-        case PTPSessionError.responseCode, PTPSessionError.invalidResponse,
-             PTPSessionError.unexpectedResponseType, CameraTransportError.protocolError,
-             CameraRepositoryError.invalidDataset:
+        case CameraTransportError.timeout, PTPSessionError.timeout,
+             CameraTransportError.disconnected, CameraTransportError.unavailable,
+             PTPSessionError.invalidated, PTPSessionError.responseCode,
+             PTPSessionError.invalidResponse, PTPSessionError.unexpectedResponseType,
+             CameraTransportError.protocolError, CameraRepositoryError.invalidDataset:
             return AppLocalized.resource("usb_camera_not_ready")
         default:
-            return error.localizedDescription
+            let classified = CameraErrorPresentation.classify(error, mode: .usb)
+            return classified.isDisconnected ? AppLocalized.resource("usb_camera_not_ready") : classified.compactMessage
         }
     }
 }

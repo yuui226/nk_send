@@ -122,35 +122,8 @@ enum CameraDownloadError: Error, Equatable, LocalizedError, Sendable {
         }
     }
 
-    // PtpConstants.RESPONSE_MESSAGES / translateResponse, without new text.
     private static func responseMessage(_ code: UInt16) -> String {
-        let key: String?
-        switch code {
-        case 0x2003: key = "ptp_session_not_open"
-        case 0x2005, 0x200A: key = "ptp_operation_not_supported"
-        case 0x2006, 0x201D: key = "ptp_invalid_parameter"
-        case 0x2009: key = "ptp_object_not_exist"
-        case 0x200B, 0x2014: key = "ptp_incompatible_spec"
-        case 0x200C: key = "ptp_storage_full"
-        case 0x200D, 0x200E: key = "ptp_file_protected"
-        case 0x2013, 0xA802: key = "ptp_storage_unavailable"
-        case 0x2015: key = "ptp_no_object"
-        case 0x2019: key = "ptp_device_busy"
-        case 0x201A: key = "ptp_no_parent"
-        case 0x201E: key = "ptp_session_already_open"
-        case 0x201F: key = "ptp_transfer_cancelled"
-        case 0xA801: key = "ptp_firmware_error"
-        default: key = nil
-        }
-        if let key { return AppLocalized.resource(key) }
-        let fallback: String
-        switch code & 0xFF00 {
-        case 0x2000: fallback = "ptp_general_error"
-        case 0xA000: fallback = "ptp_device_error"
-        case 0xA800: fallback = "ptp_firmware_error_code"
-        default: fallback = "ptp_unknown_error"
-        }
-        return AppLocalized.formattedResource(fallback, ["%1$s": String(code, radix: 16).uppercased()])
+        PTPResponseTranslator.message(for: code)
     }
 }
 

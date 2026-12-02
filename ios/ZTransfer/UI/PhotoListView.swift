@@ -682,9 +682,34 @@ private struct PhotoListSessionTaskID: Equatable {
                         } else {
                             switch model.loadState {
                             case .idle, .loading:
-                                ProgressView().frame(maxWidth: .infinity).padding(.top, 48)
-                            case let .failed(message):
-                                Text(message).zTransferText(size: ZTransferMetrics.body).padding()
+                                VStack(spacing: 16) {
+                                    ProgressView()
+                                        .tint(ZTransferColors.accentBlue)
+                                    Text(AppLocalized.resource("loading_file_list"))
+                                        .zTransferTypography(.bodyMedium)
+                                        .foregroundStyle(ZTransferColors.secondaryText)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.top, 150)
+                            case let .failed(failure):
+                                if failure.isDisconnected {
+                                    CameraDisconnectedState(
+                                        mode: presentationMode,
+                                        onRetrySTA: onRetrySTA
+                                    )
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.horizontal, 32)
+                                        .padding(.top, 150)
+                                } else {
+                                    CameraErrorStateView(
+                                        mode: presentationMode,
+                                        failure: failure,
+                                        onRetry: { model.retryFailedLoad() }
+                                    )
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.horizontal, 32)
+                                        .padding(.top, 150)
+                                }
                             case .loaded:
                                 PhotoListRatingEmptyState(progress: model.ratingProgress, filter: model.filter,
                                                           protectionAvailable: model.protectionFilteringEnabled,
@@ -1098,7 +1123,9 @@ private struct PhotoListSessionTaskID: Equatable {
                          effectsStore: effectsStore, effectsDirectory: directoryStore,
                          isSessionConnected: isSessionConnected,
                          burstIDByFile: previewBurstIDsAtOpen,
-                         transferredFileIDs: model.transferredFileIDs, selectedFile: $selectedFile,
+                         // Album selection mounts the overlay and onDismiss returns the final
+                         // page; a constant binding avoids rebuilding the grid on every swipe.
+                         transferredFileIDs: model.transferredFileIDs, selectedFile: .constant(selectedFile),
                          directory: indexedTransferDirectory,
                          storageMode: effectiveStorageMode,
                          queueTarget: queueTargetBounds == .zero ? nil : queueTargetBounds,

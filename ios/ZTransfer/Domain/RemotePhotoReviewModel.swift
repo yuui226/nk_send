@@ -220,15 +220,15 @@ final class RemotePhotoReviewModel: ObservableObject {
         return current(id)
     }
 
-    func preview<T>(_ operation: () async -> T?) async throws -> T? {
+    func preview<T>(_ operation: () async throws -> T?) async throws -> T? {
         let id = generation
         guard current(id) else { throw CancellationError() }
-        var result = await operation()
+        var result = try await operation()
         try Task.checkCancellation()
         if result == nil, await stopForCompatibility(id) {
             try await Task.sleep(for: .milliseconds(200))
             guard current(id) else { throw CancellationError() }
-            result = await operation()
+            result = try await operation()
         }
         try Task.checkCancellation()
         guard current(id) else { throw CancellationError() }

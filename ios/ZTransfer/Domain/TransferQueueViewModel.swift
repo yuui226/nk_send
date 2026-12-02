@@ -71,14 +71,15 @@ final class TransferQueueViewModel: ObservableObject {
                              onCatalogUpdated: @escaping @MainActor @Sendable ([CameraFile], [CameraFile]) async -> Void,
                              selectionIssue: @escaping @MainActor @Sendable () -> String?) async -> [PreviewPhotoDeleteResult] {
         let handles = Set(targets.map { $0.file.id })
-        let context = await session.repository.previewPhotoDeleteContext()
         let slots = targets.map { $0.slot.map(String.init) ?? "single" }.joined(separator: ",")
         let trace = PreviewPhotoDeleteDiagnostics.begin(
-            "photo=\(targets.first?.file.fileExtension ?? "") \(context) slots=\(slots)")
+            "photo=\(targets.first?.file.fileExtension ?? "") slots=\(slots)")
         let queue = self.queue
         let results = await queue.withPreviewDeleteReservation(handles: handles, targetCount: targets.count, trace: trace) {
-            await session.repository.deletePreviewPhotos(targets, permission: permission, trace: trace,
-                                                         onCatalogUpdated: onCatalogUpdated) {
+            let context = await session.repository.previewPhotoDeleteContext()
+            trace.record(context)
+            return await session.repository.deletePreviewPhotos(targets, permission: permission, trace: trace,
+                                                                onCatalogUpdated: onCatalogUpdated) {
                 let blockedByQueue = await queue.snapshot().blocksPreviewDeletion(handles: handles)
                 if blockedByQueue {
                     trace.record("blocked: transfer queue became active")

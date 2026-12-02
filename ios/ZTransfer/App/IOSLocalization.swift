@@ -39,8 +39,8 @@ enum IOSLocalization {
         // that its media store indexes automatically.
         "transfer_save_destination": ["zh": "保存位置", "en": "Save to", "hant": "儲存位置"],
         "transfer_save_photo_library": ["zh": "保存到相册", "en": "Photo library", "hant": "儲存到相簿"],
-        "transfer_save_folder": ["zh": "保存到文件夹", "en": "Folder", "hant": "儲存到資料夾"],
-        "transfer_save_destination_summary": ["zh": "保存到相册时，照片和视频进入系统照片里的「Z传」相簿，其他 App 也能看到，此时不能选择存放方式。保存到文件夹时才使用所选目录，并可统一存放、按天存放或按类存放。开始传入相册前，需要允许完全访问照片。", "en": "Photo library saves photos and videos into the Z传 album, where Photos and other apps can see them, and storage mode is unavailable. Folder uses the chosen directory, grouped together, by day, or by type. Full photo access is requested when a transfer to the album starts.", "hant": "儲存到相簿時，照片和影片會進入系統照片裡的「Z傳」相簿，其他 App 也能看到，此時不能選擇儲存方式。儲存到資料夾時才使用所選目錄，並可統一儲存、按天儲存或按類儲存。開始傳入相簿前，需要允許完全取用照片。"],
+        "transfer_save_folder": ["zh": "保存到指定文件夹", "en": "Selected folder", "hant": "儲存到指定資料夾"],
+        "transfer_save_destination_summary": ["zh": "保存到相册时，照片和视频进入系统照片里的「Z传」相簿，其他 App 也能看到，此时不能选择存放方式。保存到指定文件夹时才使用所选目录，并可统一存放、按天存放或按类存放。开始传入相册前，需要允许完全访问照片。", "en": "Photo library saves photos and videos into the Z传 album, where Photos and other apps can see them, and storage mode is unavailable. Selected folder uses the chosen directory, grouped together, by day, or by type. Full photo access is requested when a transfer to the album starts.", "hant": "儲存到相簿時，照片和影片會進入系統照片裡的「Z傳」相簿，其他 App 也能看到，此時不能選擇儲存方式。儲存到指定資料夾時才使用所選目錄，並可統一儲存、按天儲存或按類儲存。開始傳入相簿前，需要允許完全取用照片。"],
         "transfer_photo_access_blocked": ["zh": "需要允许完全访问照片，才能保存到「Z传」相簿。请到“设置 → 隐私与安全性 → 照片”中为 Z传 选择完全访问。", "en": "Full photo access is required to save into the Z传 album. In Settings → Privacy & Security → Photos, choose Full Access for ZTransfer.", "hant": "需要允許完全取用照片，才能儲存到「Z傳」相簿。請到「設定 → 隱私權與安全性 → 照片」中為 Z傳 選擇完全取用。"],
         "transfer_photo_import_failed": ["zh": "无法保存到照片图库", "en": "Could not save to the photo library.", "hant": "無法儲存到照片圖庫"],
         "local_photo_batch_generate": ["zh": "生成并保存（%1$d）", "en": "Generate and save (%1$d)", "hant": "產生並儲存（%1$d）"],

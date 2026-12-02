@@ -114,7 +114,7 @@ struct AppLegalLinks: View {
     var compactSpacing = false
 
     var body: some View {
-        HStack(spacing: compactSpacing ? 2 : 8) {
+        HStack(spacing: compactSpacing ? 2 : 6) {
             ForEach(AppLegalDocument.allCases, id: \.self) { document in
                 link(document)
                     .disabled(configuration.url(for: document) == nil)
@@ -128,9 +128,11 @@ struct AppLegalLinks: View {
             configuration.open(document, using: openURL)
         } label: {
             Text(AppLocalized.resource(document.titleKey(compact: true)))
-                .font(.system(size: ZTransferMetrics.caption, weight: .semibold))
+                .font(.system(size: compactSpacing ? 11 : ZTransferTypography.labelMedium.size, weight: .medium))
+                .foregroundStyle(ZTransferColors.primaryText)
+                .lineLimit(1)
                 .padding(.horizontal, compactSpacing ? 4 : 10)
-                .frame(minHeight: 28)
+                .frame(height: 28)
         }
         .buttonStyle(ZTransferGlassButtonStyle(cornerRadius: 14))
     }

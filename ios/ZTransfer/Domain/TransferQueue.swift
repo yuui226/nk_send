@@ -2645,16 +2645,14 @@ actor TransferQueue {
     }
 
     private func transferErrorMessage(_ error: Error) -> String {
+        if CameraErrorPresentation.isTransportLoss(error) {
+            // Android normalizes transport/socket/session drops to reconnect/resume guidance.
+            return AppLocalized.resource("error_camera_connection_lost")
+        }
         switch error {
-        case CameraTransportError.disconnected, CameraTransportError.unavailable:
-            return AppLocalized.resource("error_camera_connection_lost")
-        case CameraTransportError.timeout:
-            // Android normalizes socket timeouts to the same reconnect/resume guidance.
-            return AppLocalized.resource("error_camera_connection_lost")
-        case PTPSessionError.timeout, PTPSessionError.invalidated:
-            // PTP session loss has the same retry/resume meaning as the
-            // transport-level disconnect reported by Android.
-            return AppLocalized.resource("error_camera_connection_lost")
+        case PTPSessionError.responseCode(let code):
+            return AppLocalized.formattedResource("error_transfer_failed_reason",
+                                                  ["%1$s": PTPResponseTranslator.message(for: code)])
         case CameraRepositoryError.invalidDataset:
             return AppLocalized.resource("error_camera_metadata_unavailable")
         case CameraRepositoryError.resumeUnavailable:
@@ -2663,6 +2661,8 @@ actor TransferQueue {
             return AppLocalized.resource("error_open_file")
         case PhotoLibraryTransferError.publicationFailed:
             return AppLocalized.resource("transfer_photo_import_failed")
+        case let localized as LocalizedError where localized.errorDescription?.isEmpty == false:
+            return localized.errorDescription ?? AppLocalized.resource("transfer_failed")
         default:
             // Android's friendlyError normalizes transport failures even when
             // ImageCaptureCore/PTP wraps them in an NSError with only a text
@@ -2678,6 +2678,9 @@ actor TransferQueue {
                 [CocoaError.fileNoSuchFile.rawValue, CocoaError.fileReadNoSuchFile.rawValue].contains(native.code) ||
                 native.domain == NSPOSIXErrorDomain && native.code == Int(ENOENT) {
                 return AppLocalized.resource("error_dir_invalid")
+            }
+            if native.domain.hasPrefix("ZTransfer.") {
+                return AppLocalized.resource("transfer_failed")
             }
             return message
         }

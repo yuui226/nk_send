@@ -78,7 +78,7 @@ enum PhotoExifParser {
     static func parse(_ data: Data) -> PhotoExif? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         var metadata = parse(source)
-        if metadata?.orientation == nil { metadata?.orientation = parseJpegCropOrientation(data) }
+        if metadata?.orientation == nil { metadata?.orientation = parseJpegExplicitOrientation(data) }
         return metadata
     }
 
