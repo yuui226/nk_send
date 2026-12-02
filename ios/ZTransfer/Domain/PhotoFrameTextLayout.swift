@@ -248,9 +248,15 @@ struct PhotoFrameTextLayout {
     let baselines: [CGFloat]
 
     init(area: CGRect, bounds: [CGRect], preferredGap: CGFloat, verticalInset: CGFloat = 0) {
-        let inset = min(max(0, verticalInset), max(0, area.height) * 0.5)
-        let top = area.minY + inset
-        let availableHeight = max(0, area.height - inset * 2)
+        self.init(area: area, bounds: bounds, preferredGap: preferredGap,
+                  topInset: verticalInset, bottomInset: verticalInset)
+    }
+
+    init(area: CGRect, bounds: [CGRect], preferredGap: CGFloat, topInset: CGFloat, bottomInset: CGFloat) {
+        let clampedTop = min(max(0, topInset), max(0, area.height))
+        let clampedBottom = min(max(0, bottomInset), max(0, area.height - clampedTop))
+        let top = area.minY + clampedTop
+        let availableHeight = max(0, area.height - clampedTop - clampedBottom)
         let inkHeight = bounds.reduce(CGFloat.zero) { $0 + $1.height }
         // First compress gaps; shrink all text together only when the ink itself
         // cannot fit, preserving the Android 2% antialiasing allowance.

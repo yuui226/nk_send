@@ -200,6 +200,7 @@ enum PhotoEffectsRenderer {
         var parameterPosterPortrait = false
         var standardPlan: MetadataRowsPlan?
         var standardReferenceWidth: CGFloat?
+        var standardWatermarkReferenceEdge: CGFloat?
         var photoWatermarkReference: CGFloat?
         var filmStripPlan: FilmStripPlan?
         var plaquePlan: PlaquePlan?
@@ -223,6 +224,7 @@ enum PhotoEffectsRenderer {
         result.decorationBandHeight = layout.decorationBandHeight.map { $0 * scale }
         result.standardPlan = layout.standardPlan?.scaled(by: scale)
         result.standardReferenceWidth = layout.standardReferenceWidth.map { $0 * scale }
+        result.standardWatermarkReferenceEdge = layout.standardWatermarkReferenceEdge.map { $0 * scale }
         result.photoWatermarkReference = layout.photoWatermarkReference.map { $0 * scale }
         result.filmStripPlan = layout.filmStripPlan?.scaled(by: scale)
         result.plaquePlan = layout.plaquePlan?.scaled(by: scale)
@@ -1020,31 +1022,55 @@ enum PhotoEffectsRenderer {
             : CGRect(x: 0, y: base.photo.maxY, width: base.canvas.width, height: base.canvas.height - base.photo.maxY)
         // Android fonts use the unmodified reference design width; border width
         // changes available space, not the user's chosen type size.
-        let referenceWidth = standardLayout(base.photo.size).canvas.width
+        let reference = standardLayout(base.photo.size)
+        let referenceWidth = reference.canvas.width
+        let watermarkReferenceEdge = min(reference.canvas.width, reference.canvas.height)
         let plan = standardMetadataPlan(area: area, canvasWidth: referenceWidth, preset: preset,
             metadata: metadata, watermark: settings.watermark, settings: settings.metadata,
-            lightText: preset == .mist || preset == .cinema)
+            lightText: preset == .mist || preset == .cinema,
+            watermarkReferenceEdge: watermarkReferenceEdge)
         var result = base
         result.standardPlan = plan
         result.standardReferenceWidth = referenceWidth
+        result.standardWatermarkReferenceEdge = watermarkReferenceEdge
         if preset != .frosted {
             let requiredWidth = (plan.rows.map(\.layoutWidth).max() ?? 0) + referenceWidth * 0.16
             result.canvas.width = max(base.canvas.width, ceil(requiredWidth))
             result.photo.origin.x += floor((result.canvas.width - base.canvas.width) / 2)
         }
         guard !plan.rows.isEmpty else { return result }
-        let gap = referenceWidth * 0.0125
+        let avoidPhotoShadow = preset == .mist || preset == .cinema || preset == .minimal
+        let gapFactor: CGFloat = preset == .frosted ? 0.0125 : 0.010
+        let gap = referenceWidth * gapFactor
         let content = plan.inkHeight + gap * CGFloat(max(0, plan.rows.count - 1))
         let panelFraction: CGFloat = preset == .frosted ? 0.84 : 1
-        let requiredBand = content / (1 - PhotoFrameTextLayout.standardPaddingRatio * 2) / panelFraction
+        let requiredBand: CGFloat
+        if avoidPhotoShadow {
+            let topPadding = result.canvas.width * 0.020
+            let bottomPadding = max(area.height * PhotoFrameTextLayout.standardPaddingRatio, result.canvas.width * 0.012)
+            requiredBand = content + topPadding + bottomPadding
+        } else {
+            requiredBand = content / (1 - PhotoFrameTextLayout.standardPaddingRatio * 2) / panelFraction
+        }
         result.canvas.height = max(base.canvas.height, ceil(base.photo.maxY + requiredBand))
         return result
     }
 
+    private static func condensedSystemFont(size: CGFloat, weight: UIFont.Weight = .regular) -> UIFont {
+        UIFont.systemFont(ofSize: size, weight: weight, width: .condensed)
+    }
+
+    private static func italicFont(size: CGFloat, weight: UIFont.Weight, width: UIFont.Width = .standard) -> UIFont {
+        let base = UIFont.systemFont(ofSize: size, weight: weight, width: width)
+        guard let descriptor = base.fontDescriptor.withSymbolicTraits(
+            base.fontDescriptor.symbolicTraits.union(.traitItalic)
+        ) else { return base }
+        return UIFont(descriptor: descriptor, size: size)
+    }
+
     static func classicHeaderPlan(_ metadata: PhotoFrameMetadata, settings: PhotoFrameMetadataSettings, width: CGFloat) -> MetadataRowsPlan {
         guard !metadata.identity.isEmpty else { return MetadataRowsPlan(rows: [], watermarkIndex: nil) }
-        let font = UIFont(name: "HelveticaNeue-BlackItalic", size: width * 0.034)
-            ?? UIFont.italicSystemFont(ofSize: width * 0.034)
+        let font = italicFont(size: width * 0.034, weight: .black)
         let color = UIColor(red: 0.04, green: 0.043, blue: 0.047, alpha: 1)
         let photoWidth = width / 1.06
         let rows = frameIdentityRows(metadata: metadata, brandFont: font, modelFont: font,
@@ -1099,8 +1125,8 @@ enum PhotoEffectsRenderer {
         let detailValues = film
             ? [metadata.lensModel ?? "", metadata.frameDetailLine] + metadata.locationRows + (strip?.date == nil ? [metadata.dateTime ?? ""] : [])
             : [metadata.lensModel ?? "", classic ? metadata.classicSignatureDetailLine : metadata.frameDetailLine, metadata.dateTime ?? ""] + metadata.locationRows
-        let detailFont = negative ? (UIFont(name: "HelveticaNeue-Condensed", size: 18) ?? UIFont.systemFont(ofSize: 18))
-            : UIFont.systemFont(ofSize: classic ? 1060 * 0.024 : film ? 21 : 20)
+        let detailFont = negative ? condensedSystemFont(size: 18)
+            : UIFont.monospacedDigitSystemFont(ofSize: classic ? 1060 * 0.024 : film ? 21 : 20, weight: .regular)
         let details = (brandGallery ? [] : detailValues)
             .flatMap { metadataDescriptionRows($0, font: detailFont, color: ink,
                                                width: 900, preserveUnbreakableWidth: true, verticalPaddingRatio: 0.035) }
@@ -1125,7 +1151,8 @@ enum PhotoEffectsRenderer {
         let signature = hasSignature ? watermarkDescriptionRows(watermark.displayText,
             font: watermarkFont(watermark.font, size: referenceShortEdge * textSizeFraction(watermark.sizePercent)),
             color: signatureColor.withAlphaComponent(CGFloat(watermark.opacityPercent) / 100),
-            width: 884) : []
+            width: 884,
+            reserveEffectPadding: resolvedWatermarkEffect(watermark) != .none) : []
         func height(_ rows: [PhotoFrameTextRow]) -> CGFloat {
             rows.reduce(0) { $0 + $1.bounds.height } + CGFloat(max(0, rows.count - 1)) * gap
         }
@@ -1254,7 +1281,8 @@ enum PhotoEffectsRenderer {
         }
         if !layout.uniformBorder {
             drawAndroidMetadata(cg, area: area, canvasWidth: layout.standardReferenceWidth ?? layout.canvas.width, preset: preset, metadata: metadata, watermark: watermark, settings: settings,
-                                lightText: preset == .mist || preset == .cinema, preparedPlan: layout.standardPlan)
+                                lightText: preset == .mist || preset == .cinema, preparedPlan: layout.standardPlan,
+                                watermarkReferenceEdge: layout.standardWatermarkReferenceEdge)
         }
         var photoWatermark = watermark
         if !photoPlacement(photoWatermark.position) && photoWatermark.content == .image { photoWatermark.position = .photoBottomCenter }
@@ -1288,11 +1316,14 @@ enum PhotoEffectsRenderer {
             }
     }
 
-    /// Android FrameTextRun reserves max(1, textSize * 0.2) above/below band signatures.
-    /// Measurement happens before canvas expansion; preview scales this allowance with the row.
-    static func watermarkDescriptionRows(_ text: String, font: UIFont, color: UIColor, width: CGFloat) -> [PhotoFrameTextRow] {
-        metadataDescriptionRows(text, font: font, color: color, width: width, preserveUnbreakableWidth: true)
-            .map { $0.addingVerticalPadding(max(1, font.pointSize * 0.2)) }
+    /// Android FrameTextRun reserves max(1, textSize * 0.2) above/below band signatures
+    /// when effect ink (outline/shadow) is active. Plain band watermarks match normal
+    /// metadata vertical padding so the gap above the default watermark stays uniform.
+    static func watermarkDescriptionRows(_ text: String, font: UIFont, color: UIColor, width: CGFloat,
+                                         reserveEffectPadding: Bool = true) -> [PhotoFrameTextRow] {
+        let padding = reserveEffectPadding ? max(1, font.pointSize * 0.2) : font.pointSize * 0.035
+        return metadataDescriptionRows(text, font: font, color: color, width: width, preserveUnbreakableWidth: true)
+            .map { $0.addingVerticalPadding(padding) }
     }
 
     /// iOS release scope (2026-10-21): brand identity is plain EXIF text only.
@@ -1338,10 +1369,12 @@ enum PhotoEffectsRenderer {
 
     private static func drawMetadataRow(_ row: PhotoFrameTextRow, in cg: CGContext, x: CGFloat,
                                         baseline: CGFloat, scale: CGFloat, shadowOpacity: CGFloat = 0,
+                                        shadowBlur: CGFloat? = nil, shadowOffsetY: CGFloat? = nil,
                                         outline: Bool = false, watermarkShadow: Bool = false) {
         cg.saveGState()
         if shadowOpacity > 0 {
-            cg.setShadow(offset: CGSize(width: 0, height: scale), blur: 3 * scale,
+            cg.setShadow(offset: CGSize(width: 0, height: shadowOffsetY ?? scale),
+                         blur: shadowBlur ?? (3 * scale),
                          color: UIColor.black.withAlphaComponent(shadowOpacity).cgColor)
         }
         row.draw(in: cg, x: x, baseline: baseline, scale: scale, outline: outline, shadow: watermarkShadow)
@@ -1360,7 +1393,8 @@ enum PhotoEffectsRenderer {
     static func standardMetadataPlan(area: CGRect, canvasWidth: CGFloat,
                                              preset: PhotoFramePreset, metadata: PhotoFrameMetadata,
                                              watermark: PhotoFrameWatermark, settings: PhotoFrameMetadataSettings,
-                                             lightText: Bool) -> MetadataRowsPlan {
+                                             lightText: Bool,
+                                             watermarkReferenceEdge: CGFloat? = nil) -> MetadataRowsPlan {
         let color = lightText
             ? UIColor(red: 248.0 / 255.0, green: 250.0 / 255.0, blue: 252.0 / 255.0, alpha: 1)
             : UIColor(red: 25.0 / 255.0, green: 31.0 / 255.0, blue: 38.0 / 255.0, alpha: 1)
@@ -1385,14 +1419,16 @@ enum PhotoEffectsRenderer {
             rows += descriptions(lens, font: .systemFont(ofSize: canvasWidth * 0.0185, weight: .medium), color: muted, width: detailWidth)
         }
         let details = ([detail].filter { !$0.isEmpty } + metadata.locationRows)
-        rows += details.flatMap { descriptions($0, font: .systemFont(ofSize: canvasWidth * 0.020), color: muted, width: detailWidth) }
+        rows += details.flatMap { descriptions($0, font: .monospacedDigitSystemFont(ofSize: canvasWidth * 0.020, weight: .regular), color: muted, width: detailWidth) }
         let watermarkIndex = watermark.enabled && watermark.content == .text && !photoPlacement(watermark.position)
             ? rows.count : nil
         if watermarkIndex != nil {
+            let edge = watermarkReferenceEdge ?? canvasWidth
             rows += watermarkDescriptionRows(watermark.displayText,
-                                    font: watermarkFont(watermark.font, size: canvasWidth * textSizeFraction(watermark.sizePercent)),
+                                    font: watermarkFont(watermark.font, size: edge * textSizeFraction(watermark.sizePercent)),
                                     color: watermarkColor(watermark.color, preset).withAlphaComponent(CGFloat(watermark.opacityPercent) / 100),
-                                    width: columnWidth)
+                                    width: columnWidth,
+                                    reserveEffectPadding: resolvedWatermarkEffect(watermark) != .none)
         }
         return MetadataRowsPlan(rows: rows, watermarkIndex: watermarkIndex)
     }
@@ -1400,14 +1436,21 @@ enum PhotoEffectsRenderer {
     private static func drawAndroidMetadata(_ cg: CGContext, area: CGRect, canvasWidth: CGFloat,
                                              preset: PhotoFramePreset, metadata: PhotoFrameMetadata,
                                              watermark: PhotoFrameWatermark, settings: PhotoFrameMetadataSettings,
-                                             lightText: Bool, preparedPlan: MetadataRowsPlan?) {
+                                             lightText: Bool, preparedPlan: MetadataRowsPlan?,
+                                             watermarkReferenceEdge: CGFloat? = nil) {
         let plan = preparedPlan ?? standardMetadataPlan(area: area, canvasWidth: canvasWidth, preset: preset,
-            metadata: metadata, watermark: watermark, settings: settings, lightText: lightText)
+            metadata: metadata, watermark: watermark, settings: settings, lightText: lightText,
+            watermarkReferenceEdge: watermarkReferenceEdge)
         let rows = plan.rows
         let watermarkIndex = plan.watermarkIndex
+        let avoidPhotoShadow = preset == .mist || preset == .cinema || preset == .minimal
+        let gapFactor: CGFloat = preset == .frosted ? 0.0125 : 0.010
+        let basePadding = area.height * PhotoFrameTextLayout.standardPaddingRatio
+        let topInset = avoidPhotoShadow ? area.width * 0.020 : basePadding
+        let bottomInset = avoidPhotoShadow ? max(basePadding, area.width * 0.012) : basePadding
         let placement = PhotoFrameTextLayout(area: area, bounds: rows.map(\.bounds),
-                                             preferredGap: min(canvasWidth * 0.0125, area.height * 0.09),
-                                             verticalInset: area.height * PhotoFrameTextLayout.standardPaddingRatio)
+                                             preferredGap: min(canvasWidth * gapFactor, area.height * 0.09),
+                                             topInset: topInset, bottomInset: bottomInset)
         for (index, row) in rows.enumerated() {
             let width = row.layoutWidth * placement.scale
             let isWatermark = watermarkIndex.map { index >= $0 } ?? false
@@ -1484,27 +1527,30 @@ enum PhotoEffectsRenderer {
         func descriptions(_ text: String, font: UIFont, color: UIColor, width: CGFloat) -> [PhotoFrameTextRow] {
             metadataDescriptionRows(text, font: font, color: color, width: width, preserveUnbreakableWidth: true, verticalPaddingRatio: 0.035)
         }
+        let ink = UIColor(red: 24 / 255, green: 27 / 255, blue: 30 / 255, alpha: 1)
+        let secondaryInk = UIColor(red: 54 / 255, green: 59 / 255, blue: 64 / 255, alpha: 1)
         let labels = plaqueIdentityLabels(metadata)
         let hasWatermark = watermark.enabled && watermark.content == .text && !photoPlacement(watermark.position)
         let leftSignature = hasWatermark && (watermark.position == .auto || watermark.position == .left)
         let hasIdentity = labels.primary != nil || leftSignature
         let rightWidth = width * (hasIdentity ? 0.35 : 0.884)
-        let rightFont = UIFont.systemFont(ofSize: width * 0.020)
+        let rightFont = UIFont.monospacedDigitSystemFont(ofSize: width * 0.020, weight: .regular)
         let pieces = [metadata.frameDetailLine, metadata.dateTime ?? ""].filter { !$0.isEmpty }
         let combined = pieces.joined(separator: "   ")
-        let rightValues = (metadataRow(combined, font: rightFont, color: .black).width <= rightWidth ? [combined] : pieces) + metadata.locationRows
-        let right = rightValues.flatMap { descriptions($0, font: rightFont, color: .black, width: rightWidth) }
+        let rightValues = (metadataRow(combined, font: rightFont, color: ink).width <= rightWidth ? [combined] : pieces) + metadata.locationRows
+        let right = rightValues.flatMap { descriptions($0, font: rightFont, color: ink, width: rightWidth) }
         let leftWidth = width * (right.isEmpty ? 0.884 : 0.46)
         var left: [PhotoFrameTextRow] = []
         if let primary = labels.primary {
-            let font = UIFont.systemFont(ofSize: width * 0.027, weight: .medium)
-            left += descriptions(primary, font: font, color: .black, width: leftWidth)
+            let font = UIFont.systemFont(ofSize: width * 0.028, weight: .bold)
+            left += descriptions(primary, font: font, color: ink, width: leftWidth)
         }
-        left += descriptions(labels.secondary ?? "", font: .systemFont(ofSize: width * 0.0165), color: UIColor(white: 0.4, alpha: 1), width: leftWidth)
+        left += descriptions(labels.secondary ?? "", font: .systemFont(ofSize: width * 0.019, weight: .medium), color: secondaryInk, width: leftWidth)
         let signature = hasWatermark ? watermarkDescriptionRows(watermark.displayText,
             font: watermarkFont(watermark.font, size: width * textSizeFraction(watermark.sizePercent)),
             color: watermarkColor(watermark.color, .plaque).withAlphaComponent(CGFloat(watermark.opacityPercent) / 100),
-            width: leftSignature ? leftWidth : width * 0.884) : []
+            width: leftSignature ? leftWidth : width * 0.884,
+            reserveEffectPadding: resolvedWatermarkEffect(watermark) != .none) : []
         let watermarkStart = leftSignature ? left.count : nil
         if leftSignature { left += signature }
         let footer = leftSignature ? [] : signature
@@ -1536,6 +1582,17 @@ enum PhotoEffectsRenderer {
                     watermarkShadow: signature && watermark.effect == .shadow)
             }
         }
+        if !plan.left.isEmpty && !plan.right.isEmpty && plan.infoHeight > 0 {
+            let dividerX = band.minX + plan.rightX - band.width * 0.025
+            let strokeWidth = max(1, band.width * 0.0012)
+            cg.saveGState()
+            cg.setStrokeColor(UIColor(red: 222 / 255, green: 224 / 255, blue: 222 / 255, alpha: 1).cgColor)
+            cg.setLineWidth(strokeWidth)
+            cg.move(to: CGPoint(x: dividerX, y: top))
+            cg.addLine(to: CGPoint(x: dividerX, y: top + plan.infoHeight))
+            cg.strokePath()
+            cg.restoreGState()
+        }
         draw(plan.left, x: band.minX + plan.leftX, width: plan.leftWidth, y: top, height: plan.infoHeight, watermarkStart: plan.leftWatermarkStart)
         draw(plan.right, x: band.minX + plan.rightX, width: plan.rightWidth, y: top, height: plan.infoHeight, watermarkStart: nil)
         draw(plan.signature, x: band.minX + plan.leftX, width: plan.signatureWidth,
@@ -1544,10 +1601,12 @@ enum PhotoEffectsRenderer {
 
     private static func drawBrand(_ cg: CGContext, layout: Layout, preset: PhotoFramePreset, metadata: PhotoFrameMetadata, watermark: PhotoFrameWatermark, settings: PhotoFrameMetadataSettings) throws {
         let photo = layout.photo
+        let shortEdge = min(photo.width, photo.height)
         let photoWatermark = brandPhotoWatermark(watermark, preset: preset)
         for item in layout.brandPhotoRows {
             drawMetadataRow(item.row, in: cg, x: item.x, baseline: item.baseline,
-                            scale: 1, shadowOpacity: 0.70)
+                            scale: 1, shadowOpacity: 0.70,
+                            shadowBlur: shortEdge * 0.004, shadowOffsetY: shortEdge * 0.002)
         }
         try drawWatermark(cg, watermark: photoWatermark, photo: photo, canvas: layout.canvas, preset: preset,
                       metadataBand: CGRect(x: 0, y: photo.maxY, width: layout.canvas.width, height: layout.canvas.height - photo.maxY),
@@ -1584,7 +1643,7 @@ enum PhotoEffectsRenderer {
     }
 
     private static func brandDetailFont(size: CGFloat) -> UIFont {
-        UIFont(name: "HelveticaNeue-CondensedBoldOblique", size: size) ?? UIFont.italicSystemFont(ofSize: size)
+        italicFont(size: size, weight: .bold, width: .condensed)
     }
 
     private static func brandInsetMetadataRows(photo: CGRect, metadata: PhotoFrameMetadata,
@@ -1690,8 +1749,9 @@ enum PhotoEffectsRenderer {
     }
 
     static func immersiveDetailRows(_ values: [String], shortEdge: CGFloat, maxWidth: CGFloat) -> [PhotoFrameTextRow] {
+        let detailColor = UIColor(red: 247 / 255, green: 249 / 255, blue: 251 / 255, alpha: 1)
         let rows = values.map {
-            metadataRow($0, font: .systemFont(ofSize: shortEdge * 0.0235), color: .white.withAlphaComponent(0.92))
+            metadataRow($0, font: .monospacedDigitSystemFont(ofSize: shortEdge * 0.0235, weight: .regular), color: detailColor)
         }
         // Android uses one Paint for every detail line, sized by the widest line.
         let widest = rows.map(\.width).max() ?? 0
@@ -1702,13 +1762,14 @@ enum PhotoEffectsRenderer {
     static func immersiveTitleRow(metadata: PhotoFrameMetadata, watermark: PhotoFrameWatermark,
                                   settings: PhotoFrameMetadataSettings, photoSize: CGSize) -> PhotoFrameTextRow? {
         let shortEdge = min(photoSize.width, photoSize.height)
+        let cameraColor = UIColor(red: 250 / 255, green: 251 / 255, blue: 252 / 255, alpha: 1)
         let camera = metadata.identity.isEmpty ? nil : cameraIdentityRow(metadata,
-            font: .systemFont(ofSize: shortEdge * 0.030, weight: .medium), color: .white)
+            font: .systemFont(ofSize: shortEdge * 0.030, weight: .medium), color: cameraColor)
         var runs: [NSAttributedString] = []
         if watermark.enabled && watermark.content == .text && watermark.position == .auto {
             if camera != nil {
                 runs.append(metadataText("|", font: .systemFont(ofSize: shortEdge * 0.025, weight: .light),
-                                         color: .white.withAlphaComponent(0.80)))
+                                         color: UIColor(red: 248 / 255, green: 250 / 255, blue: 252 / 255, alpha: 205 / 255)))
             }
             var font = watermarkFont(watermark.font, size: shortEdge * textSizeFraction(watermark.sizePercent))
             for _ in 0..<8 {
@@ -1733,9 +1794,11 @@ enum PhotoEffectsRenderer {
         let shortEdge = min(photo.width, photo.height)
         let maxWidth = photo.width * 0.86
         let separate = watermark.enabled && watermark.content == .text && watermark.position != .auto && !photoPlacement(watermark.position) ? watermark : nil
+        let hasTitleRow = !metadata.identity.isEmpty || (watermark.enabled && watermark.content == .text && watermark.position == .auto)
         var rows = [immersiveTitleRow(metadata: metadata, watermark: watermark, settings: settings, photoSize: photo.size)].compactMap { $0 }
         if let lens = metadata.lensModel, !lens.isEmpty {
-            rows.append(metadataRow(lens, font: .systemFont(ofSize: shortEdge * 0.0205, weight: .medium), color: .white.withAlphaComponent(0.92)).fitting(width: maxWidth))
+            let lensColor = UIColor(red: 240 / 255, green: 243 / 255, blue: 246 / 255, alpha: 1)
+            rows.append(metadataRow(lens, font: .systemFont(ofSize: shortEdge * 0.0205, weight: .medium), color: lensColor).fitting(width: maxWidth))
         }
         let detail = [metadata.immersiveDetailLine, metadata.dateTime ?? ""].filter { !$0.isEmpty }.joined(separator: "  ")
         rows += immersiveDetailRows([detail].filter { !$0.isEmpty } + metadata.locationRows,
@@ -1759,11 +1822,15 @@ enum PhotoEffectsRenderer {
         let placement = PhotoFrameTextLayout(area: area, bounds: rows.map(\.bounds), preferredGap: gap)
         for (index, row) in rows.enumerated() {
             let width = row.width * placement.scale
+            let isTitle = hasTitleRow && index == 0
             let isSeparate = separate != nil && index == rows.count - 1
             let x = isSeparate && separate?.position == .left ? area.minX
                 : isSeparate && separate?.position == .right ? area.maxX - width : area.midX - width * 0.5
+            let rowSize = shortEdge * (isTitle ? 0.030 : 0.0235) * placement.scale
             drawMetadataRow(row, in: cg, x: x, baseline: placement.baselines[index], scale: placement.scale,
-                            shadowOpacity: isSeparate ? 0 : 0.55,
+                            shadowOpacity: isSeparate ? 0 : (isTitle ? 178.0 / 255.0 : 188.0 / 255.0),
+                            shadowBlur: isSeparate ? nil : rowSize * (isTitle ? 0.11 : 0.12),
+                            shadowOffsetY: isSeparate ? nil : rowSize * (isTitle ? 0.055 : 0.06),
                             outline: isSeparate && separate?.effect == .outline,
                             watermarkShadow: isSeparate && separate?.effect == .shadow)
         }
@@ -2178,7 +2245,7 @@ enum PhotoEffectsRenderer {
                                      width: CGFloat) -> (rows: [PhotoFrameTextRow], identityGap: CGFloat) {
         let color = UIColor(red: 0.88, green: 0.67, blue: 0.49, alpha: 1)
         let baseSize = width * 0.016
-        let font = UIFont(name: "HelveticaNeue-Condensed", size: baseSize) ?? UIFont.systemFont(ofSize: baseSize)
+        let font = condensedSystemFont(size: baseSize)
         let maxWidth = width * 0.90
         let percent = CGFloat(normalizePhotoFrameWidthPercent(settings.widthPercent)) / 100
         var identityGap: CGFloat = 0
