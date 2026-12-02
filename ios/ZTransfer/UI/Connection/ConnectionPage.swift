@@ -157,12 +157,14 @@ struct ConnectionPage: View {
                     }
                     .frame(width: proxy.size.width, height: proxy.size.height)
                 }
-                .overlay(alignment: .bottom) {
+                .overlay(alignment: layout.usesSideWorkspaceButton ? .bottomTrailing : .bottom) {
                     ConnectionSceneFadeTimeline(start: celebrationStart) {
                         ConnectionWorkspaceButton(
                             enabled: !gps.enabled,
+                            vertical: layout.usesSideWorkspaceButton,
                             action: onOpenWorkspace,
                         )
+                        .padding(.trailing, layout.usesSideWorkspaceButton ? ConnectionLayout.sideWorkspaceMargin : 0)
                         .padding(.bottom, 18)
                     }
                 }
@@ -371,10 +373,14 @@ struct ConnectionLayout {
     static let cardRadius: CGFloat = 24
     static let toolbarHeight: CGFloat = 36
     static let preferredToolbarTop: CGFloat = 6
+    static let sideWorkspaceWidth: CGFloat = 52
+    static let sideWorkspaceMargin: CGFloat = 18
+    static let sideWorkspaceGap: CGFloat = 16
     let horizontalPadding: CGFloat
     let cardWidth: CGFloat
     let cardsTop: CGFloat
     let isLandscape: Bool
+    let usesSideWorkspaceButton: Bool
     // 296 dp in the Android reference maps to 310 pt on the iPhone 14
     // screenshot scale; compact landscape scales down to stay inside the viewport.
     let wifiHeight: CGFloat
@@ -386,10 +392,11 @@ struct ConnectionLayout {
     /// In the tightest layouts, also reclaim the toolbar's existing 6 pt top
     /// whitespace. Its 36 pt buttons stay inside the safe area; leave 1 pt
     /// after the USB card's original 1.04x centered breathing overflow.
-    /// The fixed 44 + 18 pt workbench allocation stays unchanged.
+    /// Portrait and spacious iPad landscape reserve 44 + 18 pt at the bottom;
+    /// compact-height landscape moves the workbench button to the bottom-right.
     func cardsTop(reservingGPSHeight height: CGFloat, viewportHeight: CGFloat) -> CGFloat {
         let sceneHeight = max(wifiHeight, usbHeight + Self.gpsSpacing + height)
-        let workspaceTop = viewportHeight - 62
+        let workspaceTop = viewportHeight - (usesSideWorkspaceButton ? 18 : 62)
         let baseTop = isLandscape ? 12 : Self.preferredToolbarTop
         let minimumTop = baseTop + Self.toolbarHeight + toolbarCardClearance
         return min(cardsTop, max(minimumTop, workspaceTop - 8 - sceneHeight))
@@ -405,7 +412,14 @@ struct ConnectionLayout {
     init(size: CGSize) {
         let metrics = AdaptiveLayoutMetrics(size: size)
         isLandscape = metrics.isLandscape
-        if metrics.isLandscape {
+        usesSideWorkspaceButton = metrics.isCompactHeightLandscape
+        if usesSideWorkspaceButton {
+            let sideReserve = Self.sideWorkspaceMargin + Self.sideWorkspaceWidth + Self.sideWorkspaceGap
+            let availableLeftWidth = max(0, size.width - sideReserve)
+            let contentWidth = min(max(0, availableLeftWidth - 20), 560)
+            horizontalPadding = max(20, (availableLeftWidth - contentWidth) / 2)
+            cardWidth = max(0, (contentWidth - Self.cardSpacing) / 2)
+        } else if metrics.isLandscape {
             let contentWidth = min(max(0, size.width - 40), metrics.connectionContentMaxWidth)
             horizontalPadding = max(20, (size.width - contentWidth) / 2)
             cardWidth = max(0, (contentWidth - Self.cardSpacing) / 2)
@@ -414,11 +428,12 @@ struct ConnectionLayout {
             cardWidth = max(0, (size.width - horizontalPadding * 2 - Self.cardSpacing) / 2)
         }
         let topReserve: CGFloat = metrics.isLandscape ? 62 : 56
+        let bottomReserve: CGFloat = usesSideWorkspaceButton ? 18 : 62
         // HomeScreen.kt: 56 top toolbar, measured 310 pt iOS card, 44 + 18 bottom entry.
-        wifiHeight = metrics.isCompactHeightLandscape
-            ? max(200, min(310, size.height - topReserve - 62 - 8))
+        wifiHeight = usesSideWorkspaceButton
+            ? max(200, min(310, size.height - topReserve - bottomReserve - 8))
             : 310
-        let spacerRoom = max(0, size.height - topReserve - wifiHeight - 62)
+        let spacerRoom = max(0, size.height - topReserve - wifiHeight - bottomReserve)
         let proportionalSpacer = spacerRoom * (0.28 / 1.28)
         cardsTop = topReserve + proportionalSpacer * 0.94
     }
@@ -474,31 +489,84 @@ struct ConnectionSceneLayout: Layout {
 
 private struct ConnectionWorkspaceButton: View {
     let enabled: Bool
+    var vertical = false
     let action: () -> Void
     @AppStorage("app_language") private var appLanguage = "system"
+
     var body: some View {
         let _ = appLanguage
+        let title = AppLocalized.resource("photo_effects")
         Button(action: action) {
-            HStack(spacing: 0) {
-                Image(systemName: ZTransferIcon.workspace)
-                    .font(.system(size: 18)).frame(width: 18, height: 18)
-                    .foregroundStyle(ZTransferColors.accentBlue)
-                Spacer().frame(width: 8)
-                Text(AppLocalized.resource("photo_effects"))
-                    .zTransferTypography(.labelLarge, weight: .semibold)
-                    .foregroundStyle(ZTransferColors.primaryText)
-                Spacer().frame(width: 4)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 12, weight: .medium)).frame(width: 18, height: 18)
-                    .foregroundStyle(ZTransferColors.secondaryText)
+            if vertical {
+                VStack(spacing: 0) {
+                    Image(systemName: ZTransferIcon.workspace)
+                        .font(.system(size: 18)).frame(width: 18, height: 18)
+                        .foregroundStyle(ZTransferColors.accentBlue)
+                    Spacer().frame(height: 8)
+                    verticalTitle(title)
+                    Spacer().frame(height: 6)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 12, weight: .medium)).frame(width: 18, height: 18)
+                        .foregroundStyle(ZTransferColors.secondaryText)
+                }
+                .padding(.vertical, 14)
+                .frame(width: ConnectionLayout.sideWorkspaceWidth)
+            } else {
+                HStack(spacing: 0) {
+                    Image(systemName: ZTransferIcon.workspace)
+                        .font(.system(size: 18)).frame(width: 18, height: 18)
+                        .foregroundStyle(ZTransferColors.accentBlue)
+                    Spacer().frame(width: 8)
+                    Text(title)
+                        .zTransferTypography(.labelLarge, weight: .semibold)
+                        .foregroundStyle(ZTransferColors.primaryText)
+                    Spacer().frame(width: 4)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 12, weight: .medium)).frame(width: 18, height: 18)
+                        .foregroundStyle(ZTransferColors.secondaryText)
+                }
+                .padding(.horizontal, 18)
+                .frame(height: 44)
             }
-            .padding(.horizontal, 18)
-            .frame(height: 44)
         }
         .buttonStyle(ZTransferGlassButtonStyle(cornerRadius: 16))
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.45)
-        .fixedSize(horizontal: true, vertical: false)
+        .fixedSize(horizontal: true, vertical: true)
         .accessibilityIdentifier("connection-workspace")
+    }
+
+    @ViewBuilder
+    private func verticalTitle(_ title: String) -> some View {
+        if title.unicodeScalars.contains(where: { $0.properties.isIdeographic }) {
+            VStack(spacing: 1) {
+                ForEach(Array(title.enumerated()), id: \.offset) { _, ch in
+                    Text(String(ch))
+                        .zTransferTypography(.labelLarge, weight: .semibold)
+                        .foregroundStyle(ZTransferColors.primaryText)
+                }
+            }
+        } else {
+            VerticalRotatedLabel {
+                Text(title)
+                    .zTransferTypography(.labelLarge, weight: .semibold)
+                    .foregroundStyle(ZTransferColors.primaryText)
+                    .fixedSize()
+                    .rotationEffect(.degrees(90))
+            }
+        }
+    }
+}
+
+private struct VerticalRotatedLabel: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let natural = child.sizeThatFits(.unspecified)
+        return CGSize(width: natural.height, height: natural.width)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let child = subviews.first else { return }
+        child.place(at: CGPoint(x: bounds.midX, y: bounds.midY), anchor: .center, proposal: .unspecified)
     }
 }
