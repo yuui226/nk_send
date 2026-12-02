@@ -37,8 +37,10 @@ struct STASignalIcon: View {
 struct CameraDisconnectedState: View {
     let mode: CameraPresentationMode
     let onRetrySTA: () -> Void
+    @AppStorage("app_language") private var appLanguage = "system"
 
     var body: some View {
+        let _ = appLanguage
         VStack(spacing: 0) {
             icon.frame(width: 64, height: 64)
             Spacer().frame(height: 16)

@@ -148,7 +148,20 @@ struct RemoteView: View {
     @State private var monitorHelpPresented = false
     @AppStorage private var monitorHelpViewed: Bool
     @State private var layoutOrientation: RemoteLayoutOrientation = .portrait
+    @State private var windowIsLandscape = false
     @State private var orientationSession = RemoteOrientationSession<RemoteLayoutOrientation>()
+
+    private var isEffectiveLandscape: Bool {
+        windowIsLandscape || layoutOrientation.isLandscape
+    }
+
+    private var syntheticRotationDegrees: Double {
+        windowIsLandscape ? 0 : layoutOrientation.rotationDegrees
+    }
+
+    private var syntheticReviewRotation: Int {
+        windowIsLandscape ? 0 : layoutOrientation.rawValue
+    }
     @State private var orientationStabilityTask: Task<Void, Never>?
     @State private var switchingRotation = false
     @State private var orientationNotificationsActive = false
@@ -248,13 +261,33 @@ struct RemoteView: View {
         #endif
         return ZStack {
             ZTransferColors.background.ignoresSafeArea()
-            RemoteRotationSurface(rotation: layoutOrientation.rotationDegrees, onSettled: finishLayoutRotation) {
+            RemoteRotationSurface(rotation: syntheticRotationDegrees, onSettled: finishLayoutRotation) {
                 monitorCanvas
             }
         }
+        .background {
+            GeometryReader { proxy in
+                let landscape = proxy.size.width > proxy.size.height
+                Color.clear
+                    .onAppear { if windowIsLandscape != landscape { windowIsLandscape = landscape } }
+                    .onChange(of: landscape) { next in
+                        windowIsLandscape = next
+                        pauseOrientationCandidate()
+                        if next && layoutOrientation != .portrait {
+                            switchingRotation = false
+                            layoutOrientation = .portrait
+                        }
+                        selfTimerMenuPresented = false
+                        gridMenuPresented = false
+                        model.dismissCameraTool()
+                        closePictureControl(); dismissLUTMenu(); monitorHelpPresented = false
+                    }
+            }
+            .allowsHitTesting(false)
+        }
         .overlay {
             if reviewLifetime.active, let reviewSession, let reviewQueue {
-                RemoteReviewSurface(rotation: layoutOrientation.rawValue) { landscape, insets in
+                RemoteReviewSurface(rotation: syntheticReviewRotation) { landscape, insets in
                     RemotePhotoReviewView(model: review, session: reviewSession, queue: reviewQueue,
                                           connected: isSessionConnected, landscape: landscape,
                                           contentInsets: insets, usageMeter: model.usageMeter)
@@ -280,7 +313,7 @@ struct RemoteView: View {
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            if !layoutOrientation.isLandscape && !reviewLifetime.active {
+            if !isEffectiveLandscape && !reviewLifetime.active {
                 RemoteTrialBadge(meter: model.usageMeter)
                     .padding(.trailing, 16)
                     .padding(.bottom, 12)
@@ -472,7 +505,9 @@ struct RemoteView: View {
 
     private var monitorCanvas: some View {
         GeometryReader { proxy in
-            if layoutOrientation.isLandscape {
+            if windowIsLandscape {
+                cameraToolOverlay(landscapeRemoteLayout, landscape: true)
+            } else if layoutOrientation.isLandscape {
                 cameraToolOverlay(landscapeRemoteLayout, landscape: true)
                     // Keep the host portrait and rotate its local canvas;
                     // system bars and the full-screen review stay physical.
@@ -484,7 +519,7 @@ struct RemoteView: View {
             }
         }
         .overlayPreferenceValue(TipPopupAnchorPreferenceKey.self) { anchors in
-            TipPopupLayer(isPresented: monitorHelpPresented && !layoutOrientation.isLandscape && !reviewLifetime.active) {
+            TipPopupLayer(isPresented: monitorHelpPresented && !isEffectiveLandscape && !reviewLifetime.active) {
                 if let anchor = anchors[.monitor] {
                     Color.clear.contentShape(Rectangle()).onTapGesture { monitorHelpPresented = false }
                         .gesture(DragGesture(minimumDistance: 10).onChanged { _ in })
@@ -665,7 +700,7 @@ struct RemoteView: View {
                 remoteBatteryButton
                 TipLightbulbButton(attention: !monitorHelpViewed, size: 36,
                     accessibilityLabel: AppLocalized.resource("monitor_help_title")) {
-                    guard !layoutOrientation.isLandscape else { return }
+                    guard !isEffectiveLandscape else { return }
                     monitorHelpViewed = true
                     monitorHelpPresented = true
                 }.tipPopupAnchor(.monitor)
@@ -773,7 +808,7 @@ struct RemoteView: View {
 
     private var remoteFixedToolControls: [RemoteFixedToolControl] {
         var controls: [RemoteFixedToolControl] = []
-        if !layoutOrientation.isLandscape {
+        if !isEffectiveLandscape {
             controls.append(RemoteFixedToolControl(id: "manage", view: AnyView(
                 remoteToolButton(active: false, accessibilityLabel: AppLocalized.resource(editingTools ? "remote_tool_done" : "remote_tool_manage"), label: {
                     RemoteEditorIcon(kind: editingTools ? .check : .settings).frame(width: 19, height: 19)
@@ -1028,7 +1063,7 @@ struct RemoteView: View {
         model.dismissCameraTool()
         developerPanelPresented = false
         gridMenuPresented = false
-        editingTools = editing && !layoutOrientation.isLandscape
+        editingTools = editing && !isEffectiveLandscape
         if !editingTools { refreshOrientationCandidate() }
     }
 
@@ -1329,7 +1364,7 @@ struct RemoteView: View {
     private func viewfinderContent(size: CGSize, aspect: CGFloat) -> some View {
         let image = model.frameImage
         let meters = RemoteMonitorMeterLayout(size: size,
-            landscape: layoutOrientation.isLandscape, movie: model.movieMode,
+            landscape: isEffectiveLandscape, movie: model.movieMode,
             showExposure: tools.meter, audioEnabled: isSessionConnected && model.movieMode && tools.audio)
         let mirrorEnabled = tools.mirror && tools.layout(movie: model.movieMode).visible(.mirror)
         return ZStack {
@@ -1398,7 +1433,7 @@ struct RemoteView: View {
                     waveformImage: model.frameWaveformImage, histogramMode: histogramMode,
                     waveformMode: tools.waveform,
                     startInset: meters.scopeStartInset,
-                    informationInset: layoutOrientation.isLandscape && dispMode == .camera && isSessionConnected
+                    informationInset: isEffectiveLandscape && dispMode == .camera && isSessionConnected
                         ? RemoteDispLayout.informationInset : 0,
                     mirrored: mirrorEnabled).equatable()
                 if model.levelVisible, let roll = model.levelRoll {
@@ -1445,7 +1480,7 @@ struct RemoteView: View {
                 .padding(10)
                 .allowsHitTesting(false)
             }
-            if layoutOrientation.isLandscape {
+            if isEffectiveLandscape {
                 // Android mounts the CAMERA readout as soon as the session
                 // is connected; storage/detail polling is separately gated
                 // by initial live-view readiness. Do not hide the shell
@@ -1631,7 +1666,7 @@ struct RemoteView: View {
     }
 
     private func applyDeviceOrientation(_ orientation: UIDeviceOrientation) {
-        guard !stopCleanupStarted, scenePhase == .active, !editingTools, !tools.locked, !review.active else {
+        guard !windowIsLandscape, !stopCleanupStarted, scenePhase == .active, !editingTools, !tools.locked, !review.active else {
             pauseOrientationCandidate()
             return
         }
@@ -1656,6 +1691,12 @@ struct RemoteView: View {
 
     private func cycleLayoutOrientation() {
         guard !switchingRotation, !editingTools, !tools.locked else { return }
+        if windowIsLandscape {
+            if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+                scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
+            }
+            return
+        }
         orientationSession.suppressCurrent()
         orientationStabilityTask?.cancel()
         let target: RemoteLayoutOrientation = switch layoutOrientation {

@@ -13,12 +13,15 @@ struct GPSConnectionControl: View {
     @Binding var showingResetPairing: Bool
     /// Page space below this control, measured by ConnectionPage's layout.
     let availableHeight: CGFloat
+    private let availableWidth: CGFloat?
     private let entryWidth: CGFloat
     private let reservesExpandedHeight: Bool
+    private let opensAbove: Bool
     private let onPanelVisibilityChanged: ((Bool) -> Void)?
     @State private var showHelp = false
     @State private var ambientOrigin = Date()
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("app_language") private var appLanguage = "system"
     @State private var hintText: String?
     @State private var panelVisible = false
     @State private var panelHeight: CGFloat?
@@ -27,15 +30,18 @@ struct GPSConnectionControl: View {
     #endif
 
     init(coordinator: GPSCoordinator, expanded: Binding<Bool>, showingResetPairing: Binding<Bool>,
-         availableHeight: CGFloat, entryWidth: CGFloat = 280,
-         reservesExpandedHeight: Bool = false, onPanelVisibilityChanged: ((Bool) -> Void)? = nil) {
+         availableHeight: CGFloat, availableWidth: CGFloat? = nil, entryWidth: CGFloat = 280,
+         reservesExpandedHeight: Bool = false, opensAbove: Bool = false,
+         onPanelVisibilityChanged: ((Bool) -> Void)? = nil) {
         self.coordinator = coordinator
         _entry = StateObject(wrappedValue: GPSEntryPresentation(coordinator))
         _expanded = expanded
         _showingResetPairing = showingResetPairing
         self.availableHeight = availableHeight
+        self.availableWidth = availableWidth
         self.entryWidth = entryWidth
         self.reservesExpandedHeight = reservesExpandedHeight
+        self.opensAbove = opensAbove
         self.onPanelVisibilityChanged = onPanelVisibilityChanged
         _panelVisible = State(initialValue: expanded.wrappedValue)
     }
@@ -55,13 +61,17 @@ struct GPSConnectionControl: View {
         #if DEBUG
         let _ = didRender?()
         #endif
-        let panelWidth = min(preferredPanelWidth, UIScreen.main.bounds.width - 28)
+        let maxWidth = (availableWidth ?? UIScreen.main.bounds.width) - 28
+        let panelWidth = min(preferredPanelWidth, max(160, maxWidth))
         let panelTop = headerHeight + panelGap
-        let source = GeniePopupMotion.attachmentAnchor(
+        let attachment = GeniePopupMotion.attachmentAnchor(
             for: CGRect(x: 0, y: 0, width: entryWidth, height: headerHeight), cornerRadius: 20
-        ).offsetBy(dx: 0, dy: -panelTop)
+        )
+        let source = attachment.offsetBy(dx: 0, dy: -panelTop)
+        let resolvedAnchorGap = opensAbove ? (panelGap + attachment.minY) : -source.maxY
         GPSControlFootprintLayout(headerHeight: headerHeight, panelGap: panelGap,
-                                  panelWidth: panelWidth, reservesExpandedHeight: reservesExpandedHeight) {
+                                  panelWidth: panelWidth, reservesExpandedHeight: reservesExpandedHeight,
+                                  opensAbove: opensAbove) {
             VStack(alignment: .leading, spacing: 0) {
                 let active = entry.snapshot.enabled
                 let breathing = !expanded && !entryError
@@ -134,7 +144,8 @@ struct GPSConnectionControl: View {
                 targetProgress: expanded && panelHeight != nil ? 1 : 0,
                 anchorX: source.midX / panelWidth,
                 anchorWidth: source.width / panelWidth,
-                anchorGap: -source.maxY,
+                anchorGap: resolvedAnchorGap,
+                opensAbove: opensAbove,
                 fillsProposedSize: true,
                 mouthWidth: 80,
                 tiltEnabled: false,
@@ -156,6 +167,9 @@ struct GPSConnectionControl: View {
         .zIndex(expanded || panelVisible ? 2 : 0)
         .onAppear { onPanelVisibilityChanged?(panelVisible) }
         .onChange(of: panelVisible) { onPanelVisibilityChanged?($0) }
+        .onChange(of: opensAbove) { _ in
+            if expanded { setExpanded(false) }
+        }
         .task(id: hintText) {
             guard hintText != nil else { return }
             try? await Task.sleep(for: .milliseconds(1_800))
@@ -185,10 +199,11 @@ private struct GPSControlFootprintLayout: Layout {
     let panelGap: CGFloat
     let panelWidth: CGFloat
     let reservesExpandedHeight: Bool
+    let opensAbove: Bool
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let width = max(1, proposal.width ?? panelWidth)
-        guard reservesExpandedHeight, subviews.count == 2 else {
+        guard reservesExpandedHeight, !opensAbove, subviews.count == 2 else {
             return CGSize(width: width, height: headerHeight)
         }
         let panel = subviews[1].sizeThatFits(.init(width: panelWidth, height: nil))
@@ -201,8 +216,13 @@ private struct GPSControlFootprintLayout: Layout {
         let panel = subviews[1].sizeThatFits(.init(width: panelWidth, height: nil))
         subviews[0].place(at: bounds.origin, anchor: .topLeading,
                          proposal: .init(width: bounds.width, height: headerHeight))
-        subviews[1].place(at: CGPoint(x: bounds.minX, y: bounds.minY + headerHeight + panelGap),
-                         anchor: .topLeading, proposal: .init(width: panelWidth, height: panel.height))
+        if opensAbove {
+            subviews[1].place(at: CGPoint(x: bounds.minX, y: bounds.minY - panelGap),
+                             anchor: .bottomLeading, proposal: .init(width: panelWidth, height: panel.height))
+        } else {
+            subviews[1].place(at: CGPoint(x: bounds.minX, y: bounds.minY + headerHeight + panelGap),
+                             anchor: .topLeading, proposal: .init(width: panelWidth, height: panel.height))
+        }
     }
 }
 
@@ -215,6 +235,7 @@ private struct GPSInlinePanel: View {
     @State private var haptics = ZTransferHaptics()
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("haptics_enabled") private var hapticsEnabled = true
+    @AppStorage("app_language") private var appLanguage = "system"
     @ObservedObject var coordinator: GPSCoordinator
     let countdownActive: Bool
     @StateObject private var lastSentText = GPSLastSentText()

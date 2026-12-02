@@ -356,6 +356,7 @@ private struct PhotoListSessionTaskID: Equatable {
     @AppStorage("collapse_burst_photos") private var collapseBurstPhotos = true
     @AppStorage("thumbnail_columns") private var thumbnailColumns = 3
     @AppStorage("skin_preset") private var skinPreset = ZTransferButtonSkin.defaultPreset.rawValue
+    @AppStorage("app_language") private var appLanguage = "system"
     @Environment(\.colorScheme) private var colorScheme
     @State private var expandedBurstIDs: Set<String> = []
     @State private var previousBurstGroups: [BurstPhotoGroup] = []
@@ -413,8 +414,10 @@ private struct PhotoListSessionTaskID: Equatable {
     @State private var queueFlights: [PhotoListQueueFlight] = []
     @State private var queueFlightTasks: [UUID: Task<Void, Never>] = [:]
     @State private var flightAdmissions = PhotoListFlightAdmissions()
-    @State private var heldFlightCount = 0
+    @State private var heldFlightTaskIDs: Set<UUID> = []
+    private var heldFlightCount: Int { heldFlightTaskIDs.count }
     @State private var queueImpact = 0
+    @State private var listViewportSize: CGSize = .zero
 
     init(session: CameraSession?, listModel suppliedModel: PhotoListViewModel? = nil, presentationMode: CameraPresentationMode = .sta, queue: TransferQueue, queueModel suppliedQueueModel: TransferQueueViewModel? = nil, directory: DirectoryAccessStore = DirectoryAccessStore(), effectsStore: PhotoEffectsStore = PhotoEffectsStore(), isSessionConnected: Bool = true, onRetrySTA: @escaping () -> Void = {}, remotePresentation: Binding<Bool>? = nil, onTransportLost: @escaping (CameraSession) -> Void = { _ in }) {
         let listModel = suppliedModel ?? session.map { live in
@@ -431,11 +434,17 @@ private struct PhotoListSessionTaskID: Equatable {
         self.onTransportLost = onTransportLost; self.session = session
     }
 
+    private var effectiveColumnCount: Int {
+        let preferred = normalizedThumbnailColumns(thumbnailColumns)
+        guard listViewportSize.width > 0, listViewportSize.height > 0 else { return preferred }
+        return AdaptiveLayoutMetrics(size: listViewportSize).resolvedPhotoListColumns(preferred: preferred)
+    }
+
     private var columns: [GridItem] {
         // Android clamps the persisted preference to two through four columns;
         // the grid uses the same 6dp inter-cell spacing on both axes.
         Array(repeating: GridItem(.flexible(minimum: 0), spacing: 6),
-              count: normalizedThumbnailColumns(thumbnailColumns))
+              count: effectiveColumnCount)
     }
 
     private var scrollLayout: PhotoListScrollLayout {
@@ -458,6 +467,17 @@ private struct PhotoListSessionTaskID: Equatable {
         let grid = gridCache.snapshot(for: layout)
         return ZStack(alignment: .top) {
             ZTransferColors.background.ignoresSafeArea()
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { if listViewportSize != proxy.size { listViewportSize = proxy.size } }
+                    .onChange(of: proxy.size) { next in
+                        guard listViewportSize != next else { return }
+                        let orientationChanged = (listViewportSize.width > listViewportSize.height) != (next.width > next.height)
+                        listViewportSize = next
+                        if orientationChanged { cancelListQueueFlights() }
+                    }
+            }
+            .allowsHitTesting(false)
             if queueWorkspace.pages.contains(true) {
                 TransferQueueView(model: queueModel, session: session, directory: directoryStore,
                                   isSessionConnected: isSessionConnected,
@@ -802,7 +822,7 @@ private struct PhotoListSessionTaskID: Equatable {
                     // interactive controls inside the ScrollView's gesture
                     // arena. The actual header is a sibling of both pages.
                     Color.clear
-                        .frame(height: photoListTopControlsHeight)
+                        .frame(height: photoListTopControlsHeight + workspaceTopMargin)
                         .allowsHitTesting(false)
                 }
             }
@@ -1154,28 +1174,28 @@ private struct PhotoListSessionTaskID: Equatable {
                          onBurstChanged: { id, expanded in
                              if expanded { expandedBurstIDs.insert(id) }
                              else { expandedBurstIDs.remove(id) }
-                         }) { file in
+                         }) { file, taskID in
             beginTransfer([file], fromPreview: true, startsNow: !deferTransferStart) { directory, mode in
                 if self.deferTransferStart {
-                    self.queueModel.enqueue(file, storageMode: mode, effects: self.effectsStore.settings, photoEffectsEnabled: self.effectsStore.isEnabled)
+                    self.queueModel.enqueue(file, storageMode: mode, effects: self.effectsStore.settings, photoEffectsEnabled: self.effectsStore.isEnabled, taskID: taskID)
                 } else {
-                    self.queueModel.enqueue(file, autoStart: self.transferSession, directory: directory, storageMode: mode, effects: self.effectsStore.settings, photoEffectsEnabled: self.effectsStore.isEnabled)
+                    self.queueModel.enqueue(file, autoStart: self.transferSession, directory: directory, storageMode: mode, effects: self.effectsStore.settings, photoEffectsEnabled: self.effectsStore.isEnabled, taskID: taskID)
                 }
             }
-        } onEnqueueBurst: { burstFiles in
+        } onEnqueueBurst: { burstFiles, taskIDs in
             return beginTransfer(burstFiles, fromPreview: true, startsNow: !deferTransferStart) { directory, mode in
                 if self.deferTransferStart {
-                    self.queueModel.enqueue(burstFiles, storageMode: mode, effects: self.effectsStore.settings, photoEffectsEnabled: self.effectsStore.isEnabled)
+                    self.queueModel.enqueue(burstFiles, storageMode: mode, effects: self.effectsStore.settings, photoEffectsEnabled: self.effectsStore.isEnabled, taskIDs: taskIDs)
                 } else {
-                    self.queueModel.enqueue(burstFiles, autoStart: self.transferSession, directory: directory, storageMode: mode, effects: self.effectsStore.settings, photoEffectsEnabled: self.effectsStore.isEnabled)
+                    self.queueModel.enqueue(burstFiles, autoStart: self.transferSession, directory: directory, storageMode: mode, effects: self.effectsStore.settings, photoEffectsEnabled: self.effectsStore.isEnabled, taskIDs: taskIDs)
                 }
             }
-        } onQueueFlightStarted: { count in
-            beginQueueFlightHold(count)
-        } onQueueFlightFinished: { count in
-            finishQueueFlightHold(count, caught: true)
-        } onQueueFlightCancelled: { count in
-            finishQueueFlightHold(count, caught: false)
+        } onQueueFlightStarted: { taskIDs in
+            beginQueueFlightHold(taskIDs)
+        } onQueueFlightFinished: { taskIDs in
+            finishQueueFlightHold(taskIDs, caught: true)
+        } onQueueFlightCancelled: { taskIDs in
+            finishQueueFlightHold(taskIDs, caught: false)
         } prepareDismissTarget: { file in
             await preparePreviewDismissTarget(file)
         } onDismiss: { returnFile in
@@ -1192,7 +1212,7 @@ private struct PhotoListSessionTaskID: Equatable {
                 try? await Task.sleep(nanoseconds: 760_000_000)
                 if previewReturnNonce == nonce { previewReturnFileID = nil }
             }
-        } onCropConfirmed: { file, selection in
+        } onCropConfirmed: { file, selection, taskID in
             let hasDirectory = saveDestination == .photoLibrary || directoryStore.directoryURL != nil
             switch CropPreviewAdmission(hasDirectory: hasDirectory, connected: isSessionConnected) {
             case .directoryRequired:
@@ -1224,7 +1244,8 @@ private struct PhotoListSessionTaskID: Equatable {
             }
             let accepted = await queueModel.acceptCrop(file, selection: selection, storageMode: mode,
                 session: deferTransferStart ? nil : transferSession,
-                directory: directory, effects: effectsStore.settings, photoEffectsEnabled: effectsStore.isEnabled)
+                directory: directory, effects: effectsStore.settings, photoEffectsEnabled: effectsStore.isEnabled,
+                taskID: taskID)
             if accepted { admissionHint.show(AppLocalized.resource("crop_added")) }
             return accepted
         }
@@ -1309,6 +1330,10 @@ private struct PhotoListSessionTaskID: Equatable {
     /// horizontally transitioning pages. Its only interactive descendants are
     /// the visible controls themselves; no full-screen positioning layer can
     /// win the gesture arena ahead of a button.
+    private var workspaceTopMargin: CGFloat {
+        AdaptiveLayoutMetrics(size: listViewportSize).landscapeTopMargin
+    }
+
     private var workspaceTopControls: some View {
         HStack(spacing: 8) {
             ZStack(alignment: .leading) {
@@ -1343,6 +1368,7 @@ private struct PhotoListSessionTaskID: Equatable {
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity)
         .frame(height: photoListTopControlsHeight, alignment: .top)
+        .padding(.top, workspaceTopMargin)
         .background {
             GeometryReader { proxy in
                 Color.clear
@@ -1385,11 +1411,13 @@ private struct PhotoListSessionTaskID: Equatable {
 
     private func presentQueuePage() {
         guard !showingQueue else { return }
+        ZTransferHaptics.shared.play(.navigation)
         showingQueue = true
     }
 
     private func dismissQueuePage() {
         guard showingQueue else { return }
+        ZTransferHaptics.shared.play(.navigation)
         showingQueue = false
     }
 
@@ -1428,7 +1456,7 @@ private struct PhotoListSessionTaskID: Equatable {
                 }
             }
             LiveQueuePill(snapshot: queueModel.snapshot,
-                    progressModel: queueModel.progressModel, heldCount: heldFlightCount,
+                    progressModel: queueModel.progressModel, heldTaskIDs: heldFlightTaskIDs,
                     visible: !showingQueue, onClick: presentQueuePage)
                     .accessibilityLabel(AppLocalized.resource("cd_transfer"))
                     .accessibilityIdentifier("workspace-queue-open")
@@ -1733,17 +1761,18 @@ private struct PhotoListSessionTaskID: Equatable {
 
     private func enqueueSection(_ files: [CameraFile], source: CGRect?) {
         guard let first = files.first else { return }
+        let taskIDs = files.map { _ in UUID() }
         let started = beginTransfer(files, startsNow: !deferTransferStart) { directory, mode in
             if self.deferTransferStart {
-                self.queueModel.enqueue(files, storageMode: mode, effects: self.effectsStore.settings, photoEffectsEnabled: self.effectsStore.isEnabled)
+                self.queueModel.enqueue(files, storageMode: mode, effects: self.effectsStore.settings, photoEffectsEnabled: self.effectsStore.isEnabled, taskIDs: taskIDs)
             } else {
                 self.queueModel.enqueue(files, autoStart: self.transferSession, directory: directory,
-                                       storageMode: mode, effects: self.effectsStore.settings, photoEffectsEnabled: self.effectsStore.isEnabled)
+                                       storageMode: mode, effects: self.effectsStore.settings, photoEffectsEnabled: self.effectsStore.isEnabled, taskIDs: taskIDs)
             }
         }
         guard started else { return }
         ZTransferHaptics.shared.play(.enqueue)
-        startListQueueFlight(for: first, count: files.count, from: source, packFiles: files)
+        startListQueueFlight(for: first, count: files.count, taskIDs: taskIDs, from: source, packFiles: files)
     }
 
     private func handleTap(_ entry: PhotoGridEntry, file: CameraFile) {
@@ -1775,17 +1804,18 @@ private struct PhotoListSessionTaskID: Equatable {
     }
 
     private func enqueueFileFromList(_ file: CameraFile) {
+        let taskID = UUID()
         let started = beginTransfer([file], startsNow: !deferTransferStart) { directory, mode in
             if self.deferTransferStart {
-                self.queueModel.enqueue(file, storageMode: mode, effects: self.effectsStore.settings, photoEffectsEnabled: self.effectsStore.isEnabled)
+                self.queueModel.enqueue(file, storageMode: mode, effects: self.effectsStore.settings, photoEffectsEnabled: self.effectsStore.isEnabled, taskID: taskID)
             } else {
                 self.queueModel.enqueue(file, autoStart: self.transferSession, directory: directory,
-                                       storageMode: mode, effects: self.effectsStore.settings, photoEffectsEnabled: self.effectsStore.isEnabled)
+                                       storageMode: mode, effects: self.effectsStore.settings, photoEffectsEnabled: self.effectsStore.isEnabled, taskID: taskID)
             }
         }
         guard started else { return }
         ZTransferHaptics.shared.play(.enqueue)
-        startListQueueFlight(for: file, from: visiblePhotoListCellBounds(
+        startListQueueFlight(for: file, taskIDs: [taskID], from: visiblePhotoListCellBounds(
             .photo(file.id), bounds: scrollGeometry.cellBounds, viewport: photoListVisibleViewport))
     }
 
@@ -1985,7 +2015,7 @@ private struct PhotoListSessionTaskID: Equatable {
                 do { try await ZTransferNextDisplayFrame.wait() } catch { return nil }
             }
         }
-        let columns = CGFloat(normalizedThumbnailColumns(thumbnailColumns))
+        let columns = CGFloat(effectiveColumnCount)
         let itemHeight = scrollGeometry.cellBounds[.photo(file.id)]?.height
             ?? max(1, (viewport.width - 24 - (columns - 1) * 6) / columns)
         let targetAnchor = UnitPoint(x: 0.5,
@@ -2020,10 +2050,11 @@ private struct PhotoListSessionTaskID: Equatable {
     private func startListQueueFlight(
         for file: CameraFile,
         count: Int = 1,
+        taskIDs: [UUID],
         from source: CGRect?,
         packFiles: [CameraFile] = []
     ) {
-        let screen = UIScreen.main.bounds
+        let screen = scrollGeometry.viewportBounds.width > 0 ? scrollGeometry.viewportBounds : UIScreen.main.bounds
         guard let admission = flightAdmissions.admit(source: source, viewport: photoListVisibleViewport,
                                                      count: count) else { return }
         let from = admission.source
@@ -2036,13 +2067,14 @@ private struct PhotoListSessionTaskID: Equatable {
         let visiblePackCandidates = count > 1 ? makeQueueFlightPacks(packFiles) : []
         let topImage = session?.memoryThumbnailImage(file: file)
         let packDuration = visiblePackCandidates.isEmpty ? 0.0 : 0.42
-        beginQueueFlightHold(flightCount)
+        beginQueueFlightHold(taskIDs)
         queueFlights.append(PhotoListQueueFlight(
             id: id,
             file: file,
             from: from,
             target: target,
             count: flightCount,
+            taskIDs: taskIDs,
             startedAt: Date().addingTimeInterval(0.032),
             packDuration: packDuration,
             packs: visiblePackCandidates,
@@ -2060,27 +2092,28 @@ private struct PhotoListSessionTaskID: Equatable {
     }
 
     private func finishListQueueFlight(_ id: UUID, caught: Bool) {
-        guard let count = flightAdmissions.finish(id) else { return }
+        guard flightAdmissions.finish(id) != nil else { return }
+        let taskIDs = queueFlights.first(where: { $0.id == id })?.taskIDs ?? []
         queueFlights.removeAll { $0.id == id }
         queueFlightTasks.removeValue(forKey: id)?.cancel()
-        finishQueueFlightHold(count, caught: caught)
+        finishQueueFlightHold(taskIDs, caught: caught)
     }
 
     private func cancelListQueueFlights() {
         for id in flightAdmissions.activeIDs { finishListQueueFlight(id, caught: false) }
     }
 
-    /// Freeze the number already visible before scheduling the real enqueue.
-    /// The queue actor and the flight layer can now publish in either order
-    /// without exposing the newly tapped task before the card reaches the pill.
-    private func beginQueueFlightHold(_ count: Int) {
-        let amount = max(0, count)
-        guard amount > 0 else { return }
-        heldFlightCount += amount
+    /// Hold the exact task IDs being flown to the queue pill. Because
+    /// `TransferQueue` publishes snapshots asynchronously across an actor hop,
+    /// matching by task ID ensures the displayed count neither dips before the
+    /// enqueue snapshot arrives nor spikes before the ghost lands on the pill.
+    private func beginQueueFlightHold(_ taskIDs: [UUID]) {
+        guard !taskIDs.isEmpty else { return }
+        heldFlightTaskIDs.formUnion(taskIDs)
     }
 
-    private func finishQueueFlightHold(_ count: Int, caught: Bool) {
-        heldFlightCount = max(0, heldFlightCount - max(0, count))
+    private func finishQueueFlightHold(_ taskIDs: [UUID], caught: Bool) {
+        if !taskIDs.isEmpty { heldFlightTaskIDs.subtract(taskIDs) }
         if caught { queueImpact &+= 1 }
     }
 
@@ -2121,6 +2154,7 @@ private struct PhotoListQueueFlight: Identifiable {
     let from: CGRect
     let target: CGRect
     let count: Int
+    let taskIDs: [UUID]
     let startedAt: Date
     let packDuration: TimeInterval
     let packs: [PhotoListQueuePackSoul]
@@ -2724,24 +2758,23 @@ private struct LiveQueuePill: View {
     let snapshot: TransferQueueSnapshot
     @ObservedObject var progressModel: TransferQueueProgressViewModel
     let visible: Bool
-    let heldCount: Int
     let onClick: () -> Void
     private let taskSummary: QueuePillTaskSummary
 
     init(snapshot: TransferQueueSnapshot, progressModel: TransferQueueProgressViewModel,
-         heldCount: Int, visible: Bool, onClick: @escaping () -> Void) {
+         heldTaskIDs: Set<UUID>, visible: Bool, onClick: @escaping () -> Void) {
         self.visible = visible
         self.snapshot = snapshot; self.progressModel = progressModel
-        self.heldCount = heldCount; self.onClick = onClick
+        self.onClick = onClick
         // Structural snapshots change the summary; 200ms speed samples don't.
-        taskSummary = .init(items: snapshot.items)
+        taskSummary = .init(items: snapshot.items, heldTaskIDs: heldTaskIDs)
     }
 
     var body: some View {
         QueuePill(
             snapshot: snapshot,
             activeProgress: progressModel.activeProgress,
-            heldCount: heldCount,
+            heldCount: taskSummary.heldDownloadCount,
             visible: visible,
             taskSummary: taskSummary,
             onClick: onClick
@@ -2782,6 +2815,7 @@ struct QueuePill: View {
     @State private var widthClock = QueuePillWidthClock()
     @Environment(\.displayScale) private var displayScale
     @AppStorage("skin_preset") private var skinPreset = ZTransferButtonSkin.defaultPreset.rawValue
+    @AppStorage("app_language") private var appLanguage = "system"
     @Environment(\.colorScheme) private var colorScheme
 
     private var downloadRemaining: Int { taskSummary.downloadRemaining }
@@ -3087,7 +3121,9 @@ private struct QueuePillMeasuredWidthPreferenceKey: PreferenceKey {
 @MainActor
 final class QueuePillPressClock: ObservableObject {
     @Published private(set) var scale: Float = 1
+    @Published private(set) var light: Float = 0
     private var animation = ZTransferScalarAnimation(value: 1)
+    private var lightAnimation = ZTransferScalarAnimation(value: 0)
     private var link: CADisplayLink?
 
     @MainActor
@@ -3101,26 +3137,32 @@ final class QueuePillPressClock: ObservableObject {
     }
 
     func update(pressed: Bool, nativeGlass: Bool, pressedScale: Float = 0.95) {
-        guard !nativeGlass else { reset(); return }
         animation.retarget(pressed ? pressedScale : 1,
                            using: pressed ? .tween(milliseconds: 80) : .bouncy)
-        guard animation.isRunning, link == nil else { return }
+        lightAnimation.retarget(pressed && nativeGlass ? 1 : 0,
+                                using: .tween(milliseconds: pressed ? 90 : 220))
+        guard (animation.isRunning || lightAnimation.isRunning), link == nil else { return }
         let link = CADisplayLink(target: FrameTarget(self), selector: #selector(FrameTarget.frame(_:)))
         self.link = link
         link.add(to: .main, forMode: .common)
     }
 
     private func frame(_ link: CADisplayLink) {
-        animation.advance(frameNanos: Int64(link.timestamp * 1_000_000_000))
+        let nanos = Int64(link.timestamp * 1_000_000_000)
+        animation.advance(frameNanos: nanos)
+        lightAnimation.advance(frameNanos: nanos)
         scale = animation.value
-        if !animation.isRunning { stop() }
+        light = lightAnimation.value
+        if !animation.isRunning && !lightAnimation.isRunning { stop() }
     }
 
     private func stop() { link?.invalidate(); link = nil }
     func reset() {
         stop()
         animation.reset(to: 1)
+        lightAnimation.reset(to: 0)
         scale = 1
+        light = 0
     }
 }
 
@@ -3129,9 +3171,18 @@ struct QueuePillPressEffect: ViewModifier {
     let nativeGlass: Bool
     var pressedScale: Float = 0.95
     @StateObject private var clock = QueuePillPressClock()
+    @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
         content
+            .overlay {
+                if nativeGlass && clock.light > 0.001 {
+                    Capsule()
+                        .fill((colorScheme == .dark ? Color.white : Color.black)
+                            .opacity((colorScheme == .dark ? 0.14 : 0.075) * Double(clock.light)))
+                        .allowsHitTesting(false)
+                }
+            }
             // Android graphicsLayer's default transformOrigin is the center.
             .scaleEffect(CGFloat(clock.scale))
             .onAppear { clock.update(pressed: pressed, nativeGlass: nativeGlass, pressedScale: pressedScale) }

@@ -192,10 +192,14 @@ targets:
           - cormorant_garamond_medium_italic.ttf
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
-        # User-approved portrait compatibility mode; see AppStore上架步骤与分工.md.
-        UIRequiresFullScreen: true
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIRequiresFullScreen: false
         UISupportedInterfaceOrientations~ipad:
           - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true
           UISceneConfigurations: {}

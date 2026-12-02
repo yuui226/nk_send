@@ -46,7 +46,7 @@ struct GeniePopupPanel<Content: View>: UIViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: GeniePopupHostView,
                       context: Context) -> CGSize? {
         let width = max(1, proposal.width ?? 340)
-        let limit = max(1, proposal.height ?? UIScreen.main.bounds.height)
+        let limit = max(1, proposal.height ?? uiView.window?.bounds.height ?? UIScreen.main.bounds.height)
         // Settings has already measured its entire scroll column. Asking a
         // second hosting layout for an intrinsic size can shrink the viewport
         // again after the animation has started.

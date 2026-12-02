@@ -57,6 +57,7 @@ struct SettingsPopupOverlay: View {
     @State private var showingPremium = false
     @State private var backdropProgress = SettingsBackdropProgress()
     @State private var panelVisible = false
+    @State private var showingEffectsPage = false
     // The overlay observes launch membership. Its owner only retains lifetime,
     // so starting/finishing a firework does not rebuild the settings/editor tree.
     @State private var fireworks = PremiumFireworks()
@@ -77,14 +78,19 @@ struct SettingsPopupOverlay: View {
     private func popup(in safeViewport: CGRect) -> some View {
         GeometryReader { proxy in
             let measuringPresentation = presentationID
+            let layout = AdaptiveLayoutMetrics(size: proxy.size)
             let localAnchor = proxy[anchor]
-            let panelLeft: CGFloat = 12
-            let panelWidth = max(1, proxy.size.width - panelLeft * 2)
+            let inEffectsPage = effectsOnly || showingEffectsPage
+            let maxWidth = inEffectsPage ? layout.settingsEffectsMaxWidth : layout.settingsMainMaxWidth
+            let panelWidth = min(max(1, proxy.size.width - 24), maxWidth)
+            let panelLeft = max(12, (proxy.size.width - panelWidth) / 2)
             // Read the safe viewport BEFORE expanding the backdrop to the
             // status bar. The expanded proxy reports a zero top inset.
             // Android effectsOnly: statusBarsPadding + 8dp, not toolbar bottom.
             let safeTop = max(0, safeViewport.minY - proxy.frame(in: .global).minY)
-            let panelTop = effectsOnly ? safeTop + 8 : localAnchor.maxY + 8
+            let panelTop = effectsOnly
+                ? max(safeTop + 8, layout.isLandscape ? 14 : 8)
+                : localAnchor.maxY + 8
             // The geometry already excludes the bottom safe area (including
             // the keyboard). Add a gap only when no system inset provides one;
             // subtracting that inset again would collapse the editor twice.
@@ -93,6 +99,7 @@ struct SettingsPopupOverlay: View {
             let sourceAnchor = GeniePopupMotion.attachmentAnchor(
                 for: localAnchor, cornerRadius: 22
             ).offsetBy(dx: -panelLeft, dy: -panelTop)
+            let fillsViewport = effectsOnly || (inEffectsPage && layout.usesSideBySideEffectsLayout)
             ZStack(alignment: .topLeading) {
                 // AnchorPopup dims the page with the same rendered progress
                 // as the complete panel and consumes drags outside it.
@@ -122,6 +129,9 @@ struct SettingsPopupOverlay: View {
                             panelHeight.update(height)
                             if !heightMeasured { heightMeasured = true }
                         },
+                        onEffectsPageChanged: { active in
+                            if showingEffectsPage != active { showingEffectsPage = active }
+                        },
                         onShowPremium: { showingPremium = true },
                         onPlayFireworks: { fireworks.launch() },
                         onClose: { close() }
@@ -147,8 +157,8 @@ struct SettingsPopupOverlay: View {
                 // Natural whole-page height, capped by the available viewport.
                 // The provisional full height is never used by the animation.
                 .modifier(SettingsPanelHeightModifier(height: panelHeight, availableHeight: availableHeight,
-                                                      fillsViewport: effectsOnly))
-                .padding(.horizontal, panelLeft)
+                                                      fillsViewport: fillsViewport))
+                .padding(.leading, panelLeft)
                 .padding(.top, panelTop)
                 .allowsHitTesting(!showingPremium)
                 PhotoLUTChooserPresentation(editor: photoLUTEditor, draft: $effectsDraft)
@@ -171,6 +181,7 @@ struct SettingsPopupOverlay: View {
                     beginPresentation()
                 } else {
                     showingPremium = false
+                    showingEffectsPage = effectsOnly
                     photoLUTEditor.close()
                     photoFilterSession.end()
                     effectsHint = nil

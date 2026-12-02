@@ -16,7 +16,9 @@ struct PhotoPreviewAnchorTransform: AnimatableModifier {
     }
 
     func body(content: Content) -> some View {
-        let viewport = UIScreen.main.bounds
+        let viewport = UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.keyWindow?.bounds }
+            .first ?? UIScreen.main.bounds
         let validAnchor = anchor.flatMap { rect in
             rect.width > 0 && rect.height > 0 && viewport.width > 0 && viewport.height > 0 ? rect : nil
         }

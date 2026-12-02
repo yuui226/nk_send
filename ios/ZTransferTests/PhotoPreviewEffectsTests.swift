@@ -76,8 +76,13 @@ final class PhotoPreviewToolPresentationTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(280))
         let review = try capture(window)
         XCTAssertEqual(orange(review.bytes), 0, "Review never exposes editing")
-        if skin == .liquidGlass { assertRightGlyphsFixed(raw, review) }
-        else { XCTAssertLessThan(rightDifference(raw, review), 0.8) }
+        XCTAssertGreaterThan(blue(review.bytes), 10, "Review renders its fixed trailing controls")
+        state.selection = .init(file: FixtureState.photo(4, "NEF"), canCollapse: false)
+        try await Task.sleep(for: .milliseconds(280))
+        let reviewRaw = try capture(window)
+        XCTAssertEqual(orange(reviewRaw.bytes), 0, "Review RAW never exposes editing")
+        if skin == .liquidGlass { assertRightGlyphsFixed(review, reviewRaw) }
+        else { XCTAssertLessThan(rightDifference(review, reviewRaw), 0.8) }
         try review.image.pngData()?.write(to: URL(fileURLWithPath: "/tmp/ztransfer-1018-preview-tools-review.png"))
     }
     func testNativeControlsFadeAsOneGroupOnEntryAndExit() async throws {
@@ -111,6 +116,258 @@ final class PhotoPreviewToolPresentationTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(blue(try capture(window).bytes), 0)
     }
+    @MainActor private final class BottomControlsFixtureState: ObservableObject {
+        @Published var selection: PhotoPreviewToolSelection? = .init(file: FixtureState.photo(1, "JPG"), canCollapse: true)
+        @Published var burstTransitionInProgress = false
+        @Published var cropPresented = false
+        let pager = PhotoPreviewPagerObservation()
+        let cropEditor = PhotoCropEditingState()
+    }
+
+    private struct BottomControlsFixture: View {
+        @ObservedObject var state: BottomControlsFixtureState
+        var body: some View {
+            ZStack(alignment: .bottomTrailing) {
+                Color.black
+                PhotoPreviewBottomControls(
+                    selection: state.selection,
+                    availableToolSpace: 314,
+                    burstTransitionInProgress: state.burstTransitionInProgress,
+                    isReview: false,
+                    effectsAvailable: true,
+                    effectsEnabled: true,
+                    histogramMode: .off,
+                    pager: state.pager,
+                    inputsEnabled: true,
+                    editEnabled: true,
+                    collapseEnabled: true,
+                    rotationEnabled: true,
+                    cropEditor: state.cropEditor,
+                    cropPresented: state.cropPresented,
+                    cropConfirming: false,
+                    queueEnabled: true,
+                    onCollapse: {},
+                    onEffects: { _ in },
+                    onCrop: { _ in },
+                    onHistogram: {},
+                    onRotate: { _ in },
+                    onQueueAction: { _ in }
+                )
+            }
+            .ignoresSafeArea()
+            .environment(\.colorScheme, .light)
+        }
+    }
+
+    @MainActor private final class BurstActionsFixtureState: ObservableObject {
+        @Published var group: BurstPhotoGroup? = nil
+        @Published var burstTransitionInProgress = false
+    }
+
+    private struct BurstActionsFixture: View {
+        @ObservedObject var state: BurstActionsFixtureState
+        var body: some View {
+            ZStack(alignment: .bottom) {
+                Color.black
+                PhotoPreviewBurstActions(
+                    group: state.group,
+                    burstTransitionInProgress: state.burstTransitionInProgress,
+                    canTransfer: true,
+                    onTransfer: { _ in },
+                    onExpand: { _ in }
+                )
+            }
+            .ignoresSafeArea()
+            .environment(\.colorScheme, .light)
+        }
+    }
+
+    func testUnifiedControlFadeUsesSingle180msSpec() {
+        XCTAssertEqual(PhotoPreviewControlFade.durationMilliseconds, 180)
+        XCTAssertEqual(PhotoPreviewControlFade.duration, 0.18, accuracy: 0.0001)
+    }
+
+    func testBottomPhotoControlsFadeAllButtonsTogetherToBurstCollectionFrosted() async throws {
+        try await verifyBottomPhotoControlsUnifiedFade(skin: .frostedGlass)
+    }
+
+    func testBottomPhotoControlsFadeAllButtonsTogetherToBurstCollectionLiquidGlass() async throws {
+        try await verifyBottomPhotoControlsUnifiedFade(skin: .liquidGlass)
+    }
+
+    private func verifyBottomPhotoControlsUnifiedFade(skin: ZTransferButtonSkin) async throws {
+        let suite = "preview-bottom-unified-\(UUID())"
+        let state = BottomControlsFixtureState()
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.set(skin.rawValue, forKey: "skin_preset")
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 260)
+        window.rootViewController = UIHostingController(rootView: BottomControlsFixture(state: state).defaultAppStorage(defaults))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+
+        func regionBlueEnergy(_ shot: Capture, xRange: Range<Int>, yRange: Range<Int>) -> Int {
+            var total = 0
+            for y in yRange {
+                for x in xRange {
+                    let i = (y * shot.width + x) * 4
+                    total += max(0, Int(shot.bytes[i + 2]) - Int(shot.bytes[i]))
+                }
+            }
+            return total
+        }
+
+        func regions(_ shot: Capture) -> (tools: Int, rotate: Int, queue: Int) {
+            let splitX = max(0, shot.width - 70)
+            let splitY = max(0, shot.height - 82)
+            let rotateTop = max(0, shot.height - 150)
+            let tools = regionBlueEnergy(shot, xRange: 0..<splitX, yRange: splitY..<shot.height)
+            let rotate = regionBlueEnergy(shot, xRange: splitX..<shot.width, yRange: rotateTop..<splitY)
+            let queue = regionBlueEnergy(shot, xRange: splitX..<shot.width, yRange: splitY..<shot.height)
+            return (tools, rotate, queue)
+        }
+
+        try await Task.sleep(for: .milliseconds(260))
+        let settled = regions(try capture(window))
+        XCTAssertGreaterThan(settled.tools, 200, "Tool row buttons must render on photo page")
+        XCTAssertGreaterThan(settled.rotate, 100, "Rotate-left button must render on photo page")
+        XCTAssertGreaterThan(settled.queue, 100, "Queue button must render on photo page")
+
+        // Page from photo to burst collection: all bottom photo buttons must
+        // stay mounted together during the unified 180ms fade-out.
+        state.selection = nil
+        var midFade: (tools: Int, rotate: Int, queue: Int)?
+        for _ in 0..<18 {
+            try await Task.sleep(for: .milliseconds(12))
+            let sample = regions(try capture(window))
+            if sample.tools > 0 && sample.tools < settled.tools * 9 / 10 {
+                midFade = sample
+                break
+            }
+        }
+        let exiting = try XCTUnwrap(midFade, "Expected an observable mid-fade frame during 180ms exit")
+        XCTAssertGreaterThan(exiting.tools, 0, "Tool row must fade rather than snap out")
+        XCTAssertGreaterThan(exiting.rotate, 0, "Rotate-left must fade with tool row instead of snapping out at 0ms")
+        XCTAssertGreaterThan(exiting.queue, 0, "Queue action must fade with tool row instead of snapping out at 0ms")
+        XCTAssertLessThan(exiting.rotate, settled.rotate, "Rotate-left must decay during the same fade")
+        XCTAssertLessThan(exiting.queue, settled.queue, "Queue action must decay during the same fade")
+        let toolRatio = Double(exiting.tools) / Double(settled.tools)
+        let rotateRatio = Double(exiting.rotate) / Double(settled.rotate)
+        let queueRatio = Double(exiting.queue) / Double(settled.queue)
+        XCTAssertEqual(rotateRatio, toolRatio, accuracy: 0.25, "Rotate-left and tool row must fade at the same progress")
+        XCTAssertEqual(queueRatio, toolRatio, accuracy: 0.25, "Queue action and tool row must fade at the same progress")
+
+        try await Task.sleep(for: .milliseconds(280))
+        let hidden = regions(try capture(window))
+        XCTAssertEqual(hidden.tools, 0, "Tool row must release completely after fade")
+        XCTAssertEqual(hidden.rotate, 0, "Rotate-left must release completely after fade")
+        XCTAssertEqual(hidden.queue, 0, "Queue action must release completely after fade")
+
+        // Return from burst collection to photo: all bottom photo buttons fade in together.
+        state.selection = .init(file: FixtureState.photo(1, "JPG"), canCollapse: true)
+        var midEnter: (tools: Int, rotate: Int, queue: Int)?
+        for _ in 0..<18 {
+            try await Task.sleep(for: .milliseconds(12))
+            let sample = regions(try capture(window))
+            if sample.tools > 0 && sample.tools < settled.tools * 9 / 10 {
+                midEnter = sample
+                break
+            }
+        }
+        if let entering = midEnter {
+            XCTAssertGreaterThan(entering.rotate, 0, "Rotate-left must enter with tool row")
+            XCTAssertGreaterThan(entering.queue, 0, "Queue action must enter with tool row")
+        }
+        try await Task.sleep(for: .milliseconds(280))
+        let restored = regions(try capture(window))
+        XCTAssertGreaterThan(restored.tools, 200)
+        XCTAssertGreaterThan(restored.rotate, 100)
+        XCTAssertGreaterThan(restored.queue, 100)
+
+        // Paging from photo to video hides image tools and rotate-left together
+        // via the same fade while keeping the queue button continuously visible.
+        state.selection = .init(file: FixtureState.photo(2, "MOV"), canCollapse: false)
+        try await Task.sleep(for: .milliseconds(280))
+        let video = regions(try capture(window))
+        XCTAssertEqual(video.tools, 0, "Video hides photo tool buttons")
+        XCTAssertEqual(video.rotate, 0, "Video hides rotate-left")
+        XCTAssertGreaterThan(video.queue, 100, "Video keeps queue button visible")
+        state.selection = .init(file: FixtureState.photo(1, "JPG"), canCollapse: true)
+        try await Task.sleep(for: .milliseconds(280))
+
+        // Crop mode hides tool row AND rotate-left together while keeping queue/confirm visible.
+        withAnimation(PhotoPreviewControlFade.animation) { state.cropPresented = true }
+        try await Task.sleep(for: .milliseconds(280))
+        let cropping = regions(try capture(window))
+        XCTAssertEqual(cropping.tools, 0, "Crop mode must hide tool row")
+        XCTAssertEqual(cropping.rotate, 0, "Crop mode must hide rotate-left with tool row")
+        XCTAssertGreaterThan(cropping.queue, 30, "Crop mode must keep confirm/queue button visible")
+        withAnimation(PhotoPreviewControlFade.animation) { state.cropPresented = false }
+        try await Task.sleep(for: .milliseconds(280))
+
+        // Active burst collapse bypasses the fade so outgoing buttons never ghost back.
+        state.burstTransitionInProgress = true
+        state.selection = nil
+        try await Task.sleep(for: .milliseconds(35))
+        let collapsed = regions(try capture(window))
+        XCTAssertEqual(collapsed.tools, 0, "Immediate exit must drop tool row without fade")
+        XCTAssertEqual(collapsed.rotate, 0, "Immediate exit must drop rotate-left without fade")
+        XCTAssertEqual(collapsed.queue, 0, "Immediate exit must drop queue action without fade")
+    }
+
+    func testBurstActionsShareUnifiedFadeAndImmediateTransitionExit() async throws {
+        let suite = "preview-burst-actions-\(UUID())"
+        let state = BurstActionsFixtureState()
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.set(ZTransferButtonSkin.frostedGlass.rawValue, forKey: "skin_preset")
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 260)
+        window.rootViewController = UIHostingController(rootView: BurstActionsFixture(state: state).defaultAppStorage(defaults))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+
+        let group = BurstPhotoGroup(id: "burst-1", files: [FixtureState.photo(10, "JPG"), FixtureState.photo(11, "JPG")])
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(blueEnergy(try capture(window).bytes), 0)
+
+        state.group = group
+        try await Task.sleep(for: .milliseconds(280))
+        let settled = blueEnergy(try capture(window).bytes)
+        XCTAssertGreaterThan(settled, 200, "Burst transfer and expand buttons must render when settled")
+
+        // Normal swipe away from burst collection fades out smoothly over 180ms.
+        state.group = nil
+        var midExit: Int?
+        for _ in 0..<18 {
+            try await Task.sleep(for: .milliseconds(12))
+            let sample = blueEnergy(try capture(window).bytes)
+            if sample > 0 && sample < settled * 9 / 10 {
+                midExit = sample
+                break
+            }
+        }
+        XCTAssertNotNil(midExit, "Burst collection actions must fade out instead of disappearing in 0ms")
+        try await Task.sleep(for: .milliseconds(280))
+        XCTAssertEqual(blueEnergy(try capture(window).bytes), 0)
+
+        // Programmatic burst expand transition clears burst actions immediately.
+        state.group = group
+        try await Task.sleep(for: .milliseconds(280))
+        XCTAssertGreaterThan(blueEnergy(try capture(window).bytes), 200)
+        state.burstTransitionInProgress = true
+        state.group = nil
+        try await Task.sleep(for: .milliseconds(35))
+        XCTAssertEqual(blueEnergy(try capture(window).bytes), 0)
+    }
+
     private func blueEnergy(_ bytes: [UInt8]) -> Int {
         stride(from: 0, to: bytes.count, by: 4).reduce(0) {
             $0 + max(0, Int(bytes[$1+2]) - Int(bytes[$1]))

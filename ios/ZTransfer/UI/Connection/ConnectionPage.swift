@@ -24,6 +24,7 @@ struct ConnectionPage: View {
     @State private var tipsWirelessMode: WirelessMode = .sta
     @AppStorage("sta_connection_help_viewed") private var staHelpViewed = false
     @AppStorage("ap_connection_help_viewed") private var apHelpViewed = false
+    @AppStorage("app_language") private var appLanguage = "system"
     @State private var attentionOrigin = Date()
     @State private var connectionHint: PhotoEffectsHint?
 
@@ -67,13 +68,18 @@ struct ConnectionPage: View {
                                 onBlockedTap: showGPSConnectionBlockedHint
                             ))
                         ConnectionSceneFadeTimeline(start: celebrationStart) {
+                            let gpsOpensAbove = AdaptiveLayoutMetrics(size: proxy.size).isCompactHeightLandscape
                             GPSConnectionControl(
                                 coordinator: gpsCoordinator,
                                 expanded: $gpsPanelPresented,
                                 showingResetPairing: $showGPSReset,
-                                availableHeight: max(1, proxy.size.height - layout.gpsTop),
+                                availableHeight: gpsOpensAbove
+                                    ? max(1, layout.gpsTop)
+                                    : max(1, proxy.size.height - layout.gpsTop),
+                                availableWidth: proxy.size.width,
                                 entryWidth: layout.cardWidth,
-                                reservesExpandedHeight: true,
+                                reservesExpandedHeight: !gpsOpensAbove,
+                                opensAbove: gpsOpensAbove,
                                 onPanelVisibilityChanged: { gpsPanelVisible = $0 }
                             )
                         }
@@ -368,9 +374,10 @@ struct ConnectionLayout {
     let horizontalPadding: CGFloat
     let cardWidth: CGFloat
     let cardsTop: CGFloat
+    let isLandscape: Bool
     // 296 dp in the Android reference maps to 310 pt on the iPhone 14
-    // screenshot scale; this keeps the measured physical card height equal.
-    let wifiHeight: CGFloat = 310
+    // screenshot scale; compact landscape scales down to stay inside the viewport.
+    let wifiHeight: CGFloat
     var usbHeight: CGFloat { wifiHeight - Self.gpsSpacing - Self.gpsHeight }
     var gpsTop: CGFloat { cardsTop + usbHeight + Self.gpsSpacing }
 
@@ -383,23 +390,37 @@ struct ConnectionLayout {
     func cardsTop(reservingGPSHeight height: CGFloat, viewportHeight: CGFloat) -> CGFloat {
         let sceneHeight = max(wifiHeight, usbHeight + Self.gpsSpacing + height)
         let workspaceTop = viewportHeight - 62
-        let minimumTop = Self.toolbarHeight + toolbarCardClearance
+        let baseTop = isLandscape ? 12 : Self.preferredToolbarTop
+        let minimumTop = baseTop + Self.toolbarHeight + toolbarCardClearance
         return min(cardsTop, max(minimumTop, workspaceTop - 8 - sceneHeight))
     }
 
     func toolbarTop(forCardsTop top: CGFloat) -> CGFloat {
-        min(Self.preferredToolbarTop, max(0, top - Self.toolbarHeight - toolbarCardClearance))
+        let preferred = isLandscape ? 12 : Self.preferredToolbarTop
+        return min(preferred, max(isLandscape ? 8 : 0, top - Self.toolbarHeight - toolbarCardClearance))
     }
 
     private var toolbarCardClearance: CGFloat { usbHeight * 0.02 + 1 }
 
     init(size: CGSize) {
-        horizontalPadding = size.width < 360 ? 14 : 20
-        cardWidth = max(0, (size.width - horizontalPadding * 2 - Self.cardSpacing) / 2)
+        let metrics = AdaptiveLayoutMetrics(size: size)
+        isLandscape = metrics.isLandscape
+        if metrics.isLandscape {
+            let contentWidth = min(max(0, size.width - 40), metrics.connectionContentMaxWidth)
+            horizontalPadding = max(20, (size.width - contentWidth) / 2)
+            cardWidth = max(0, (contentWidth - Self.cardSpacing) / 2)
+        } else {
+            horizontalPadding = size.width < 360 ? 14 : 20
+            cardWidth = max(0, (size.width - horizontalPadding * 2 - Self.cardSpacing) / 2)
+        }
+        let topReserve: CGFloat = metrics.isLandscape ? 62 : 56
         // HomeScreen.kt: 56 top toolbar, measured 310 pt iOS card, 44 + 18 bottom entry.
-        let spacerRoom = max(0, size.height - 56 - wifiHeight - 62)
+        wifiHeight = metrics.isCompactHeightLandscape
+            ? max(200, min(310, size.height - topReserve - 62 - 8))
+            : 310
+        let spacerRoom = max(0, size.height - topReserve - wifiHeight - 62)
         let proportionalSpacer = spacerRoom * (0.28 / 1.28)
-        cardsTop = 56 + proportionalSpacer * 0.94
+        cardsTop = topReserve + proportionalSpacer * 0.94
     }
 }
 
@@ -454,7 +475,9 @@ struct ConnectionSceneLayout: Layout {
 private struct ConnectionWorkspaceButton: View {
     let enabled: Bool
     let action: () -> Void
+    @AppStorage("app_language") private var appLanguage = "system"
     var body: some View {
+        let _ = appLanguage
         Button(action: action) {
             HStack(spacing: 0) {
                 Image(systemName: ZTransferIcon.workspace)

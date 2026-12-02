@@ -79,7 +79,7 @@ struct ZTransferButtonMotion {
         case .titanium: downScale = 0.970
         case .cameraControls: downScale = 0.982
         case .frostedGlass, .wood: downScale = 0.965
-        case .liquidGlass: downScale = liquidGlassPressScale ? 0.965 : 1
+        case .liquidGlass: downScale = 0.945
         }
         let releaseSpec: ZTransferAndroidMotion = skin == .cameraControls
             ? .tween(milliseconds: 140) : .underdampedSpring(stiffness: 400, dampingRatio: 0.5)

@@ -95,15 +95,18 @@ final class TransferQueueViewModel: ObservableObject {
         return results
     }
 
-    func enqueue(_ file: CameraFile, storageMode: TransferStorageMode, effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil) { Task { _ = await queue.enqueue(file, storageMode: storageMode, effects: effects, photoEffectsEnabled: photoEffectsEnabled) } }
-    func enqueue(_ file: CameraFile, organizeByDate: Bool = false, effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil) {
-        enqueue(file, storageMode: organizeByDate ? .byDay : .unified, effects: effects, photoEffectsEnabled: photoEffectsEnabled)
+    func enqueue(_ file: CameraFile, storageMode: TransferStorageMode, effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil, taskID: UUID? = nil) {
+        Task { _ = await queue.enqueue(file, storageMode: storageMode, effects: effects, photoEffectsEnabled: photoEffectsEnabled, id: taskID ?? UUID()) }
+    }
+    func enqueue(_ file: CameraFile, organizeByDate: Bool = false, effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil, taskID: UUID? = nil) {
+        enqueue(file, storageMode: organizeByDate ? .byDay : .unified, effects: effects, photoEffectsEnabled: photoEffectsEnabled, taskID: taskID)
     }
     func acceptCrop(_ file: CameraFile, selection: JpegCropSelection, storageMode: TransferStorageMode,
                     session: CameraSession? = nil, directory: URL? = nil,
-                    effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil) async -> Bool {
+                    effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil,
+                    taskID: UUID? = nil) async -> Bool {
         guard !Task.isCancelled,
-              await queue.enqueueCrop(file, selection: selection, storageMode: storageMode, effects: effects, photoEffectsEnabled: photoEffectsEnabled) != nil else { return false }
+              await queue.enqueueCrop(file, selection: selection, storageMode: storageMode, effects: effects, photoEffectsEnabled: photoEffectsEnabled, id: taskID ?? UUID()) != nil else { return false }
         if let directory { Task { await queue.start(session: session, directory: directory) } }
         return true
     }
@@ -133,25 +136,25 @@ final class TransferQueueViewModel: ObservableObject {
     /// Batch entry point used by Android's collapsed burst preview. Tasks are
     /// appended in source order and the worker is started once, so a burst
     /// cannot interleave with another enqueue between members.
-    func enqueue(_ files: [CameraFile], autoStart session: CameraSession?, directory: URL?, storageMode: TransferStorageMode, effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil) {
+    func enqueue(_ files: [CameraFile], autoStart session: CameraSession?, directory: URL?, storageMode: TransferStorageMode, effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil, taskIDs: [UUID]? = nil) {
         guard !files.isEmpty else { return }
         Task {
-            let added = await queue.enqueue(files, storageMode: storageMode, effects: effects, photoEffectsEnabled: photoEffectsEnabled)
+            let added = await queue.enqueue(files, storageMode: storageMode, effects: effects, photoEffectsEnabled: photoEffectsEnabled, ids: taskIDs)
             guard !added.isEmpty else { return }
             if let directory { await queue.start(session: session, directory: directory) }
         }
     }
-    func enqueue(_ files: [CameraFile], autoStart session: CameraSession?, directory: URL?, organizeByDate: Bool = false, effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil) {
-        enqueue(files, autoStart: session, directory: directory, storageMode: organizeByDate ? .byDay : .unified, effects: effects, photoEffectsEnabled: photoEffectsEnabled)
+    func enqueue(_ files: [CameraFile], autoStart session: CameraSession?, directory: URL?, organizeByDate: Bool = false, effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil, taskIDs: [UUID]? = nil) {
+        enqueue(files, autoStart: session, directory: directory, storageMode: organizeByDate ? .byDay : .unified, effects: effects, photoEffectsEnabled: photoEffectsEnabled, taskIDs: taskIDs)
     }
-    func enqueue(_ files: [CameraFile], storageMode: TransferStorageMode, effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil) {
+    func enqueue(_ files: [CameraFile], storageMode: TransferStorageMode, effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil, taskIDs: [UUID]? = nil) {
         guard !files.isEmpty else { return }
         Task {
-            await queue.enqueue(files, storageMode: storageMode, effects: effects, photoEffectsEnabled: photoEffectsEnabled)
+            await queue.enqueue(files, storageMode: storageMode, effects: effects, photoEffectsEnabled: photoEffectsEnabled, ids: taskIDs)
         }
     }
-    func enqueue(_ files: [CameraFile], organizeByDate: Bool = false, effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil) {
-        enqueue(files, storageMode: organizeByDate ? .byDay : .unified, effects: effects, photoEffectsEnabled: photoEffectsEnabled)
+    func enqueue(_ files: [CameraFile], organizeByDate: Bool = false, effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil, taskIDs: [UUID]? = nil) {
+        enqueue(files, storageMode: organizeByDate ? .byDay : .unified, effects: effects, photoEffectsEnabled: photoEffectsEnabled, taskIDs: taskIDs)
     }
     /// Android's automatic-new-media entry point deduplicates by logical
     /// identity before adding and starts the worker only when the user has not
@@ -169,14 +172,14 @@ final class TransferQueueViewModel: ObservableObject {
         enqueueAutomatic(files, mode: mode, session: session, directory: directory, autoStart: autoStart,
                          storageMode: organizeByDate ? .byDay : .unified, effects: effects, photoEffectsEnabled: photoEffectsEnabled)
     }
-    func enqueue(_ file: CameraFile, autoStart session: CameraSession?, directory: URL?, storageMode: TransferStorageMode, effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil) {
+    func enqueue(_ file: CameraFile, autoStart session: CameraSession?, directory: URL?, storageMode: TransferStorageMode, effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil, taskID: UUID? = nil) {
         Task {
-            guard await queue.enqueue(file, storageMode: storageMode, effects: effects, photoEffectsEnabled: photoEffectsEnabled) != nil else { return }
+            guard await queue.enqueue(file, storageMode: storageMode, effects: effects, photoEffectsEnabled: photoEffectsEnabled, id: taskID ?? UUID()) != nil else { return }
             if let directory { await queue.start(session: session, directory: directory) }
         }
     }
-    func enqueue(_ file: CameraFile, autoStart session: CameraSession?, directory: URL?, organizeByDate: Bool = false, effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil) {
-        enqueue(file, autoStart: session, directory: directory, storageMode: organizeByDate ? .byDay : .unified, effects: effects, photoEffectsEnabled: photoEffectsEnabled)
+    func enqueue(_ file: CameraFile, autoStart session: CameraSession?, directory: URL?, organizeByDate: Bool = false, effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil, taskID: UUID? = nil) {
+        enqueue(file, autoStart: session, directory: directory, storageMode: organizeByDate ? .byDay : .unified, effects: effects, photoEffectsEnabled: photoEffectsEnabled, taskID: taskID)
     }
     func attach(session: CameraSession?, directory: URL?, resetDirectoryIndex: Bool = false) {
         Task { await queue.attach(session: session, directory: directory, resetDirectoryIndex: resetDirectoryIndex) }

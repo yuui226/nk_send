@@ -120,17 +120,20 @@ struct AndroidBooleanCrossfade<Content: View>: View {
     let alignment: Alignment
     let isActive: Bool
     let incomingAbove: Bool
+    let blocksOutgoingTouches: Bool
     @ViewBuilder let content: (Bool) -> Content
     @StateObject private var clock: RemoteToolModeClock
     private var presentation: Presentation { Presentation(selected: selected, active: isActive) }
 
     init(selected: Bool, durationMilliseconds: Int64 = 160, exitDurationMilliseconds: Int64? = nil,
          alignment: Alignment = .center, isActive: Bool = true, incomingAbove: Bool = false,
+         blocksOutgoingTouches: Bool = true,
          @ViewBuilder content: @escaping (Bool) -> Content) {
         self.selected = selected
         self.alignment = alignment
         self.isActive = isActive
         self.incomingAbove = incomingAbove
+        self.blocksOutgoingTouches = blocksOutgoingTouches
         self.content = content
         _clock = StateObject(wrappedValue: RemoteToolModeClock(movie: selected,
                                                             durationMilliseconds: durationMilliseconds,
@@ -149,7 +152,7 @@ struct AndroidBooleanCrossfade<Content: View>: View {
                     // Place it outside opacity: UIKit otherwise ignores a
                     // nearly transparent view before the transition disposes it.
                     .overlay {
-                        if mode != selected {
+                        if blocksOutgoingTouches && mode != selected {
                             RemoteToolInputShield()
                                 .accessibilityHidden(true)
                         }

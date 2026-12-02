@@ -26,7 +26,8 @@ struct RemoteReviewSurface<Content: View>: View {
     var body: some View {
         GeometryReader { proxy in
             let layout = RemoteReviewLayout(size: proxy.size, safe: proxy.safeAreaInsets, rotation: rotation)
-            content(rotation != 0, layout.contentInsets)
+            let nativeLandscape = rotation == 0 && proxy.size.width > proxy.size.height
+            content(rotation != 0 || nativeLandscape, layout.contentInsets)
                 .frame(width: layout.canvasSize.width, height: layout.canvasSize.height)
                 .rotationEffect(.degrees(rotation == 1 ? 90 : rotation == 2 ? -90 : 0))
                 .frame(width: layout.physicalSize.width, height: layout.physicalSize.height)

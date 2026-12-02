@@ -512,7 +512,8 @@ struct ProBadgeButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: big ? 6 : 4) {
-                Image(systemName: "seal.fill").font(.system(size: big ? 19 : 15))
+                WorkspacePremiumIcon(tint: Color(red: 93 / 255, green: 64 / 255, blue: 35 / 255))
+                    .frame(width: big ? 19 : 15, height: big ? 19 : 15)
                     .accessibilityHidden(true)
                 if animatesLabelChanges {
                     labelText(label)
@@ -521,8 +522,10 @@ struct ProBadgeButton: View {
                 } else { labelText(label) }
             }
             .foregroundStyle(Color(red: 74 / 255, green: 50 / 255, blue: 22 / 255))
-            .padding(.horizontal, 12).frame(maxWidth: big ? .infinity : nil)
-            .frame(minHeight: big ? 48 : 28)
+            .padding(.horizontal, 12)
+            .padding(.vertical, big ? 10 : 0)
+            .frame(maxWidth: big ? .infinity : nil)
+            .frame(minHeight: big ? 48 : 28, maxHeight: big ? nil : 28)
             .background {
                 GeometryReader { _ in
                     LinearGradient(colors: [Color(red: 1, green: 224 / 255, blue: 130 / 255),
@@ -543,6 +546,61 @@ struct ProBadgeButton: View {
     private func labelText(_ text: String) -> some View {
         Text(text).font(.system(size: big ? 14 : 12, weight: .bold))
             .lineLimit(big ? 2 : 1)
+    }
+}
+
+/// Vector equivalent of Android Material `Icons.Default.WorkspacePremium`
+/// (circular medal with 5-point star cutout and twin bottom ribbons).
+private struct WorkspacePremiumIcon: View {
+    let tint: Color
+
+    var body: some View {
+        ZStack {
+            RibbonShape().fill(tint)
+            MedalWithStarCutoutShape().fill(tint, style: FillStyle(eoFill: true))
+        }
+        .aspectRatio(1, contentMode: .fit)
+    }
+
+    private struct RibbonShape: Shape {
+        func path(in rect: CGRect) -> Path {
+            let sx = rect.width / 24
+            let sy = rect.height / 24
+            func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: rect.minX + x * sx, y: rect.minY + y * sy)
+            }
+            var path = Path()
+            path.move(to: pt(7.4, 14.8))
+            path.addLine(to: pt(6.2, 22.8))
+            path.addLine(to: pt(12, 20.2))
+            path.addLine(to: pt(17.8, 22.8))
+            path.addLine(to: pt(16.6, 14.8))
+            path.closeSubpath()
+            return path
+        }
+    }
+
+    private struct MedalWithStarCutoutShape: Shape {
+        func path(in rect: CGRect) -> Path {
+            let sx = rect.width / 24
+            let sy = rect.height / 24
+            let cx = rect.minX + 12 * sx
+            let cy = rect.minY + 9.2 * sy
+            let r = 6.7 * min(sx, sy)
+            var path = Path()
+            path.addEllipse(in: CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2))
+
+            let outerR = 4.1 * min(sx, sy)
+            let innerR = 1.7 * min(sx, sy)
+            for i in 0..<10 {
+                let angle = -CGFloat.pi / 2 + CGFloat(i) * (.pi / 5)
+                let radius = i.isMultiple(of: 2) ? outerR : innerR
+                let point = CGPoint(x: cx + cos(angle) * radius, y: cy + sin(angle) * radius)
+                if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
+            }
+            path.closeSubpath()
+            return path
+        }
     }
 }
 

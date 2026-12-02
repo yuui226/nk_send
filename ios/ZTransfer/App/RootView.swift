@@ -484,6 +484,7 @@ struct HomeWorkspacePagerIOS: View {
     let directory: DirectoryAccessStore
     let celebrationStart: Date?
     @StateObject private var presentation: HomeWorkspacePresentation
+    @AppStorage("app_language") private var appLanguage = "system"
     @State private var page = 0
     @State private var discovery = WorkspaceDiscoveryState()
     @State private var gpsPanelPresented = false
@@ -497,6 +498,8 @@ struct HomeWorkspacePagerIOS: View {
     }
 
     var body: some View {
+        let _ = appLanguage
+        let pageLocale = AppLocalized.locale(for: appLanguage)
         #if DEBUG
         let _ = didRender?()
         #endif
@@ -531,6 +534,7 @@ struct HomeWorkspacePagerIOS: View {
                                onOpenWorkspace: {
                     navigate(to: 1)
                 }, gpsPanelPresented: $gpsPanelPresented)
+                    .environment(\.locale, pageLocale)
                     .frame(width: proxy.size.width, height: proxy.size.height)
                 },
                 secondPage: {
@@ -543,6 +547,7 @@ struct HomeWorkspacePagerIOS: View {
                         }, pageActive: page == 1)
                     }
                 }
+                .environment(\.locale, pageLocale)
                 .frame(width: proxy.size.width, height: proxy.size.height)
                 }
             )

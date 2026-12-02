@@ -32,6 +32,7 @@ struct TransferQueueView: View {
     @StateObject private var appearance = QueueItemAppearanceTracker()
     @State private var listAtTop = true
     @Environment(\.displayScale) private var displayScale
+    @AppStorage("app_language") private var appLanguage = "system"
 
     enum QueueConfirmation: Identifiable, Hashable {
         case clear, retry
@@ -62,7 +63,8 @@ struct TransferQueueView: View {
         let ids = model.snapshot.items.reversed().map(\.id)
         appearance.prepare(ids, removal: removal)
         return GeometryReader { viewport in
-        let summaryWidth = max(0, viewport.size.width - 24)
+        let layout = AdaptiveLayoutMetrics(size: viewport.size)
+        let summaryWidth = min(max(0, viewport.size.width - 24), layout.queueContentMaxWidth)
         let compact = viewport.size.height < 420
         let summaryHeight = QueueSummaryGeometry(width: summaryWidth, compact: compact).height + 8
         let horizontalActions = compact || viewport.size.height - 64 - summaryHeight - 24 < 156
@@ -103,8 +105,10 @@ struct TransferQueueView: View {
                     .background(WorkspaceScrollRestoration(position: scrollPosition))
                     .background(QueueAppearanceCheckpoint(tracker: appearance))
                     .coordinateSpace(name: QueueItemPlacement.coordinateSpace)
+                    .frame(maxWidth: layout.queueContentMaxWidth)
+                    .frame(maxWidth: .infinity)
                     .padding(.horizontal, 12)
-                    .padding(.top, 64)
+                    .padding(.top, 64 + layout.landscapeTopMargin)
                     .padding(.bottom, listBottomPadding(horizontal: horizontalActions))
                     .background {
                         GeometryReader { proxy in

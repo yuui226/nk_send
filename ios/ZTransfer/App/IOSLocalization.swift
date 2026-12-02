@@ -101,5 +101,11 @@ enum IOSLocalization {
         ],
         // iOS App Store prompt (2026-12-01). Android installs its own package.
         "app_store_update_open": ["zh": "前往更新", "en": "Update in App Store", "hant": "前往更新"],
+        "allow_landscape_orientation": ["zh": "允许横屏", "en": "Allow landscape", "hant": "允許橫向"],
+        "allow_landscape_orientation_summary": [
+            "zh": "开启后，各页面可跟随设备方向切换为横屏布局；关闭则固定为竖屏（不影响监看页独立横屏）。",
+            "en": "When enabled, pages rotate into landscape with the device; when off, the app stays in portrait (monitor rotation remains independent).",
+            "hant": "開啟後，各頁面可跟隨裝置方向切換為橫向版面；關閉則固定為直向（不影響監看頁獨立橫向）。",
+        ],
     ]
 }

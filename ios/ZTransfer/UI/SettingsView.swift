@@ -123,6 +123,7 @@ struct SettingsView: View {
     @AppStorage("tap_to_preview") private var tapToPreview = false
     @AppStorage("haptics_enabled") private var haptics = true
     @AppStorage("keep_screen_on") private var keepScreenOn = true
+    @AppStorage(AppOrientationCoordinator.preferenceKey) private var allowLandscape = true
     @AppStorage("theme_mode") private var themeMode = "SYSTEM"
     @AppStorage("app_language") private var appLanguage = "system"
     @AppStorage("skin_preset") private var skinPreset = ZTransferButtonSkin.defaultPreset.rawValue
@@ -132,6 +133,7 @@ struct SettingsView: View {
     var showPhotoEffectsEntry: Bool = true
     let requestTransferDirectoryAttention: Bool
     var onClose: (() -> Void)? = nil
+    var onEffectsPageChanged: (Bool) -> Void = { _ in }
     var dismissalRequested = false
     let popupMotionPaused: Bool
     let effectsOnly: Bool
@@ -183,6 +185,7 @@ struct SettingsView: View {
          onEffectPreviewRequested: @escaping () -> Void = {},
          onPhotoLoadingRangeChanged: @escaping (PhotoLoadingRange) -> Void = { _ in },
          onContentHeightChange: @escaping (CGFloat) -> Void = { _ in },
+         onEffectsPageChanged: @escaping (Bool) -> Void = { _ in },
          onShowPremium: @escaping () -> Void = {}, onPlayFireworks: @escaping () -> Void = {},
          onClose: (() -> Void)? = nil) {
         _updateCenter = ObservedObject(wrappedValue: updateCenter)
@@ -207,6 +210,7 @@ struct SettingsView: View {
         self.onEffectPreviewRequested = onEffectPreviewRequested
         self.onPhotoLoadingRangeChanged = onPhotoLoadingRangeChanged
         self.onContentHeightChange = onContentHeightChange
+        self.onEffectsPageChanged = onEffectsPageChanged
         self.onShowPremium = onShowPremium
         self.onPlayFireworks = onPlayFireworks
     }
@@ -234,37 +238,80 @@ struct SettingsView: View {
                             .combined(with: .opacity)
                     ))
                 } else {
-                    ScrollView(.vertical, showsIndicators: false) {
-                        VStack(spacing: 0) {
-                            effectsHeader
-                            PhotoEffectsSettingsPreview(source: effectPreviewSource,
-                                metadata: effectPreviewExif.map(PhotoFrameMetadata.init),
-                                settings: effectivePhotoEffectsSettings(effectsDraft, isPro: entitlements.access.isPro),
-                                onRequest: onEffectPreviewRequested,
-                                initialRotationQuarterTurns: effectPreviewInitialRotationQuarterTurns,
-                                sourceName: effectPreviewSourceName)
-                                .padding(.horizontal, 16).padding(.top, 6).padding(.bottom, 10)
-                            PhotoEffectsControls(draft: $effectsDraft,
-                                showingWatermarkPicker: $showingWatermarkPicker,
-                                textFieldFocused: $watermarkTextFocused,
-                                showLocationFields: true,
-                                imageImporting: effectsStore.watermarkImageImporting,
-                                photoLUTEditor: photoLUTEditor,
-                                photoFilterSession: photoFilterSession,
-                                onFilterFavorite: effectsStore.toggleFilterFavorite,
-                                onWatermarkTextCommitted: { _ in commitFrameDraft() },
-                                onFavoriteImageMissing: { effectsHint = .init(resource: "photo_effect_favorite_image_missing") })
-                                .padding(.horizontal, 16)
-                                .padding(.bottom, 14)
-                        }
-                        .settingsHeight("effects")
-                        .background(SettingsScrollBounds())
-                        .frame(maxWidth: .infinity)
-                        .photoEffectsBackgroundFocusDismiss {
-                            if watermarkTextFocused { watermarkTextFocused = false }
+                    GeometryReader { effectsViewport in
+                        let layout = AdaptiveLayoutMetrics(size: effectsViewport.size)
+                        if layout.usesSideBySideEffectsLayout {
+                            let contentWidth = max(1, effectsViewport.size.width - 32)
+                            let leftWidth = layout.effectsSideBySidePreviewWidth(totalWidth: contentWidth, spacing: 16)
+                            VStack(spacing: 0) {
+                                effectsHeader
+                                HStack(alignment: .top, spacing: 16) {
+                                    PhotoEffectsSettingsPreview(source: effectPreviewSource,
+                                        metadata: effectPreviewExif.map(PhotoFrameMetadata.init),
+                                        settings: effectivePhotoEffectsSettings(effectsDraft, isPro: entitlements.access.isPro),
+                                        onRequest: onEffectPreviewRequested,
+                                        initialRotationQuarterTurns: effectPreviewInitialRotationQuarterTurns,
+                                        sourceName: effectPreviewSourceName)
+                                        .frame(width: leftWidth)
+                                        .frame(maxHeight: .infinity, alignment: .center)
+
+                                    ScrollView(.vertical, showsIndicators: false) {
+                                        PhotoEffectsControls(draft: $effectsDraft,
+                                            showingWatermarkPicker: $showingWatermarkPicker,
+                                            textFieldFocused: $watermarkTextFocused,
+                                            showLocationFields: true,
+                                            imageImporting: effectsStore.watermarkImageImporting,
+                                            photoLUTEditor: photoLUTEditor,
+                                            photoFilterSession: photoFilterSession,
+                                            onFilterFavorite: effectsStore.toggleFilterFavorite,
+                                            onWatermarkTextCommitted: { _ in commitFrameDraft() },
+                                            onFavoriteImageMissing: { effectsHint = .init(resource: "photo_effect_favorite_image_missing") })
+                                            .padding(.bottom, 14)
+                                    }
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                }
+                                .padding(.horizontal, 16).padding(.top, 6).padding(.bottom, 12)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            }
+                            .frame(width: effectsViewport.size.width, height: effectsViewport.size.height, alignment: .top)
+                            .settingsHeight("effects")
+                            .photoEffectsBackgroundFocusDismiss {
+                                if watermarkTextFocused { watermarkTextFocused = false }
+                            }
+                        } else {
+                            ScrollView(.vertical, showsIndicators: false) {
+                                VStack(spacing: 0) {
+                                    effectsHeader
+                                    PhotoEffectsSettingsPreview(source: effectPreviewSource,
+                                        metadata: effectPreviewExif.map(PhotoFrameMetadata.init),
+                                        settings: effectivePhotoEffectsSettings(effectsDraft, isPro: entitlements.access.isPro),
+                                        onRequest: onEffectPreviewRequested,
+                                        initialRotationQuarterTurns: effectPreviewInitialRotationQuarterTurns,
+                                        sourceName: effectPreviewSourceName)
+                                        .padding(.horizontal, 16).padding(.top, 6).padding(.bottom, 10)
+                                    PhotoEffectsControls(draft: $effectsDraft,
+                                        showingWatermarkPicker: $showingWatermarkPicker,
+                                        textFieldFocused: $watermarkTextFocused,
+                                        showLocationFields: true,
+                                        imageImporting: effectsStore.watermarkImageImporting,
+                                        photoLUTEditor: photoLUTEditor,
+                                        photoFilterSession: photoFilterSession,
+                                        onFilterFavorite: effectsStore.toggleFilterFavorite,
+                                        onWatermarkTextCommitted: { _ in commitFrameDraft() },
+                                        onFavoriteImageMissing: { effectsHint = .init(resource: "photo_effect_favorite_image_missing") })
+                                        .padding(.horizontal, 16)
+                                        .padding(.bottom, 14)
+                                }
+                                .settingsHeight("effects")
+                                .background(SettingsScrollBounds())
+                                .frame(maxWidth: .infinity)
+                                .photoEffectsBackgroundFocusDismiss {
+                                    if watermarkTextFocused { watermarkTextFocused = false }
+                                }
+                            }
+                            .settingsScrollEdges()
                         }
                     }
-                    .settingsScrollEdges()
                     .transition(.asymmetric(
                         insertion: .offset(x: settingsTransitionDirection * 24)
                             .combined(with: .opacity),
@@ -302,6 +349,8 @@ struct SettingsView: View {
                 onContentHeightChange(height)
             }
         }
+        .onAppear { onEffectsPageChanged(settingsPage == .effects) }
+        .onChange(of: settingsPage) { page in onEffectsPageChanged(page == .effects) }
         .background(SettingsPanelSurface())
         .clipShape(RoundedRectangle(cornerRadius: 20))
         .sheet(isPresented: $showingPicker) { DirectoryPicker { url in directory.setDirectory(url); showingPicker = false } }
@@ -523,8 +572,7 @@ struct SettingsView: View {
                 autoTransferWheel
             } trailing: {
                 ToggleWheel(label: AppLocalized.resource("defer_transfer_start"), isOn: $deferStart,
-                            disabled: missingDirectory,
-                            labelColor: ZTransferColors.accentBlue)
+                            disabled: missingDirectory)
             }
         }
     }
@@ -574,7 +622,7 @@ struct SettingsView: View {
             wheelHeight: 50,
             optionFontSize: 14,
             accentColor: saveDestination == .photoLibrary ? ZTransferColors.accentBlue : ZTransferColors.statusWaiting,
-            labelColor: ZTransferColors.accentBlue,
+            labelColor: saveDestination == .photoLibrary ? nil : ZTransferColors.primaryText,
             emphasized: saveDestination == .photoLibrary,
             onDetent: { ZTransferHaptics.shared.play(.selection) }
         )
@@ -609,7 +657,7 @@ struct SettingsView: View {
             enabled: directory.directoryURL != nil,
             optionFontSize: 14,
             accentColor: storageMode == .unified ? ZTransferColors.statusWaiting : ZTransferColors.accentBlue,
-            labelColor: ZTransferColors.accentBlue,
+            labelColor: storageMode == .unified ? ZTransferColors.primaryText : nil,
             emphasized: storageMode != .unified,
             onDetent: { ZTransferHaptics.shared.play(.selection) }
         )
@@ -638,7 +686,7 @@ struct SettingsView: View {
             enabled: saveDestination == .photoLibrary || directory.directoryURL != nil,
             optionFontSize: 14,
             accentColor: mode == .off ? ZTransferColors.statusWaiting : ZTransferColors.accentBlue,
-            labelColor: ZTransferColors.accentBlue,
+            labelColor: mode == .off ? ZTransferColors.primaryText : nil,
             emphasized: mode != .off,
             onDetent: { ZTransferHaptics.shared.play(.selection) }
         )
@@ -654,7 +702,7 @@ struct SettingsView: View {
             }
             SettingsDivider()
             HStack(spacing: 8) {
-                DetentWheel(label: AppLocalized.resource("photo_interaction"), options: [false, true], selected: tapToPreview, optionLabel: { $0 ? AppLocalized.resource("tap_preview_hold_transfer") : AppLocalized.resource("tap_transfer_hold_preview") }, onCommit: { tapToPreview = $0 }, rowHeight: 32, wheelHeight: 56, optionMaxLines: 2, optionFontSize: 13)
+                DetentWheel(label: AppLocalized.resource("photo_interaction"), options: [false, true], selected: tapToPreview, optionLabel: { $0 ? AppLocalized.resource("tap_preview_hold_transfer") : AppLocalized.resource("tap_transfer_hold_preview") }, onCommit: { tapToPreview = $0 }, rowHeight: 32, wheelHeight: 50, optionMaxLines: 2, optionFontSize: 13)
                     .frame(maxWidth: .infinity)
                 DetentWheel(label: AppLocalized.resource("photo_loading_range"), options: PhotoLoadingRange.allCases,
                             selected: PhotoLoadingRange(days: photoLoadingRangeDays),
@@ -662,7 +710,7 @@ struct SettingsView: View {
                             onCommit: { range in
                                 photoLoadingRangeDays = range.days
                                 onPhotoLoadingRangeChanged(range)
-                            }, rowHeight: 32, wheelHeight: 56,
+                            }, rowHeight: 32, wheelHeight: 50,
                             onDetent: { ZTransferHaptics.shared.play(.selection) })
                     .frame(maxWidth: .infinity)
             }
@@ -698,7 +746,11 @@ struct SettingsView: View {
                 }, onCommit: { skinPreset = $0 }, rowHeight: 16, wheelHeight: 42, optionFontSize: 13).frame(maxWidth: .infinity)
             }
             SettingsDivider()
-            HStack(spacing: 8) { ToggleWheel(label: AppLocalized.resource("haptic_feedback"), isOn: $haptics, isHapticsPreference: true, compact: true); ToggleWheel(label: AppLocalized.resource("keep_screen_on"), isOn: $keepScreenOn, compact: true) }
+            HStack(spacing: 8) {
+                ToggleWheel(label: AppLocalized.resource("allow_landscape_orientation"), isOn: $allowLandscape, compact: true)
+                ToggleWheel(label: AppLocalized.resource("haptic_feedback"), isOn: $haptics, isHapticsPreference: true, compact: true)
+                ToggleWheel(label: AppLocalized.resource("keep_screen_on"), isOn: $keepScreenOn, compact: true)
+            }
         }
     }
 
@@ -1054,8 +1106,8 @@ private struct ToggleWheel: View {
             wheelHeight: compact ? 42 : 50,
             enabled: !disabled,
             optionFontSize: compact ? 13 : 14,
-            accentColor: isOn ? ZTransferColors.accentBlue : ZTransferColors.secondaryText,
-            labelColor: labelColor,
+            accentColor: isOn ? ZTransferColors.accentBlue : ZTransferColors.statusWaiting,
+            labelColor: labelColor ?? (isOn ? nil : ZTransferColors.primaryText),
             emphasized: isOn,
             onDetent: { ZTransferHaptics.shared.play(.toggle, isPreferenceToggle: isHapticsPreference) },
         )

@@ -252,10 +252,7 @@ struct ZTransferGlassButtonStyle: PrimitiveButtonStyle {
         let resolvedDisabledAlpha = min(max(disabledAlpha, 0), 1)
         let needsDisabledLayer = !isEnabled && resolvedDisabledAlpha < 0.999
         let transformed = frame.scale != 1 || needsDisabledLayer
-        let usesSharedPressScale = !nativeGlass || liquidGlassPressScale
-        let scale: CGFloat = usesSharedPressScale
-            ? CGFloat(frame.scale)
-            : (nativePressed && isEnabled && prominentPressFeedback ? 0.94 : 1)
+        let scale: CGFloat = CGFloat(frame.scale)
         // Android omits the entire graphics layer once scale has returned to 1.
         let translation: CGFloat = physical && transformed
             ? (skin == .cameraControls ? 2.1 : 1.6) * CGFloat(frame.light) : 0
@@ -277,12 +274,7 @@ struct ZTransferGlassButtonStyle: PrimitiveButtonStyle {
             }
             .scaleEffect(scale)
             .offset(y: translation)
-            .brightness(nativeGlass && nativePressed && prominentPressFeedback ? -0.035 : 0)
             .opacity(!isEnabled && (nativeGlass || transformed) ? resolvedDisabledAlpha : 1)
-            .animation(usesSharedPressScale
-                ? nil
-                : (nativePressed ? .easeOut(duration: 0.08) : .spring(response: 0.34, dampingFraction: 0.72)),
-                       value: nativePressed)
     }
 
     @ViewBuilder
@@ -445,11 +437,6 @@ struct ZTransferButtonMaterialSurface: View, Animatable {
             } else {
                 material
                     .clipShape(shape)
-                    .overlay {
-                        if activeOutline && activeAmount > 0.001 {
-                            shape.strokeBorder(activeColor.opacity(0.58 * activeAmount), lineWidth: 1.25)
-                        }
-                    }
                     .shadow(
                         color: shadowSuppressed ? .clear : .black.opacity(shadowOpacity),
                         radius: shadowSuppressed ? 0 : shadowRadius * elevationScale,
@@ -458,6 +445,11 @@ struct ZTransferButtonMaterialSurface: View, Animatable {
                     // Surface owns the interpolated scalars. Child finishes
                     // must draw this frame, not start a second animation.
                     .transaction { $0.animation = nil }
+            }
+        }
+        .overlay {
+            if activeOutline && activeAmount > 0.001 {
+                shape.strokeBorder(activeColor.opacity(0.58 * activeAmount), lineWidth: 1.25)
             }
         }
         .overlay {
@@ -557,6 +549,11 @@ struct ZTransferButtonMaterialSurface: View, Animatable {
                             shape.fill(tintColor.opacity(0.88 * tintAmount))
                         }
                     }
+                    .overlay {
+                        if pressAmount > 0.001 {
+                            shape.fill((dark ? Color.white : Color.black).opacity((dark ? 0.14 : 0.075) * pressAmount))
+                        }
+                    }
                     .clipShape(shape)
             }
         } else {
@@ -642,7 +639,7 @@ struct ZTransferButtonMaterialSurface: View, Animatable {
 /// A path-backed shadow for Liquid Glass buttons. `glassEffect` owns a larger
 /// rectangular backdrop layer, so applying SwiftUI's `.shadow` to that view
 /// leaks the compositor bounds as a grey rectangle when controls are grouped.
-private struct ZTransferRoundedPathShadow: UIViewRepresentable {
+struct ZTransferRoundedPathShadow: UIViewRepresentable {
     let cornerRadius: CGFloat
     let opacity: CGFloat
     let radius: CGFloat

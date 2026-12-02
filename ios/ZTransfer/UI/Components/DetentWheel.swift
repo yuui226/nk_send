@@ -115,24 +115,48 @@ struct DetentWheel<Option: Hashable>: View {
 
     private var canDrag: Bool { parentEnabled && gestureConfiguration.canDrag }
     private var accent: Color { accentColor ?? ZTransferColors.accentBlue }
-    private var badgeColor: Color { labelColor ?? accent }
+    private var badgeTextColor: Color { labelColor ?? (dark ? accent.opacity(0.94) : accent) }
     private var dark: Bool { colorScheme == .dark }
     private var usesNativeLiquidGlass: Bool {
         followsButtonSkin && ZTransferButtonSkin(storedValue: skinPreset) == .liquidGlass
     }
-    private var wheelFill: Color {
-        dark ? Color(white: emphasized ? 0.22 : 0.16).opacity(0.94)
-             : Color.white.opacity(emphasized ? 0.86 : 0.74)
+    private var wheelGlassSurface: Color {
+        dark ? Color(red: 0x1E / 255.0, green: 0x1E / 255.0, blue: 0x1E / 255.0).opacity(0.45)
+             : Color.white.opacity(0.85)
     }
-    private var wheelBorder: Color {
-        let active = dragging || (emphasized && showEmphasisBorder)
-        return (active ? accent : ZTransferColors.primaryText)
-            .opacity(active ? (dark ? 0.9 : 0.85) : (dark ? 0.28 : 0.10))
+    private var wheelHighlightGradient: LinearGradient {
+        LinearGradient(
+            colors: dark
+                ? [Color.white.opacity(0.16), Color.white.opacity(0.04)]
+                : [Color.white.opacity(0.60), Color.white.opacity(0.10)],
+            startPoint: .top, endPoint: .bottom
+        )
+    }
+    private var wheelAccentWash: Color {
+        let base: Double = dark ? 0.045 : 0.035
+        let active: Double = emphasized ? (dark ? 0.20 : 0.14) : 0
+        return accent.opacity(base + active)
+    }
+    private var borderHighlighted: Bool { dragging || (emphasized && showEmphasisBorder) }
+    private var wheelBorderGradient: LinearGradient {
+        let top = borderHighlighted
+            ? accent.opacity(usesNativeLiquidGlass ? 0.96 : 0.92)
+            : Color.white.opacity(dark ? 0.40 : 0.95)
+        let bottom = borderHighlighted
+            ? accent.opacity(usesNativeLiquidGlass ? 0.80 : 0.68)
+            : (dark ? Color.white.opacity(0.10) : Color.black.opacity(0.08))
+        return LinearGradient(colors: [top, bottom], startPoint: .top, endPoint: .bottom)
+    }
+    private var wheelBorderWidth: CGFloat {
+        if dragging { return 2.0 }
+        if emphasized && showEmphasisBorder { return usesNativeLiquidGlass ? 2.0 : 1.75 }
+        return 1
     }
 
     var body: some View {
         GeometryReader { proxy in
             let center = proxy.size.height / 2
+            let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
             let surface = ZStack {
                 if usesNativeLiquidGlass {
                     ZTransferButtonMaterialSurface(
@@ -141,11 +165,19 @@ struct DetentWheel<Option: Hashable>: View {
                         active: emphasized,
                         activeColor: accent
                     )
+                    .overlay {
+                        if borderHighlighted {
+                            shape.strokeBorder(wheelBorderGradient, lineWidth: wheelBorderWidth)
+                        }
+                    }
+                    .animation(.easeInOut(duration: 0.22), value: emphasized)
                 } else {
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .fill(wheelFill)
-                        .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .stroke(wheelBorder, lineWidth: dragging ? 1.5 : 1))
+                    shape
+                        .fill(wheelGlassSurface)
+                        .overlay(shape.fill(wheelHighlightGradient))
+                        .overlay(shape.fill(wheelAccentWash))
+                        .overlay(shape.strokeBorder(wheelBorderGradient, lineWidth: wheelBorderWidth))
+                        .animation(.easeInOut(duration: 0.22), value: emphasized)
                 }
                 if let ambientEffectColor, let ambientEffectPulse {
                     NativeAmbientFill(color: ambientEffectColor, cornerRadius: cornerRadius,
@@ -161,7 +193,7 @@ struct DetentWheel<Option: Hashable>: View {
                     HStack(spacing: 2) {
                         if labelGlobe {
                             let size: CGFloat = compact ? 9 : 11
-                            LanguageGlobeMark(tint: badgeColor)
+                            LanguageGlobeMark(tint: badgeTextColor)
                                 .frame(width: size, height: size)
                                 .accessibilityHidden(true)
                         }
@@ -169,14 +201,12 @@ struct DetentWheel<Option: Hashable>: View {
                     }
                     .font(.system(size: compact ? 8 : 9, weight: .medium))
                     .lineLimit(1)
-                    .foregroundStyle(badgeColor)
+                    .foregroundStyle(badgeTextColor)
                     .padding(.horizontal, labelGlobe ? (compact ? 3 : 4) : (compact ? 4 : 6))
                     .padding(.vertical, 1)
                     .frame(minHeight: compact ? 11 : 15)
-                    .background(badgeColor.opacity(0.10), in: corner)
-                    .overlay {
-                        if labelGlobe { corner.strokeBorder(badgeColor.opacity(0.18), lineWidth: 0.5) }
-                    }
+                    .background(accent.opacity(dark ? 0.13 : 0.10), in: corner)
+                    .overlay(corner.strokeBorder(accent.opacity(dark ? 0.25 : 0.30), lineWidth: 0.5))
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .opacity(dragging ? 0 : 1)
                     .allowsHitTesting(false)

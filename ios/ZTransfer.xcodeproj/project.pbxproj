@@ -214,6 +214,7 @@
 		51346779425A82E6CF6266F6 /* PhotoListScrollActivityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31DAC772EDDF21E548CF81FF /* PhotoListScrollActivityTests.swift */; };
 		51B1997991FC3E43CB06398D /* android15-shadow-projections.json in Resources */ = {isa = PBXBuildFile; fileRef = F79960037BF58153F72B3644 /* android15-shadow-projections.json */; };
 		5276649927746CE813087037 /* PremiumEntitlement.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF0DBC489F5750977C11989A /* PremiumEntitlement.swift */; };
+		529C9F6FB4306948B0BE7F7C /* AdaptiveLayoutMetrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D34FCF6FD8A9B35B02C0823 /* AdaptiveLayoutMetrics.swift */; };
 		52A7DDD67094B569E011911C /* ConnectionMethodCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = C94CCD158034CC3AA6E8F2F0 /* ConnectionMethodCard.swift */; };
 		53050A00F15AA49DE998807E /* RemoteView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2482C61B58C4A4EE95210CDA /* RemoteView.swift */; };
 		53A0052ADB6D6C16A7F32137 /* LosslessJpegBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3435F2457F5670A5939AF091 /* LosslessJpegBridge.swift */; };
@@ -1008,6 +1009,7 @@
 		6CF51538A02F76ECB294979E /* RemoteState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteState.swift; sourceTree = "<group>"; };
 		6D028F9EEB70C6A366E74049 /* PhotoNp3SnapshotCodec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoNp3SnapshotCodec.swift; sourceTree = "<group>"; };
 		6D347C0A0D7091DF932D1DBA /* CameraIOGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraIOGate.swift; sourceTree = "<group>"; };
+		6D34FCF6FD8A9B35B02C0823 /* AdaptiveLayoutMetrics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveLayoutMetrics.swift; sourceTree = "<group>"; };
 		6E49DCB32B957F343A10EB9E /* PhotoGrainTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoGrainTests.swift; sourceTree = "<group>"; };
 		6E4DC89A9D5F3FB0AB980C0A /* RemoteLUTCatalogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteLUTCatalogTests.swift; sourceTree = "<group>"; };
 		6E84CB314463BAA684E99552 /* android15-shadow-convex-meshes.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "android15-shadow-convex-meshes.json"; sourceTree = "<group>"; };
@@ -1758,6 +1760,7 @@
 		4FA1CAF4109968AFCC0043BC /* Components */ = {
 			isa = PBXGroup;
 			children = (
+				6D34FCF6FD8A9B35B02C0823 /* AdaptiveLayoutMetrics.swift */,
 				55C87D3A5ED076313CD5B27E /* AndroidDialogPresentation.swift */,
 				D2FB548A10098CF1F2E3D691 /* AndroidShadowView.swift */,
 				A89C3FABC5C66C28E87AEB39 /* ButtonInteractionTestHarness.swift */,
@@ -2838,6 +2841,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				529C9F6FB4306948B0BE7F7C /* AdaptiveLayoutMetrics.swift in Sources */,
 				EAF39EF21DD2FBAAE566E5DA /* AndroidDialogPresentation.swift in Sources */,
 				ABD477B9A99ED0F581232D3F /* AndroidLocalization.swift in Sources */,
 				068361B4BF60CFACA957C619 /* AndroidShadowView.swift in Sources */,

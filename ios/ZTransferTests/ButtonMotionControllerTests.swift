@@ -19,14 +19,15 @@ final class ButtonMotionControllerTests: XCTestCase {
         bulb.successfulActivation()
         bulb.advanceFrame(nanos: 0)
         bulb.advanceFrame(nanos: 80_000_000)
-        XCTAssertEqual(bulb.frame.scale, 0.965)
+        XCTAssertEqual(bulb.frame.scale, 0.945)
         XCTAssertGreaterThan(bulb.frame.light, 0.98)
 
         let plain = make(clock, skin: .liquidGlass)
         plain.successfulActivation()
         plain.advanceFrame(nanos: 0)
         plain.advanceFrame(nanos: 80_000_000)
-        XCTAssertEqual(plain.frame.scale, 1)
+        XCTAssertEqual(plain.frame.scale, 0.945)
+        XCTAssertGreaterThan(plain.frame.light, 0.98)
     }
 
     func testCoalescedSuccessfulClickCreates90msFeedbackWithoutDelayingAction() {

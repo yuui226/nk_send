@@ -79,6 +79,7 @@ struct ConnectionMethodCard: View {
     var staHelpViewed = false
     var apHelpViewed = false
     @AppStorage("skin_preset") private var skinPreset = ZTransferButtonSkin.defaultPreset.rawValue
+    @AppStorage("app_language") private var appLanguage = "system"
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
     @State private var tipRects: [TipPopupTrigger: CGRect] = [:]
@@ -228,9 +229,12 @@ struct ConnectionMethodCard: View {
                 // The card now owns a hosting boundary. Its local SwiftUI
                 // global space is not the screen used by the hero destination.
                 let cardFrame = cardWindowFrame
+                let windowBounds = UIApplication.shared.connectedScenes
+                    .compactMap { ($0 as? UIWindowScene)?.keyWindow?.bounds }
+                    .first ?? UIScreen.main.bounds
                 let start = CGPoint(x: 14 + 21, y: 16 + 21)
-                let targetX = UIScreen.main.bounds.midX - cardFrame.minX
-                let targetY = UIScreen.main.bounds.height / 3 - cardFrame.minY
+                let targetX = windowBounds.midX - cardFrame.minX
+                let targetY = windowBounds.height / 3 - cardFrame.minY
                 let travelX = targetX - start.x
                 let travelY = targetY - start.y
                 let heroScene = selected ? scene : 0

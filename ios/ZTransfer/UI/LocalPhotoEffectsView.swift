@@ -29,6 +29,7 @@ struct LocalPhotoEffectsView: View {
     @State private var showingHelp = false
     @State private var showingModuleMenu = false
     @AppStorage("local_photo_effects_help_viewed") private var localPhotoEffectsHelpViewed = false
+    @AppStorage("app_language") private var appLanguage = "system"
     @State private var showingWatermarkPicker = false
     @State private var effectsHint: PhotoEffectsHint?
     @FocusState private var watermarkTextFocused: Bool
@@ -43,27 +44,71 @@ struct LocalPhotoEffectsView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                toolbar
-                preview.padding(.top, 14)
-                batchButton.padding(.top, 10)
-                batchFailureView
-                PhotoEffectsControls(draft: effectsBinding,
-                                       showingWatermarkPicker: $showingWatermarkPicker,
-                                       textFieldFocused: $watermarkTextFocused,
-                                       showLocationFields: false,
-                                       imageImporting: effectsStore.watermarkImageImporting,
-                                       photoLUTEditor: photoLUTEditor,
-                                       photoFilterSession: photoFilterSession,
-                                       onFilterFavorite: effectsStore.toggleFilterFavorite,
-                                       onFavoriteImageMissing: { effectsHint = .init(resource: "photo_effect_favorite_image_missing") })
-                .padding(.top, 10).padding(.bottom, 18)
-            }
-            .padding(.horizontal, 20).padding(.vertical, 16)
-            .frame(maxWidth: 680).frame(maxWidth: .infinity)
-            .photoEffectsBackgroundFocusDismiss {
-                if watermarkTextFocused { watermarkTextFocused = false }
+        GeometryReader { viewport in
+            let layout = AdaptiveLayoutMetrics(size: viewport.size)
+            Group {
+                if layout.usesSideBySideEffectsLayout {
+                    let contentWidth = max(1, viewport.size.width - 40)
+                    let leftWidth = layout.effectsSideBySidePreviewWidth(totalWidth: contentWidth, spacing: 16)
+                    VStack(spacing: 12) {
+                        toolbar
+                        HStack(alignment: .top, spacing: 16) {
+                            VStack(spacing: 10) {
+                                preview
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                batchButton
+                                batchFailureView
+                            }
+                            .frame(width: leftWidth)
+                            .frame(maxHeight: .infinity)
+                            .padding(.bottom, 12)
+
+                            ScrollView(.vertical, showsIndicators: false) {
+                                PhotoEffectsControls(draft: effectsBinding,
+                                                       showingWatermarkPicker: $showingWatermarkPicker,
+                                                       textFieldFocused: $watermarkTextFocused,
+                                                       showLocationFields: false,
+                                                       imageImporting: effectsStore.watermarkImageImporting,
+                                                       photoLUTEditor: photoLUTEditor,
+                                                       photoFilterSession: photoFilterSession,
+                                                       onFilterFavorite: effectsStore.toggleFilterFavorite,
+                                                       onFavoriteImageMissing: { effectsHint = .init(resource: "photo_effect_favorite_image_missing") })
+                                .padding(.bottom, 18)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    .padding(.horizontal, 20).padding(.top, 14)
+                    .frame(width: viewport.size.width, height: viewport.size.height, alignment: .top)
+                    .photoEffectsBackgroundFocusDismiss {
+                        if watermarkTextFocused { watermarkTextFocused = false }
+                    }
+                } else {
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            toolbar
+                            preview.padding(.top, 14)
+                            batchButton.padding(.top, 10)
+                            batchFailureView
+                            PhotoEffectsControls(draft: effectsBinding,
+                                                   showingWatermarkPicker: $showingWatermarkPicker,
+                                                   textFieldFocused: $watermarkTextFocused,
+                                                   showLocationFields: false,
+                                                   imageImporting: effectsStore.watermarkImageImporting,
+                                                   photoLUTEditor: photoLUTEditor,
+                                                   photoFilterSession: photoFilterSession,
+                                                   onFilterFavorite: effectsStore.toggleFilterFavorite,
+                                                   onFavoriteImageMissing: { effectsHint = .init(resource: "photo_effect_favorite_image_missing") })
+                            .padding(.top, 10).padding(.bottom, 18)
+                        }
+                        .padding(.horizontal, 20).padding(.vertical, 16)
+                        .frame(maxWidth: 680).frame(maxWidth: .infinity)
+                        .photoEffectsBackgroundFocusDismiss {
+                            if watermarkTextFocused { watermarkTextFocused = false }
+                        }
+                    }
+                }
             }
         }
         .coordinateSpace(name: "local-effects-page")

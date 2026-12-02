@@ -1,3 +1,63 @@
+## 2026-12-02 修复 iOS 液态玻璃全局按钮与照片列表顶栏点击反馈缺失
+
+排查用户反馈“照片列表顶部按钮及很多 iOS 按钮点击无反馈”的根因：
+- `ZTransferButtonMaterialSurface` 对底层材质（含 iOS 26 `.glassEffect(...interactive())`）设置了 `.allowsHitTesting(false)` 以避免拦截按钮点击，导致液态玻璃原生 `.interactive()` 触控高亮无法触发；同时 `ZTransferButtonMotion` 将 `.liquidGlass` 默认 `downScale` 设为 `1`（仅灯泡 opt-in），`QueuePillPressClock` 也对 `nativeGlass` 直接早退 `reset()`；仅有少数按钮传了 `prominentPressFeedback: true` 且直接绑 `configuration.isPressed`（短按容易在单帧内被合并吞掉）。
+- 修复方案：
+  1. `ZTransferButtonMotion.swift`：为 `.liquidGlass` 默认启用统一按压缩放 `downScale = 0.945`，复用既有的 90ms 最小按压保持（短按不丢反馈）、80ms 按下缓动与回弹弹簧（`stiffness: 400, dampingRatio: 0.5`）以及 90ms/220ms `light` 光感通道。
+  2. `ZTransferColors.swift`：`ZTransferGlassButtonStyle.materialBody` 全部皮肤统一走 `frame.scale`（移除仅靠 `configuration.isPressed` 的特殊分支）；`ZTransferButtonMaterialSurface.nativeLiquidGlassMaterial` 在裁切形状内叠加由 `pressAmount` 驱动的细腻按压光感/压暗层（深色模式白色 `0.14`、浅色模式黑色 `0.075`），全局所有 `ZTransferGlassButtonStyle` 按钮自动生效。
+  3. `PhotoListView.swift`：`QueuePillPressClock` / `QueuePillPressEffect` 不再在液态玻璃下跳过按压缩放，同步补上液态玻璃按压叠层，并在 `presentQueuePage` / `dismissQueuePage` 补齐 `ZTransferHaptics.shared.play(.navigation)` 触感，使顶部左右按钮反馈一致。
+  4. `ButtonMotionControllerTests.swift`：更新液态玻璃按压缩放断言至 `0.945`。
+- 仅做增量编译与 `git diff --check`，按用户指示未跑模拟器测试、未打包安装/提交/推送。
+
+## 2026-12-02 全局横屏与 iPad 多任务适配（含照片效果双栏横屏）
+
+按用户批准的 `/plan` 方案，为 iOS 端开启 iPhone + iPad 全局横屏与 iPad 多任务支持（`UIRequiresFullScreen: false`）：
+1. **全局方向与度量**：更新 `ios/project.yml` 与 `ios/ZTransfer/Info.plist`（iPhone 支持竖屏+左右横屏，iPad 支持 4 方向 + 多任务），新增 `AdaptiveLayoutMetrics.swift`（统一基于容器 `CGSize` 判定 `isLandscape`、`usesSideBySideEffectsLayout`、`isCompactHeightLandscape`、列表增列规则及各页宽屏内容最大宽度）。
+2. **监看页防双旋**：`RemoteView.swift` 与 `RemotePhotoReviewView.swift` 检测原生窗口横屏（`windowIsLandscape`），原生横屏时 `RemoteRotationSurface` 与 `RemoteReviewSurface` 旋转角归零、直接走 `landscapeRemoteLayout` / 横屏回看，并暂停传感器软件旋转，避免双旋；原生竖屏（如系统锁屏方向）仍保留原有软件横屏能力，点击手动旋转按钮在原生横屏下通过 `UIWindowScene.requestGeometryUpdate` 切回竖屏。
+3. **照片效果双入口左图右参横屏布局**：`LocalPhotoEffectsView.swift` 与 `SettingsView.swift`（`.effects` 页）+ `SettingsPopupOverlay.swift` 在 `usesSideBySideEffectsLayout`（横屏且宽 ≥ 600pt）下切换为左侧固定预览（约 46% 宽，本地页附带底部批量按钮）+ 右侧独立滚动 `PhotoEffectsControls`（至少 320pt），支持页面内实时横竖屏旋转切换且不丢状态；`SettingsPopupOverlay` 宽屏下主页限宽 560pt、效果双栏放宽至 1080pt。
+4. **全页横屏与清理 `UIScreen.main.bounds`**：
+   - `ConnectionPage.swift` / `ConnectionMethodCard.swift` / `GPSConnectionControl.swift`：iPad 宽屏卡片居中限宽（≤ 620pt），iPhone 矮屏横屏按高度等比压缩卡片高度防重叠，清理屏幕硬编码。
+   - `PhotoListView.swift`：保留用户 `2/3/4` 偏好，横屏按窗口宽自动增列（iPhone 横屏 +2 列即 4/5/6 列，iPad ≥960pt +3 列即 5/6/7 列，窄分屏回退 2/3/4 列），旋转时取消在途列表飞行动画。
+   - `TransferQueueView.swift`：宽屏下摘要与列表居中限宽 760pt。
+   - `PhotoPreviewView.swift` / `PhotoPreviewAnchorPresentation.swift` / `GeniePopupPanel.swift`：清理 `UIScreen.main.bounds` 改为实际窗口/舞台尺寸，iPhone 矮屏横屏收紧预览底部工具栏（14pt）与连拍合集按钮（28pt）间距。
+- **横屏细节打磨与「允许横屏」开关**：
+  - 顶部留白：`AdaptiveLayoutMetrics.landscapeTopMargin`（横屏 `12pt`）统一补齐照片列表/队列顶栏、连接页顶栏、预览头/删图杆与本地/预览效果顶部留白，避免横屏无状态栏安全区时贴边。
+  - 横屏大图画布：`PhotoPreviewView` 在横屏下（`usesFullCanvasLandscape`）统一 `previewBottomPadding = 0`、`infoBottom = nil`，不再按竖屏扣高度导致图片缩在中央。
+  - GPS 横屏弹窗：`ConnectionPage` + `GPSConnectionControl` 在矮屏横屏下 `opensAbove = true` 向上弹出，横竖屏切换导致方向变化时自动收起面板。
+  - 「允许横屏」开关：`ZTransferApp` 新增 `AppOrientationCoordinator` + `ZTransferAppDelegate` 动态控制 `supportedInterfaceOrientationsFor`，`SettingsView` 外观卡片底行新增紧凑 `ToggleWheel`「允许横屏」（`allow_landscape_orientation`，默认开启，三语文案及帮助说明补齐），关闭时切回竖屏锁定且不影响监看页独立软件横屏。
+- 已完成增量编译检查与 `git diff --check`，按用户指示未跑模拟器测试，未打包、安装、提交或推送，待用户真机验证。
+
+## 2026-12-02 筛选弹窗阴影优化（消除 Genie 结束闪现）
+
+筛选弹窗原先在 `GeniePopupPanel` 内部对半透明 `ZTransferGlassSurface` 套 `.compositingGroup().shadow(radius: 10, y: 5)`：`GeniePopupHostView` 截图只留 12pt 外扩，导致弹出过程阴影被裁切并在动画结束 `settle()` 切回实景时突然闪现，且半透明面板底下的 alpha 阴影发灰。现移除内部 `.shadow`，在 `GeniePopupPanel` 外层挂载共用 `ZTransferRoundedPathShadow`（`cornerRadius: 16`、`radius: 14`、`y: 6`，浅色 `0.14` / 深色 `0.24`），由 `onProgress` 经独立 `FilterPopupShadowProgress` 按 `p * p` 平滑淡入淡出，切页高度变化时 `shadowPath` 自动贴合；仅做增量编译检查与 `git diff --check`，未跑模拟器测试、未打包安装/提交/推送。
+
+## 2026-12-02 设置拨轮与全局开关激活强调色、描边对齐安卓
+
+对照安卓 `ReleaseCommitWheel.kt`、`SettingsScreen.kt`（`BooleanSettingsWheel`/`StorageModeWheel`/`AutoTransferSettingsWheel`）与 `GlassButton.kt`，同步 iOS 设置拨轮及各开关的激活态样式（字体粗细遵用户意见保持现状、跟随系统）：
+1. `DetentWheel.swift`：
+   - 底面由原先灰白纯色对齐为安卓玻璃底色 + 竖向高光渐变 + 强调色叠层（静态 `0.045/0.035`，激活 `emphasized` 时 220ms 过渡至 `+0.20/+0.14` 强调色底晕）。
+   - 描边由单色 `1pt` 对齐为安卓竖向渐变亮边（激活/拖动时 `accent 0.92 → 0.68`，线宽 `1.35pt` / 拖动 `1.5pt`，静态 `1pt` 玻璃上下渐变边），且液态玻璃皮肤的 `DetentWheel` 也同步绘制激活亮边。
+   - 左上角标胶囊背景按 `accent`（`0.13/0.10`），并为所有拨轮补齐安卓 `0.5pt` 角标描边（`accent 0.25/0.30`），不再只给语言地球角标画描边。
+2. `SettingsView.swift`：`ToggleWheel` 关闭态改用 `statusWaiting` 作为角标底色/描边、`primaryText` 作为角标文字（开启态为 `accentBlue`），并移除保存位置/目录整理/自动传输/选完再传拨轮关闭态硬编码的蓝色角标字色，与安卓逐项一致。
+3. `ZTransferColors.swift`：`ZTransferButtonMaterialSurface` 将 `activeOutline`（`1.25pt`、`activeColor.opacity(0.58 * activeAmount)`）移出 `else` 分支，使 iOS 26 液态玻璃皮肤下所有 `activeOutline: true` 开关按钮（筛选、直方图、自动方向、回看 NEW、监看激活工具等）同样亮起强调色描边。
+4. 仅做增量编译检查与 `git diff --check`，未跑模拟器测试、未打包安装/提交/推送。
+
+## 2026-12-02 队列入队飞行数字更新时机竞态修复
+
+排查用户反馈“预览上滑入队时（偶发）在松手与影子落地之前队列按钮数字就先跳动”的根因：
+- iOS `TransferQueue` 是 actor，`TransferQueueViewModel.enqueue` 通过异步 `Task` 入队并经 `AsyncStream` 回发 `snapshot`，而此前 `PhotoListView` 的 `heldFlightCount` 是裸整数扣减（`downloadRemaining - heldFlightCount`），且在普通入队（预览上滑/预览 `+`/连拍 `+`/列表点击或长按/日期段入队）时先于 `snapshot` 同步 `+count`；只要队列原本已有 `N > 0` 条未完成任务且 actor 回发晚于本帧，就会先闪退 `N → N-count`（`N == 1` 甚至先收起成图标），`snapshot` 到来再跳回 `N`，影子落地再跳 `N → N+count`。反之，裁剪确认 `onCropConfirmed` 先 `await queueModel.acceptCrop` 发布 `N+1` 再调 `startQueueFlight` 加 hold，会产生 `N → N+1 → N → N+1` 的提前上跳。
+- 修复方案：改为按**精确任务 UUID（`heldFlightTaskIDs: Set<UUID>`）**冻结飞行中任务。`TransferQueue.enqueue`/`enqueueCrop` 与 `TransferQueueViewModel.enqueue`/`acceptCrop` 新增可选预分配 `id`/`ids` 参数；`QueuePillTaskSummary(items:heldTaskIDs:)` 仅统计 `snapshot.items` 中已存在且仍在 `.waiting`/`.transferring`（非生图态）的 `heldTaskIDs` 数量作为 `heldDownloadCount` 传给 `QueuePill`；预览单图/连拍/裁剪确认与列表单图/批量入队全部统一走同一 `heldFlightTaskIDs` 生命周期（裁剪确认先登记 hold 再 `await acceptCrop`，失败/取消立刻释放；普通入队与列表飞行同步登记，仅在影子抵达或取消时释放）。由此无论 actor `snapshot` 与飞行状态谁先到达，展示数字在飞行结束前严格保持稳定，只在影子落地时更新一次。
+- 未运行模拟器测试（遵用户指示），仅做增量编译确认与 `git diff --check`，待用户真机安装验证；未打包、安装、提交或推送。
+
+## 2026-12-02 预览底部按钮渐隐时机统一
+
+先按用户要求将前一轮工作区改动整体提交为本地 commit `1d62d705`（未推送）。随后按用户要求优化大图预览在普通图片与连拍合集间翻页时底部按钮渐隐时机不一致的问题（iOS 专用统一优化；安卓 `PhotoPreview.kt` 原本仅 `PreviewPhotoTools` 有 180ms `AnimatedVisibility`，`PreviewRotationButton`/`TransferQueueButton`/合集底部按钮均为无淡入淡出的裸条件渲染）：
+1. 新增单一事实来源 `PhotoPreviewControlFade`（`durationMilliseconds = 180`、`duration = 0.18`、Material FastOutSlowIn `timingCurve(0.4, 0, 0.2, 1, duration: 0.18)`），替换 `PhotoPreviewView.swift` 内全部 11 处散落的 `180`/`0.18` 动画与 crossfade 常量（含 `PhotoPreviewHistogramLayer` 原 `.easeInOut(duration: 0.18)`）。
+2. 新增共用容器 `PhotoPreviewRetainedVisibility`、`PhotoPreviewBottomControls` 与 `PhotoPreviewBurstActions`：将照片底部全部按钮（收起连拍、照片效果、裁剪、直方图、自动方向、手动旋转、队列 `+`/确认 `✓`）归入**同一个** `PreviewActionVisibility` 时钟与单层 `.compositingGroup()`，统一承接 `PhotoPreviewPresentationOpacity`、`PreviewDeleteClosingOpacity`、`burstPagerAlpha`/`burstPagerSlide` 及裁剪态显隐（裁剪时工具栏与手动旋转同步 180ms 淡出，队列按钮保留并 morph 为确认）；普通图↔视频翻页时手动旋转也走同一 180ms 淡出；连拍合集底部 `+`/`>` 按钮接入同一 `PhotoPreviewRetainedVisibility` 180ms 淡入淡出，主动展开/收起连拍（`burstTransitionBusy`）立即退场不残留。
+3. `AndroidBooleanCrossfade` 新增 `blocksOutgoingTouches: Bool = true`（`RemoteView`/`PhotoFilterPopupOverlay` 默认保持 `true`），单分支 `PreviewActionVisibility` 传 `false` 避免透明退出区遮挡背景翻页/点击，同时保持 `.allowsHitTesting(false)`、`.accessibilityHidden(true)` 与闭包 `isCurrent` 门禁。
+
+验证说明：新增 4 项真窗模拟器测试（`testUnifiedControlFadeUsesSingle180msSpec`、毛玻璃与液态玻璃双皮肤 `testBottomPhotoControlsFadeAllButtonsTogetherToBurstCollection*`、`testBurstActionsShareUnifiedFadeAndImmediateTransitionExit`）首轮 4/4 通过（日志 `/tmp/ztransfer-preview-bottom-fade-20261202.log`）；同步修正 `PhotoPreviewEffectsTests.swift` 中因 `596fdc3a` 调整相册/回看旋转按钮布局而过时的 `raw` vs `review` 像素断言并补照片↔视频用例；按用户明确要求取消二次模拟器重跑，修正后的测试文件与真机交互待用户真机安装查看；`git diff --check` 通过，未打包、安装、提交或推送。
+
 ## 2026-12-01 设置窗保存位置过渡动画、页脚排版与手动更新按钮
 
 按用户要求改进 iOS 设置窗交互与页脚（iOS 专用体验项）：

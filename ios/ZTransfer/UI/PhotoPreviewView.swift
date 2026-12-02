@@ -404,15 +404,15 @@ struct PhotoPreviewView: View {
     @Binding var selectedFile: CameraFile?
     /// Returns false when the Android preflight (directory/connection gate)
     /// rejects the task. The queue flight must not play without a real task.
-    let onEnqueue: (CameraFile) -> Bool
-    let onEnqueueBurst: ([CameraFile]) -> Bool
+    let onEnqueue: (CameraFile, UUID) -> Bool
+    let onEnqueueBurst: ([CameraFile], [UUID]) -> Bool
     let onBurstChanged: (String, Bool) -> Void
-    let onQueueFlightStarted: (Int) -> Void
-    let onQueueFlightFinished: (Int) -> Void
-    let onQueueFlightCancelled: (Int) -> Void
+    let onQueueFlightStarted: ([UUID]) -> Void
+    let onQueueFlightFinished: ([UUID]) -> Void
+    let onQueueFlightCancelled: ([UUID]) -> Void
     let prepareDismissTarget: (CameraFile) async -> PhotoPreviewAnchorBounds?
     let onDismiss: (CameraFile?) -> Void
-    let onCropConfirmed: (CameraFile, JpegCropSelection) async -> Bool
+    let onCropConfirmed: (CameraFile, JpegCropSelection, UUID) async -> Bool
     @State private var initialIndex: Int
     @State private var index: Int
     @State private var pagerSelection: Int
@@ -453,9 +453,29 @@ struct PhotoPreviewView: View {
         guard let file = currentPhoto, geometrySnapshot.placement?.fileID == file.id else { return nil }
         return geometrySnapshot.placement?.value
     }
+    private var stageWidth: CGFloat {
+        if let width = pagerBounds?.width, width > 0 { return width }
+        return UIScreen.main.bounds.width
+    }
+    private var stageHeight: CGFloat {
+        if let height = pagerBounds?.height, height > 0 { return height }
+        return UIScreen.main.bounds.height
+    }
+    private var previewHeaderTopPadding: CGFloat {
+        (stageWidth > stageHeight && previewSafeInsets.top < 12) ? 12 : 6
+    }
+    private var usesFullCanvasLandscape: Bool {
+        landscapeReview || (review == nil && stageWidth > stageHeight)
+    }
+    private func previewInfoBottom(for file: CameraFile?) -> CGFloat? {
+        usesFullCanvasLandscape ? nil : previewSafeInsets.top + ((file.map(showsDeleteControl) ?? false) ? 120 : 70)
+    }
+    private var isCompactAlbumLandscape: Bool {
+        review == nil && stageWidth > stageHeight && stageHeight < 500
+    }
     private var cropTop: CGFloat {
-        if let queueTarget, queueTarget.midY < UIScreen.main.bounds.midY { return queueTarget.maxY + 20 }
-        return previewSafeInsets.top + 62
+        if let queueTarget, queueTarget.midY < stageHeight / 2 { return queueTarget.maxY + 20 }
+        return previewSafeInsets.top + (isCompactAlbumLandscape ? 44 : 62)
     }
     @AppStorage("album_preview_match_orientation") private var albumAutoOrientation = false
     @State private var albumOrientationHintVisible = false
@@ -526,6 +546,7 @@ struct PhotoPreviewView: View {
     @State private var queueFlightImage: UIImage?
     @State private var queueFlightImages: [UIImage?] = []
     @State private var queueFlightCount = 0
+    @State private var queueFlightTaskIDs: [UUID] = []
     @State private var queueFlightCropFrame: CGRect?
     @State private var queueFlightSourceFrame: CGRect?
     @State private var queueFlightRotation: Double = 0
@@ -574,14 +595,14 @@ struct PhotoPreviewView: View {
          onDeleteDismissHint: ((String) -> Void)? = nil, onDeleteTransportLost: (() -> Void)? = nil,
          onDeleteCatalogChanged: (([CameraFile], [CameraFile]) async -> Void)? = nil,
          onBurstChanged: @escaping (String, Bool) -> Void = { _, _ in },
-         onEnqueue: @escaping (CameraFile) -> Bool = { _ in false },
-         onEnqueueBurst: @escaping ([CameraFile]) -> Bool = { _ in false },
-         onQueueFlightStarted: @escaping (Int) -> Void = { _ in },
-         onQueueFlightFinished: @escaping (Int) -> Void = { _ in },
-         onQueueFlightCancelled: @escaping (Int) -> Void = { _ in },
+         onEnqueue: @escaping (CameraFile, UUID) -> Bool = { _, _ in false },
+         onEnqueueBurst: @escaping ([CameraFile], [UUID]) -> Bool = { _, _ in false },
+         onQueueFlightStarted: @escaping ([UUID]) -> Void = { _ in },
+         onQueueFlightFinished: @escaping ([UUID]) -> Void = { _ in },
+         onQueueFlightCancelled: @escaping ([UUID]) -> Void = { _ in },
          prepareDismissTarget: @escaping (CameraFile) async -> PhotoPreviewAnchorBounds? = { _ in nil },
          onDismiss: @escaping (CameraFile?) -> Void = { _ in },
-         onCropConfirmed: @escaping (CameraFile, JpegCropSelection) async -> Bool = { _, _ in false }) {
+         onCropConfirmed: @escaping (CameraFile, JpegCropSelection, UUID) async -> Bool = { _, _, _ in false }) {
         self.queueModel = queueModel
         self.deleteStorageBySlot = deleteStorageBySlot; self.deleteSelectedSlot = deleteSelectedSlot
         self.previewCanonicalRows = previewCanonicalRows
@@ -671,7 +692,7 @@ struct PhotoPreviewView: View {
                                              followThumbnailOrientation: review == nil && followsPhotoOrientation(file) && cropAutoRotation == nil,
                                              thumbnailOrientationHint: exifByFile[file.id]?.orientation ?? fhdOrientations[file.id],
                                              holdForOrientation: review?.followPhotoOrientation == true && !isVideo(file) && !reviewOrientationReady(file),
-                                             infoBottom: landscapeReview ? nil : previewSafeInsets.top + (showsDeleteControl(file) ? 120 : 70),
+                                             infoBottom: previewInfoBottom(for: file),
                                              interactive: !deletingPhoto && !followingLatest && !closing && effectsFile == nil && !cropPresented && !cropRestoring && !queueFlightActive && !burstTransitionBusy && queueDragDirection != .upward,
                                              pinchEnabled: !deletingPhoto && !followingLatest && !closing && effectsFile == nil && !cropPresented && !cropRestoring && !queueFlightActive && !burstTransitionBusy,
                                              cropActive: cropPresented && itemIndex == index,
@@ -806,7 +827,7 @@ struct PhotoPreviewView: View {
                 ))
                 .scaleEffect(burstPagerScale)
                 .opacity(burstPagerAlpha * followVisibility)
-                .offset(x: UIScreen.main.bounds.width * burstPagerSlide
+                .offset(x: stageWidth * burstPagerSlide
                     + 36 * (1 - followVisibility) * (followIncoming ? -1 : 1))
                 .allowsHitTesting(!followingLatest)
                 .modifier(PhotoPreviewQueueMotionTransform(motion: queueMotion))
@@ -838,10 +859,9 @@ struct PhotoPreviewView: View {
             .simultaneousGesture(previewQueueSwipeGesture)
             if queueFlightActive, previewEntries.indices.contains(index) {
                 GeometryReader { proxy in
-                    let screen = UIScreen.main.bounds
                     let resolvedTarget = queueTarget.flatMap { frame in
                         frame.isEmpty || frame.isInfinite || frame.isNull ? nil : frame
-                    } ?? CGRect(x: screen.maxX - 13, y: 48, width: 1, height: 36)
+                    } ?? CGRect(x: proxy.size.width - 13, y: 48, width: 1, height: 36)
                     let viewport = currentCropViewport
                     let placement = photoPreviewPlacement(imageSize: queueFlightImage?.size,
                         viewportSize: viewport?.size ?? proxy.size, rotationDegrees: queueFlightRotation,
@@ -898,20 +918,20 @@ struct PhotoPreviewView: View {
                         .fixedSize(horizontal: false, vertical: landscapeReview)
                         .modifier(PhotoPreviewInformationFade(feedback: pageFeedback, base: burstPagerAlpha * (isVideo(file) ? 1 : exifLoadedAlpha)))
                         .modifier(PhotoPreviewPresentationOpacity(clock: presentation))
-                        .offset(x: UIScreen.main.bounds.width * burstPagerSlide)
+                        .offset(x: stageWidth * burstPagerSlide)
                     }
                 }
                 .modifier(PreviewDeleteClosingOpacity(startedAt: deletingLastPage ? lastDeleteStarted : nil))
                 .opacity(cropPresented ? 0 : 1)
-                .animation(.timingCurve(0.4, 0, 0.2, 1, duration: 0.18), value: cropPresented)
-                .padding(.top, 6).padding(.horizontal, 12)
+                .animation(PhotoPreviewControlFade.animation, value: cropPresented)
+                .padding(.top, previewHeaderTopPadding).padding(.horizontal, 12)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .allowsHitTesting(false)
             }
             if let file = currentPhoto, highResolutionLoading.contains(file.id) {
                 RemoteReviewFHDLoading()
                     .modifier(PhotoPreviewPresentationOpacity(clock: presentation, factor: burstPagerAlpha * (cropPresented ? 0 : 1)))
-                    .offset(x: UIScreen.main.bounds.width * burstPagerSlide)
+                    .offset(x: stageWidth * burstPagerSlide)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .allowsHitTesting(false)
             }
@@ -930,7 +950,7 @@ struct PhotoPreviewView: View {
                     previewHint(AppLocalized.resource("remote_review_match_orientation_on"), lines: 1)
                 }
             }
-            .animation(.timingCurve(0.4, 0, 0.2, 1, duration: 0.18), value: closing)
+            .animation(PhotoPreviewControlFade.animation, value: closing)
             .allowsHitTesting(false)
         }
         .overlay(alignment: .bottomLeading) {
@@ -975,7 +995,7 @@ struct PhotoPreviewView: View {
                     onRetry: { ZTransferHaptics.shared.play(.action); cropRetry += 1 },
                     onCancel: { ZTransferHaptics.shared.play(.action); closeCrop() })
                 .ignoresSafeArea()
-                .transition(.opacity.animation(.timingCurve(0.4, 0, 0.2, 1, duration: 0.18)))
+                .transition(.opacity.animation(PhotoPreviewControlFade.animation))
                 .task(id: "\(file.id)|\(cropRetry)") {
                     guard cropRetry > 0, highResolutionImages[file.id] == nil, isSessionConnected else { return }
                     fhdUnavailable.remove(file.id)
@@ -992,11 +1012,14 @@ struct PhotoPreviewView: View {
         }
         .overlay(alignment: .bottomTrailing) {
             if deleteSlideBurstID == nil {
-                ZStack(alignment: .bottomTrailing) {
-                    previewToolControls
-                    previewQueueAndRotation
+                GeometryReader { geometry in
+                    previewBottomPhotoControls(in: geometry.size)
+                        .compositingGroup()
+                        .modifier(PhotoPreviewPresentationOpacity(clock: presentation, factor: burstPagerAlpha))
+                        .modifier(PreviewDeleteClosingOpacity(startedAt: deletingLastPage ? lastDeleteStarted : nil))
+                        .offset(x: stageWidth * burstPagerSlide)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                 }
-                .modifier(PreviewDeleteClosingOpacity(startedAt: deletingLastPage ? lastDeleteStarted : nil))
             }
         }
         .overlay(alignment: .bottom) { previewBurstActions }
@@ -1048,7 +1071,7 @@ struct PhotoPreviewView: View {
             let alpha: CGFloat = new.loaded ? 1 : 0
             guard exifLoadedAlpha != alpha else { return }
             if previous.fileID == new.fileID {
-                withAnimation(.timingCurve(0.4, 0, 0.2, 1, duration: 0.18)) { exifLoadedAlpha = alpha }
+                withAnimation(PhotoPreviewControlFade.animation) { exifLoadedAlpha = alpha }
                 return
             }
             var transaction = Transaction(animation: nil)
@@ -1362,52 +1385,35 @@ struct PhotoPreviewView: View {
         return previewEntries[index].file
     }
 
-    @ViewBuilder private var previewQueueAndRotation: some View {
-        if review == nil, let file = currentPhoto {
-            VStack(spacing: 12) {
-                if !isVideo(file) && !cropPresented {
-                    PreviewCircleButton(icon: .rotateLeft, accessibilityKey: "cd_rotate_photo") {
-                        if pagingSettled && !deletingPhoto { rotatePreview(file) }
-                    }
-                    .accessibilityIdentifier("preview-manual-rotation")
-                    .disabled(!photoPreviewInputsEnabled || burstTransitionBusy)
-                    .modifier(PhotoPreviewPresentationOpacity(clock: presentation, factor: burstPagerAlpha))
-                }
-                PhotoPreviewQueueAction(editor: cropEditor, editing: cropPresented,
-                    confirming: cropPreparation.confirming,
-                    enabled: cropPresented || (photoPreviewInputsEnabled && !queueFlightActive && !burstTransitionBusy)) {
-                    if cropPresented { confirmCrop(file) }
-                    else if pagingSettled && !deletingPhoto { startQueueFlight(for: file) }
-                }
-                .modifier(PhotoPreviewPresentationOpacity(clock: presentation, factor: burstPagerAlpha))
-                .accessibilityIdentifier("preview-queue-action")
-            }
-            .padding(.trailing, 20).padding(.bottom, 32)
-            .allowsHitTesting(!deletingPhoto)
-        }
+    private var currentBurstGroup: BurstPhotoGroup? {
+        guard review == nil, previewEntries.indices.contains(index),
+              case .burst(let group) = previewEntries[index],
+              deleteSlideBurstID == nil || deleteSlideBurstID == group.id else { return nil }
+        return group
     }
 
-    @ViewBuilder private var previewBurstActions: some View {
-        if review == nil, previewEntries.indices.contains(index), case .burst(let group) = previewEntries[index],
-           deleteSlideBurstID == nil || deleteSlideBurstID == group.id {
-            HStack(spacing: 22) {
-                PreviewCircleButton(icon: .add, accessibilityKey: "cd_transfer_group", size: 48) {
-                    if !cropPresented, !cropRestoring, !burstTransitionBusy, let first = group.files.first {
-                        startQueueFlight(for: first, burstFiles: group.files)
-                    }
+    private var previewBurstActions: some View {
+        PhotoPreviewBurstActions(
+            group: currentBurstGroup,
+            burstTransitionInProgress: burstTransitionBusy,
+            canTransfer: !cropPresented && !cropRestoring && !burstTransitionBusy,
+            bottomPadding: isCompactAlbumLandscape ? 28 : 112,
+            onTransfer: { group in
+                if let first = group.files.first {
+                    startQueueFlight(for: first, burstFiles: group.files)
                 }
-                PreviewCircleButton(icon: .expand, accessibilityKey: "cd_expand", size: 48) { expandBurst(group) }
-            }
-            .padding(.bottom, 112)
-            .modifier(PhotoPreviewPresentationOpacity(clock: presentation, factor: burstPagerAlpha * (cropPresented ? 0 : 1)))
-            .offset(x: UIScreen.main.bounds.width * burstPagerSlide)
-            .allowsHitTesting(!closing && !deletingPhoto && !cropPresented && effectsFile == nil)
-        }
+            },
+            onExpand: { group in expandBurst(group) }
+        )
+        .compositingGroup()
+        .modifier(PhotoPreviewPresentationOpacity(clock: presentation, factor: burstPagerAlpha * (cropPresented ? 0 : 1)))
+        .offset(x: stageWidth * burstPagerSlide)
+        .allowsHitTesting(!closing && !deletingPhoto && !cropPresented && effectsFile == nil)
     }
 
     /// Split out of the preview stage so the stage's view builder stays within
     /// the type checker's time limit.
-    private var previewToolControls: some View {
+    private func previewBottomPhotoControls(in stageSize: CGSize) -> some View {
         let toolSelection = currentPhoto.map { file in
             PhotoPreviewToolSelection(
                 file: file,
@@ -1417,12 +1423,18 @@ struct PhotoPreviewView: View {
         let inputsEnabled = photoPreviewInputsEnabled
         let editEnabled = !burstTransitionBusy && !queueFlightActive && queueDragDirection != .upward
         let collapseEnabled = !queueFlightActive && queueDragDirection != .upward && queueFlightTask == nil
-        let trailingInset: CGFloat = landscapeReview ? 12 : (review != nil ? 20 : 76)
-        return PhotoPreviewTools(
+        let bottomInset: CGFloat = landscapeReview ? 8 : photoPreviewControlsBottomPadding
+        let toolTrailingInset: CGFloat = landscapeReview ? 12 : (review != nil ? 20 : 76)
+        let availableToolSpace = review != nil && landscapeReview
+            ? max(0, stageSize.height - bottomInset)
+            : max(0, stageSize.width - toolTrailingInset)
+        return PhotoPreviewBottomControls(
             selection: toolSelection,
+            availableToolSpace: availableToolSpace,
             burstTransitionInProgress: burstTransitionBusy,
             isReview: review != nil,
             landscapeReview: landscapeReview,
+            compactLandscape: isCompactAlbumLandscape,
             followLatest: review?.followLatest == true,
             followPhotoOrientation: autoOrientationEnabled,
             effectsAvailable: effectsStore != nil && effectsDirectory != nil,
@@ -1435,6 +1447,10 @@ struct PhotoPreviewView: View {
             editEnabled: editEnabled,
             collapseEnabled: collapseEnabled,
             rotationEnabled: !burstTransitionBusy && review?.followPhotoOrientation != true,
+            cropEditor: cropEditor,
+            cropPresented: cropPresented,
+            cropConfirming: cropPreparation.confirming,
+            queueEnabled: cropPresented || (inputsEnabled && !queueFlightActive && !burstTransitionBusy),
             onCollapse: { collapseCurrentBurst() },
             onEffects: { file in
                 ZTransferHaptics.shared.play(.navigation)
@@ -1451,10 +1467,10 @@ struct PhotoPreviewView: View {
                 cropCloseTask?.cancel()
                 cropEditor.reset()
                 cropEnteredAt = ProcessInfo.processInfo.systemUptime
-                withAnimation(.timingCurve(0.4, 0, 0.2, 1, duration: 0.18)) { cropPresented = true }
+                withAnimation(PhotoPreviewControlFade.animation) { cropPresented = true }
             },
             onHistogram: { histogramPreferences.mode = histogramMode.next },
-            onRotate: { if let file = currentPhoto { rotatePreview(file) } },
+            onRotate: { file in rotatePreview(file) },
             onFollow: { review?.setFollowLatest(!(review?.followLatest == true)) },
             onOrientation: {
                 if let review { review.setFollowPhotoOrientation(!review.followPhotoOrientation) }
@@ -1464,15 +1480,12 @@ struct PhotoPreviewView: View {
                         albumOrientationHintVisible = albumAutoOrientation
                     }
                 }
+            },
+            onQueueAction: { file in
+                if cropPresented { confirmCrop(file) }
+                else if pagingSettled && !deletingPhoto { startQueueFlight(for: file) }
             }
         )
-        .compositingGroup()
-        .allowsHitTesting(!deletingPhoto)
-        .modifier(PhotoPreviewPresentationOpacity(clock: presentation, factor: burstPagerAlpha * (cropPresented ? 0 : 1)))
-        .animation(.timingCurve(0.4, 0, 0.2, 1, duration: 0.18), value: cropPresented)
-        .offset(x: UIScreen.main.bounds.width * burstPagerSlide)
-        .padding(.trailing, trailingInset)
-        .padding(.bottom, landscapeReview ? 8 : photoPreviewControlsBottomPadding)
     }
 
 
@@ -1546,7 +1559,7 @@ struct PhotoPreviewView: View {
             }
             .modifier(PhotoPreviewInformationFade(feedback: pageFeedback, base: burstPagerAlpha))
             .modifier(PhotoPreviewPresentationOpacity(clock: presentation))
-            .offset(x: UIScreen.main.bounds.width * burstPagerSlide)
+            .offset(x: stageWidth * burstPagerSlide)
         }
     }
 
@@ -1628,12 +1641,12 @@ struct PhotoPreviewView: View {
                     }
                 }, onConfirm: { requestPreviewDelete(file: file) })
                 .id(file.id)
-                .padding(.leading, 12).padding(.top, 70)
+                .padding(.leading, 12).padding(.top, 64 + previewHeaderTopPadding)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .modifier(PhotoPreviewInformationFade(feedback: pageFeedback, base: burstPagerAlpha))
                 .modifier(PhotoPreviewPresentationOpacity(clock: presentation, factor: cropPresented ? 0 : 1))
                 .modifier(PreviewDeleteClosingOpacity(startedAt: deletingLastPage ? lastDeleteStarted : nil))
-                .offset(x: UIScreen.main.bounds.width * burstPagerSlide)
+                .offset(x: stageWidth * burstPagerSlide)
                 .transition(.opacity)
                 .allowsHitTesting(!cropPresented && !cropRestoring && effectsFile == nil && !closing)
         }
@@ -1982,13 +1995,13 @@ struct PhotoPreviewView: View {
     private var needsOpeningPlacement: Bool {
         review == nil && openingSource.anchor != nil && openingSource.hasImage
     }
-    private var previewBottomPadding: CGFloat { landscapeReview ? 0 : previewSafeInsets.bottom + 88 }
+    private var previewBottomPadding: CGFloat { usesFullCanvasLandscape ? 0 : previewSafeInsets.bottom + 88 }
     private func beginOpeningIfReady() {
         guard !openingStarted, !closing, let bounds = pagerBounds,
               bounds.width > 0, bounds.height > 0 else { return }
         if needsOpeningPlacement {
             guard safeInsetsReady else { return }
-            let infoBottom = previewSafeInsets.top + ((openingSource.file.map(showsDeleteControl) ?? false) ? 120 : 70)
+            let infoBottom = previewInfoBottom(for: openingSource.file) ?? 0
             let angle: Double? = openingSource.file.map { followsPhotoOrientation($0) ? nil : photoRotation(for: $0) } ?? rotationDegrees
             // The image owns a smaller viewport than the pager because of the
             // bottom tools. Wait for that actual layout and the resolved safe
@@ -2360,7 +2373,7 @@ struct PhotoPreviewView: View {
 
     private func closeCrop() {
         guard cropPresented else { return }
-        withAnimation(.timingCurve(0.4, 0, 0.2, 1, duration: 0.18)) { cropPresented = false }
+        withAnimation(PhotoPreviewControlFade.animation) { cropPresented = false }
         cropRestoring = true
         cropCloseTask?.cancel()
         cropCloseTask = Task { @MainActor in
@@ -2376,17 +2389,22 @@ struct PhotoPreviewView: View {
     private func confirmCrop(_ file: CameraFile) {
         guard let selection = cropEditor.selection, let prepared = preparedCrop,
               let geometry = cropEditor.geometry else { return }
+        let taskID = UUID()
+        onQueueFlightStarted([taskID])
         Task { @MainActor in
             let accepted = await cropPreparation.confirm(selection: selection) { selection in
-                return await onCropConfirmed(canonicalPreviewFile(file), selection)
+                return await onCropConfirmed(canonicalPreviewFile(file), selection, taskID)
             }
-            guard accepted, cropPresented, currentPhoto?.id == file.id else { return }
+            guard accepted, cropPresented, currentPhoto?.id == file.id else {
+                onQueueFlightCancelled([taskID])
+                return
+            }
             let bounds = selection.bounds
             let source = prepared.image.cgImage
             let rect = CGRect(x: bounds.left * Double(source?.width ?? 0), y: bounds.top * Double(source?.height ?? 0),
                 width: (bounds.right - bounds.left) * Double(source?.width ?? 0), height: (bounds.bottom - bounds.top) * Double(source?.height ?? 0))
             let image = source?.cropping(to: rect).map { UIImage(cgImage: $0) }
-            startQueueFlight(for: file, acceptedCrop: (image, geometry.frame))
+            startQueueFlight(for: file, acceptedCrop: (image, geometry.frame, taskID))
             closeCrop()
         }
     }
@@ -2530,13 +2548,14 @@ struct PhotoPreviewView: View {
 
     /// Android's current-item effect and disposal both settle the old flight.
     private func cancelQueueFlight() {
-        guard queueFlightTask != nil || queueFlightActive || queueFlightCount > 0 else {
+        guard queueFlightTask != nil || queueFlightActive || !queueFlightTaskIDs.isEmpty else {
             if queueDragOffset != 0 { queueDragOffset = 0 }
             return
         }
         queueFlightTask?.cancel()
         queueFlightTask = nil
-        let cancelledCount = queueFlightCount
+        let cancelledTaskIDs = queueFlightTaskIDs
+        queueFlightTaskIDs = []
         queueFlightCount = 0
         queueFlightActive = false
         queueDragOffset = 0
@@ -2546,19 +2565,30 @@ struct PhotoPreviewView: View {
         queueFlightCropFrame = nil; queueFlightSourceFrame = nil
         // Match Android's finally cleanup before notifying the parent.
         // A retained preview must be able to admit another flight on return.
-        if cancelledCount > 0 { onQueueFlightCancelled(cancelledCount) }
+        if !cancelledTaskIDs.isEmpty { onQueueFlightCancelled(cancelledTaskIDs) }
     }
 
-    private func startQueueFlight(for file: CameraFile, burstFiles: [CameraFile]? = nil, acceptedCrop: (UIImage?, CGRect)? = nil) {
-        guard review == nil, !deletingPhoto, !closing, !burstTransitionBusy, !queueFlightActive else { return }
-        let flightCount = burstFiles?.count ?? 1
-        // Android admits the real task before acquiring a visual hold.
-        // A rejected enqueue must not publish transient queue state.
-        guard acceptedCrop != nil || (burstFiles.map { onEnqueueBurst($0.map(canonicalPreviewFile)) }
-            ?? onEnqueue(canonicalPreviewFile(file))) else { return }
-        onQueueFlightStarted(flightCount)
+    private func startQueueFlight(for file: CameraFile, burstFiles: [CameraFile]? = nil, acceptedCrop: (UIImage?, CGRect, UUID)? = nil) {
+        guard review == nil, !deletingPhoto, !closing, !burstTransitionBusy, !queueFlightActive else {
+            if let cropTaskID = acceptedCrop?.2 { onQueueFlightCancelled([cropTaskID]) }
+            return
+        }
+        let flightTaskIDs: [UUID]
+        if let cropTaskID = acceptedCrop?.2 {
+            flightTaskIDs = [cropTaskID]
+        } else {
+            flightTaskIDs = burstFiles?.map { _ in UUID() } ?? [UUID()]
+            // Android admits the real task before acquiring a visual hold.
+            // A rejected enqueue must not publish transient queue state.
+            let admitted = burstFiles.map { onEnqueueBurst($0.map(canonicalPreviewFile), flightTaskIDs) }
+                ?? onEnqueue(canonicalPreviewFile(file), flightTaskIDs[0])
+            guard admitted else { return }
+            onQueueFlightStarted(flightTaskIDs)
+        }
+        let flightCount = flightTaskIDs.count
         ZTransferHaptics.shared.play(.enqueue)
         queueFlightCount = flightCount
+        queueFlightTaskIDs = flightTaskIDs
         queueFlightActive = true
         queueFlightStartedAt = Date().addingTimeInterval(0.032)
         let flightFiles = burstFiles?.prefix(3).map { $0 } ?? [file]
@@ -2599,10 +2629,11 @@ struct PhotoPreviewView: View {
             queueDragOffset = 0
             queueFlightActive = false
             queueFlightCount = 0
+            queueFlightTaskIDs = []
             queueFlightStartedAt = nil; queueFlightImage = nil; queueFlightImages = []
             queueFlightCropFrame = nil; queueFlightSourceFrame = nil
             queueFlightTask = nil
-            onQueueFlightFinished(flightCount)
+            onQueueFlightFinished(flightTaskIDs)
         }
     }
 }
@@ -2701,7 +2732,7 @@ struct PhotoPreviewHistogramLayer: View {
                 .padding(.bottom, landscapeReview ? 8 : review ? 72 : 80)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                 .modifier(PhotoPreviewInformationFade(feedback: feedback, base: visible && !cropPresented ? alpha : 0))
-                .animation(.easeInOut(duration: 0.18), value: visible)
+                .animation(PhotoPreviewControlFade.animation, value: visible)
                 .transition(.opacity)
                 .allowsHitTesting(false)
         }
@@ -2716,7 +2747,7 @@ struct PreviewHistogramOverlay: View {
     let mode: RemoteHistogramMode
 
     var body: some View {
-        AndroidBooleanCrossfade(selected: mode == .rgb, durationMilliseconds: 180) { showRGB in
+        AndroidBooleanCrossfade(selected: mode == .rgb, durationMilliseconds: PhotoPreviewControlFade.durationMilliseconds) { showRGB in
             if showRGB { PreviewRGBHistogram(values: values, rgb: rgb) }
             else { PreviewLuminanceHistogram(values: values) }
         }
@@ -2877,31 +2908,232 @@ struct PhotoPreviewToolLayout {
     }
 }
 
+/// Single source of truth for preview control visibility fades (photo bottom
+/// tools, manual rotation/queue controls, burst actions, crop editor, EXIF and
+/// histogram crossfade).
+enum PhotoPreviewControlFade {
+    static let durationMilliseconds: Int64 = 180
+    static let duration: TimeInterval = Double(durationMilliseconds) / 1000
+    static let animation: Animation = .timingCurve(0.4, 0, 0.2, 1, duration: duration)
+}
+
 /// PhotoPreview.PreviewPhotoActionVisibility: retain the button AND its trailing
 /// gap through fade-out. A Boolean crossfade with an empty false branch gives
 /// the same fixed-size slot without scale/expand transitions or parent ticks.
 struct PreviewActionVisibility<Content: View>: View {
     let visible: Bool
     var immediateExit = false
+    var alignment: Alignment = .center
     @ViewBuilder let content: () -> Content
     var body: some View {
-        if !visible && immediateExit { Color.clear }
+        if !visible && immediateExit { EmptyView() }
         else {
-            AndroidBooleanCrossfade(selected: visible, durationMilliseconds: 180) { showing in
+            AndroidBooleanCrossfade(
+                selected: visible,
+                durationMilliseconds: PhotoPreviewControlFade.durationMilliseconds,
+                alignment: alignment,
+                blocksOutgoingTouches: false
+            ) { showing in
                 if showing { content().compositingGroup() }
             }
         }
     }
 }
 
+/// Retains the last active value across a single shared `PreviewActionVisibility`
+/// clock so a group of preview controls fades in and out in lockstep on page
+/// transitions without splitting clocks or duplicating fade constants.
+struct PhotoPreviewRetainedVisibility<Value: Equatable, Content: View>: View {
+    let value: Value?
+    var immediateExit = false
+    var alignment: Alignment = .center
+    @ViewBuilder let content: (_ resolved: Value, _ isCurrent: Bool) -> Content
+    @State private var retained: Value?
+
+    init(value: Value?, immediateExit: Bool = false, alignment: Alignment = .center,
+         @ViewBuilder content: @escaping (_ resolved: Value, _ isCurrent: Bool) -> Content) {
+        self.value = value
+        self.immediateExit = immediateExit
+        self.alignment = alignment
+        self.content = content
+        _retained = State(initialValue: value)
+    }
+
+    var body: some View {
+        let active = value != nil
+        let resolved = value ?? (immediateExit ? nil : retained)
+        PreviewActionVisibility(visible: active, immediateExit: immediateExit, alignment: alignment) {
+            if let resolved {
+                content(resolved, active)
+            }
+        }
+        .onAppear { if let value { retained = value } }
+        .onChange(of: value) { if let value = $0 { retained = value } }
+    }
+}
+
 /// Shared safe-area-relative bottom spacing for portrait photo controls.
 let photoPreviewControlsBottomPadding: CGFloat = 32
 
-struct PhotoPreviewTools: View {
+/// Unified owner for all photo bottom-trailing controls (tool row, manual
+/// rotation, and queue/crop confirmation). One `PhotoPreviewRetainedVisibility`
+/// drives the entire cluster so paging between a regular photo and a burst
+/// collection fades every bottom photo button with identical timing and curve.
+struct PhotoPreviewBottomControls: View {
     let selection: PhotoPreviewToolSelection?
+    let availableToolSpace: CGFloat
     var burstTransitionInProgress = false
     let isReview: Bool
     var landscapeReview = false
+    var compactLandscape = false
+    var followLatest = false
+    var followPhotoOrientation = false
+    let effectsAvailable: Bool
+    let effectsEnabled: Bool
+    let histogramMode: RemoteHistogramMode
+    let pager: PhotoPreviewPagerObservation
+    var pagingSettled: () -> Bool = { true }
+    let inputsEnabled: Bool
+    var inputLocked = false
+    let editEnabled: Bool
+    let collapseEnabled: Bool
+    let rotationEnabled: Bool
+    let cropEditor: PhotoCropEditingState
+    let cropPresented: Bool
+    let cropConfirming: Bool
+    let queueEnabled: Bool
+    let onCollapse: () -> Void
+    let onEffects: (CameraFile) -> Void
+    let onCrop: (CameraFile) -> Void
+    let onHistogram: () -> Void
+    let onRotate: (CameraFile) -> Void
+    var onFollow: () -> Void = {}
+    var onOrientation: () -> Void = {}
+    let onQueueAction: (CameraFile) -> Void
+
+    private func isVideo(_ file: CameraFile) -> Bool {
+        [".mov", ".mp4"].contains(file.fileExtension.lowercased())
+    }
+
+    var body: some View {
+        let trailingInset: CGFloat = landscapeReview ? 12 : 20
+        let bottomInset: CGFloat = landscapeReview ? 8 : (compactLandscape ? 14 : photoPreviewControlsBottomPadding)
+        PhotoPreviewRetainedVisibility(
+            value: selection,
+            immediateExit: burstTransitionInProgress,
+            alignment: .bottomTrailing
+        ) { item, isCurrent in
+            let file = item.file
+            let showsRotation = !isVideo(file)
+            HStack(alignment: .bottom, spacing: 12) {
+                PhotoPreviewTools(
+                    selection: item,
+                    activeSelectionID: selection?.file.id,
+                    availableSpace: availableToolSpace,
+                    managesSelectionVisibility: false,
+                    burstTransitionInProgress: burstTransitionInProgress,
+                    isReview: isReview,
+                    landscapeReview: landscapeReview,
+                    followLatest: followLatest,
+                    followPhotoOrientation: followPhotoOrientation,
+                    effectsAvailable: effectsAvailable,
+                    effectsEnabled: effectsEnabled,
+                    histogramMode: histogramMode,
+                    pager: pager,
+                    pagingSettled: pagingSettled,
+                    inputsEnabled: inputsEnabled,
+                    inputLocked: inputLocked,
+                    editEnabled: editEnabled,
+                    collapseEnabled: collapseEnabled,
+                    rotationEnabled: rotationEnabled,
+                    onCollapse: onCollapse,
+                    onEffects: onEffects,
+                    onCrop: onCrop,
+                    onHistogram: onHistogram,
+                    onRotate: { onRotate(file) },
+                    onFollow: onFollow,
+                    onOrientation: onOrientation
+                )
+                .compositingGroup()
+                .opacity(cropPresented ? 0 : 1)
+                .allowsHitTesting(!cropPresented)
+                .accessibilityHidden(cropPresented)
+                .animation(PhotoPreviewControlFade.animation, value: cropPresented)
+
+                if !isReview {
+                    VStack(alignment: .trailing, spacing: 0) {
+                        PreviewActionVisibility(visible: showsRotation) {
+                            PreviewCircleButton(icon: .rotateLeft, accessibilityKey: "cd_rotate_photo") {
+                                if isCurrent && showsRotation && pagingSettled() && !inputLocked {
+                                    onRotate(file)
+                                }
+                            }
+                            .accessibilityIdentifier("preview-manual-rotation")
+                            .disabled(!inputsEnabled || burstTransitionInProgress)
+                            .padding(.bottom, 12)
+                        }
+                        .compositingGroup()
+                        .opacity(cropPresented ? 0 : 1)
+                        .allowsHitTesting(!cropPresented)
+                        .accessibilityHidden(cropPresented)
+                        .animation(PhotoPreviewControlFade.animation, value: cropPresented)
+
+                        PhotoPreviewQueueAction(
+                            editor: cropEditor,
+                            editing: cropPresented,
+                            confirming: cropConfirming,
+                            enabled: queueEnabled
+                        ) {
+                            if isCurrent { onQueueAction(file) }
+                        }
+                        .accessibilityIdentifier("preview-queue-action")
+                    }
+                }
+            }
+        }
+        .padding(.trailing, trailingInset)
+        .padding(.bottom, bottomInset)
+        .allowsHitTesting(!inputLocked)
+    }
+}
+
+/// Shared fade owner for burst-collection bottom actions (`+` transfer group
+/// and `>` expand), using the same `PhotoPreviewRetainedVisibility` and
+/// `PhotoPreviewControlFade` timing as photo bottom controls.
+struct PhotoPreviewBurstActions: View {
+    let group: BurstPhotoGroup?
+    var burstTransitionInProgress = false
+    let canTransfer: Bool
+    var bottomPadding: CGFloat = 112
+    let onTransfer: (BurstPhotoGroup) -> Void
+    let onExpand: (BurstPhotoGroup) -> Void
+
+    var body: some View {
+        PhotoPreviewRetainedVisibility(value: group, immediateExit: burstTransitionInProgress) { resolved, isCurrent in
+            HStack(spacing: 22) {
+                PreviewCircleButton(icon: .add, accessibilityKey: "cd_transfer_group", size: 48) {
+                    if isCurrent && canTransfer { onTransfer(resolved) }
+                }
+                .accessibilityIdentifier("preview-burst-transfer")
+                PreviewCircleButton(icon: .expand, accessibilityKey: "cd_expand", size: 48) {
+                    if isCurrent { onExpand(resolved) }
+                }
+                .accessibilityIdentifier("preview-burst-expand")
+            }
+        }
+        .padding(.bottom, bottomPadding)
+    }
+}
+
+struct PhotoPreviewTools: View {
+    let selection: PhotoPreviewToolSelection?
+    var activeSelectionID: UInt32? = nil
+    var availableSpace: CGFloat? = nil
+    var managesSelectionVisibility = true
+    var burstTransitionInProgress = false
+    let isReview: Bool
+    var landscapeReview = false
+    var compactLandscape = false
     var followLatest = false
     var followPhotoOrientation = false
     let effectsAvailable: Bool
@@ -2921,103 +3153,116 @@ struct PhotoPreviewTools: View {
     let onRotate: () -> Void
     var onFollow: () -> Void = {}
     var onOrientation: () -> Void = {}
-    @State private var retained: PhotoPreviewToolSelection?
+
+    private var currentSelectionID: UInt32? {
+        managesSelectionVisibility ? selection?.file.id : activeSelectionID
+    }
 
     private func accepts(_ file: CameraFile) -> Bool {
-        !inputLocked && inputsEnabled && selection?.file.id == file.id && pagingSettled()
+        !inputLocked && inputsEnabled && currentSelectionID == file.id && pagingSettled()
     }
-    var body: some View {
-        GeometryReader { geometry in
-            PreviewActionVisibility(visible: selection != nil, immediateExit: burstTransitionInProgress) {
-                if let item = selection ?? (burstTransitionInProgress ? nil : retained) {
-                    let file = item.file
-                    let availableSpace = isReview && landscapeReview ? geometry.size.height : geometry.size.width
-                    let metrics = PhotoPreviewToolLayout(width: availableSpace,
-                        effects: effectsAvailable && effectsEnabled, collapse: item.canCollapse, isReview: isReview)
-                    let effects = effectsAvailable && showPreviewPhotoEffects(enabled: effectsEnabled,
-                                                                               isReview: isReview, file: file)
-                    let crop = !isReview && [".jpg", ".jpeg"].contains(file.fileExtension.lowercased())
-                    let image = ![".mov", ".mp4"].contains(file.fileExtension.lowercased())
-                    HStack(spacing: 0) {
-                        if item.canCollapse {
-                            PreviewCircleButton(icon: .collapse, accessibilityKey: "cd_collapse", size: metrics.size) {
-                                if accepts(file) && collapseEnabled { onCollapse() }
-                            }
-                            .padding(.trailing, metrics.gap)
+
+    @ViewBuilder
+    private func toolRow(for item: PhotoPreviewToolSelection, availableSpace: CGFloat) -> some View {
+        let file = item.file
+        let metrics = PhotoPreviewToolLayout(width: availableSpace,
+            effects: effectsAvailable && effectsEnabled, collapse: item.canCollapse, isReview: isReview)
+        let effects = effectsAvailable && showPreviewPhotoEffects(enabled: effectsEnabled,
+                                                                   isReview: isReview, file: file)
+        let crop = !isReview && [".jpg", ".jpeg"].contains(file.fileExtension.lowercased())
+        let image = ![".mov", ".mp4"].contains(file.fileExtension.lowercased())
+        HStack(spacing: 0) {
+            if item.canCollapse {
+                PreviewCircleButton(icon: .collapse, accessibilityKey: "cd_collapse", size: metrics.size) {
+                    if accepts(file) && collapseEnabled { onCollapse() }
+                }
+                .padding(.trailing, metrics.gap)
+            }
+            PreviewActionVisibility(visible: effects) {
+                Button { if effects && accepts(file) && editEnabled { onEffects(file) } } label: {
+                    QueueBadgeIcon(state: .generating).fill(ZTransferColors.accentOrange)
+                        .frame(width: 20, height: 20).frame(width: metrics.size, height: metrics.size)
+                }
+                .accessibilityLabel(AppLocalized.resource("photo_effects_open_editor"))
+                .anchorPreference(key: PreviewEffectsButtonAnchorKey.self, value: .bounds) { $0 }
+                .buttonStyle(ZTransferGlassButtonStyle(cornerRadius: metrics.size / 2, showOutline: false))
+                .padding(.trailing, metrics.gap)
+            }
+            PreviewActionVisibility(visible: crop) {
+                PreviewCircleButton(icon: .crop, accessibilityKey: "crop_title", size: metrics.size) {
+                    if crop && accepts(file) && editEnabled { onCrop(file) }
+                }
+                .padding(.trailing, metrics.gap)
+            }
+            PreviewActionVisibility(visible: image) {
+                let imageTools = Group {
+                    if isReview {
+                        Button(action: { if !inputLocked { onFollow() } }) {
+                            Text(verbatim: "NEW")
+                                .zTransferTypography(.labelSmall, weight: .bold)
+                                .foregroundStyle(followLatest ? ZTransferColors.accentYellow : ZTransferColors.accentBlue)
+                                .lineLimit(1)
+                                .frame(width: metrics.size, height: metrics.size)
                         }
-                        PreviewActionVisibility(visible: effects) {
-                            Button { if effects && accepts(file) && editEnabled { onEffects(file) } } label: {
-                                QueueBadgeIcon(state: .generating).fill(ZTransferColors.accentOrange)
-                                    .frame(width: 20, height: 20).frame(width: metrics.size, height: metrics.size)
-                            }
-                            .accessibilityLabel(AppLocalized.resource("photo_effects_open_editor"))
-                            .anchorPreference(key: PreviewEffectsButtonAnchorKey.self, value: .bounds) { $0 }
-                            .buttonStyle(ZTransferGlassButtonStyle(cornerRadius: metrics.size / 2, showOutline: false))
-                            .padding(.trailing, metrics.gap)
+                        .buttonStyle(ZTransferGlassButtonStyle(cornerRadius: metrics.size / 2,
+                            active: followLatest, activeColor: ZTransferColors.accentYellow,
+                            activeOutline: true, showOutline: false))
+                        .accessibilityLabel(AppLocalized.resource("remote_review_follow"))
+                        .accessibilityValue(followLatest ? "1" : "0")
+                    }
+                    PreviewCircleButton(icon: .histogram, accessibilityKey: "cd_preview_histogram",
+                        active: histogramMode != .off, histogramRGB: histogramMode == .rgb, size: metrics.size,
+                        tint: histogramMode == .off ? ZTransferColors.accentBlue : ZTransferColors.accentYellow,
+                        activeColor: ZTransferColors.accentYellow, activeOutline: true) {
+                        if image && accepts(file) { onHistogram() }
+                    }
+                    Group {
+                        Button(action: { if !inputLocked && (isReview || accepts(file)) { onOrientation() } }) {
+                            ReviewPhotoOrientationMark()
+                                .foregroundStyle(followPhotoOrientation ? ZTransferColors.accentYellow : ZTransferColors.accentBlue)
+                                .frame(width: metrics.size * 0.64, height: metrics.size * 0.64)
+                                .frame(width: metrics.size, height: metrics.size)
                         }
-                        PreviewActionVisibility(visible: crop) {
-                            PreviewCircleButton(icon: .crop, accessibilityKey: "crop_title", size: metrics.size) {
-                                if crop && accepts(file) && editEnabled { onCrop(file) }
-                            }
-                            .padding(.trailing, metrics.gap)
-                        }
-                        PreviewActionVisibility(visible: image) {
-                            let imageTools = Group {
-                                if isReview {
-                                    Button(action: { if !inputLocked { onFollow() } }) {
-                                        Text(verbatim: "NEW")
-                                            .zTransferTypography(.labelSmall, weight: .bold)
-                                            .foregroundStyle(followLatest ? ZTransferColors.accentYellow : ZTransferColors.accentBlue)
-                                            .lineLimit(1)
-                                            .frame(width: metrics.size, height: metrics.size)
-                                    }
-                                    .buttonStyle(ZTransferGlassButtonStyle(cornerRadius: metrics.size / 2,
-                                        active: followLatest, activeColor: ZTransferColors.accentYellow,
-                                        activeOutline: true, showOutline: false))
-                                    .accessibilityLabel(AppLocalized.resource("remote_review_follow"))
-                                    .accessibilityValue(followLatest ? "1" : "0")
-                                }
-                                PreviewCircleButton(icon: .histogram, accessibilityKey: "cd_preview_histogram",
-                                    active: histogramMode != .off, histogramRGB: histogramMode == .rgb, size: metrics.size,
-                                    tint: histogramMode == .off ? ZTransferColors.accentBlue : ZTransferColors.accentYellow,
-                                    activeColor: ZTransferColors.accentYellow, activeOutline: true) {
-                                    if image && accepts(file) { onHistogram() }
-                                }
-                                Group {
-                                    Button(action: { if !inputLocked && (isReview || accepts(file)) { onOrientation() } }) {
-                                        ReviewPhotoOrientationMark()
-                                            .foregroundStyle(followPhotoOrientation ? ZTransferColors.accentYellow : ZTransferColors.accentBlue)
-                                            .frame(width: metrics.size * 0.64, height: metrics.size * 0.64)
-                                            .frame(width: metrics.size, height: metrics.size)
-                                    }
-                                    .buttonStyle(ZTransferGlassButtonStyle(cornerRadius: metrics.size / 2,
-                                        active: followPhotoOrientation, activeColor: ZTransferColors.accentYellow,
-                                        activeOutline: true, showOutline: false))
-                                    .accessibilityLabel(AppLocalized.resource("remote_review_match_orientation"))
-                                    .accessibilityIdentifier("preview-auto-orientation")
-                                    .accessibilityValue(followPhotoOrientation ? "1" : "0")
-                                }
-                                if isReview {
-                                    PreviewReviewRotation(pager: pager, size: metrics.size,
-                                        enabled: inputsEnabled && selection?.file.id == file.id && rotationEnabled,
-                                        inputLocked: inputLocked) {
-                                        if image && accepts(file) && rotationEnabled { onRotate() }
-                                    }
-                                }
-                            }
-                            if isReview && landscapeReview {
-                                VStack(spacing: metrics.gap) { imageTools }
-                            } else {
-                                HStack(spacing: metrics.gap) { imageTools }
-                            }
+                        .buttonStyle(ZTransferGlassButtonStyle(cornerRadius: metrics.size / 2,
+                            active: followPhotoOrientation, activeColor: ZTransferColors.accentYellow,
+                            activeOutline: true, showOutline: false))
+                        .accessibilityLabel(AppLocalized.resource("remote_review_match_orientation"))
+                        .accessibilityIdentifier("preview-auto-orientation")
+                        .accessibilityValue(followPhotoOrientation ? "1" : "0")
+                    }
+                    if isReview {
+                        PreviewReviewRotation(pager: pager, size: metrics.size,
+                            enabled: inputsEnabled && currentSelectionID == file.id && rotationEnabled,
+                            inputLocked: inputLocked) {
+                            if image && accepts(file) && rotationEnabled { onRotate() }
                         }
                     }
                 }
+                if isReview && landscapeReview {
+                    VStack(spacing: metrics.gap) { imageTools }
+                } else {
+                    HStack(spacing: metrics.gap) { imageTools }
+                }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
         }
-        .onAppear { if let selection { retained = selection } }
-        .onChange(of: selection) { if let selection = $0 { retained = selection } }
+    }
+
+    var body: some View {
+        if !managesSelectionVisibility, let availableSpace, let item = selection {
+            toolRow(for: item, availableSpace: availableSpace)
+        } else {
+            GeometryReader { geometry in
+                let resolvedSpace = availableSpace ?? (isReview && landscapeReview ? geometry.size.height : geometry.size.width)
+                PhotoPreviewRetainedVisibility(
+                    value: selection,
+                    immediateExit: burstTransitionInProgress,
+                    alignment: .bottomTrailing
+                ) { item, _ in
+                    toolRow(for: item, availableSpace: resolvedSpace)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+            }
+        }
     }
 }
 
@@ -4042,7 +4287,7 @@ struct PhotoPreviewQueueAction: View {
                 PreviewControlMark(icon: .check).opacity(editing ? 1 : 0)
             }
             .frame(width: 22, height: 22).opacity(admitted ? 1 : 0.35)
-            .animation(.timingCurve(0.4, 0, 0.2, 1, duration: 0.18), value: editing)
+            .animation(PhotoPreviewControlFade.animation, value: editing)
             .frame(width: 44, height: 44)
         }
         .buttonStyle(ZTransferGlassButtonStyle(cornerRadius: 22, showOutline: false))

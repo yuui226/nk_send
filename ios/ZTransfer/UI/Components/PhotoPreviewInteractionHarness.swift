@@ -44,7 +44,7 @@ struct PhotoPreviewInteractionHarness: View {
                                  effectsDirectory: testingEffects ? directory : nil,
                                  isSessionConnected: !offline,
                                  selectedFile: $selected, collapseBursts: false,
-                                 onEnqueue: { _ in
+                                 onEnqueue: { _, _ in
                                      if offline { hint.show(AppLocalized.resource("camera_not_connected")) }
                                      return false
                                  },

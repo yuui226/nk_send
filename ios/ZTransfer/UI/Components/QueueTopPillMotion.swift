@@ -230,6 +230,7 @@ struct QueueTopPillWidthMotion {
 /// FileListScreen.summarizeQueuePillTasks: generation may retain transferring status.
 struct QueuePillTaskSummary {
     private(set) var downloadRemaining = 0
+    private(set) var heldDownloadCount = 0
     private(set) var generationRemaining = 0
     private(set) var activeDownload: TransferQueueItem?
     var progressOwner: TransferQueueItem? { activeDownload }
@@ -247,16 +248,18 @@ struct QueuePillTaskSummary {
         downloadRemaining > 0 && heldCount > 0 && displayRemaining(heldCount: heldCount) == 0
     }
 
-    init(items: [TransferQueueItem]) {
+    init(items: [TransferQueueItem], heldTaskIDs: Set<UUID> = []) {
         for item in items {
             switch item.status {
             case .waiting:
                 if !item.isGeneratingFrame {
                     downloadRemaining += 1
+                    if heldTaskIDs.contains(item.id) { heldDownloadCount += 1 }
                 }
             case .transferring:
                 if !item.isGeneratingFrame {
                     downloadRemaining += 1
+                    if heldTaskIDs.contains(item.id) { heldDownloadCount += 1 }
                     if activeDownload == nil { activeDownload = item }
                 }
             case .cancelled: hasCancelled = true

@@ -540,7 +540,9 @@ enum TipGuides {
             item("settings_help_effects_switch", "settings_help_effects_master"), item("photo_effects_open_editor", "settings_help_effects_editor")])) }
         sections.append(.init(id: "settings_help_appearance", items: [
             item("light_dark_mode", "settings_help_theme"), item("language", "settings_help_language"),
-            item("button_style", "settings_help_skin"), item("haptic_feedback", "settings_help_haptics"),
+            item("button_style", "settings_help_skin"),
+            item("allow_landscape_orientation", "allow_landscape_orientation_summary"),
+            item("haptic_feedback", "settings_help_haptics"),
             item("keep_screen_on", "settings_help_screen")]))
         var more: [TipGuideItem] = []
         if !isPro { more.append(item("unlock_pro", "settings_help_pro")) }

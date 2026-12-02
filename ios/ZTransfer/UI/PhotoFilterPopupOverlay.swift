@@ -22,6 +22,7 @@ struct PhotoFilterPopupOverlay: View {
     @State private var showRatingTip = false
     @State private var ratingTipFrame: CGRect = .zero
     @State private var ratingTipSize: CGSize = .zero
+    @State private var shadowProgress = FilterPopupShadowProgress()
     #if DEBUG
     var didRender: (() -> Void)? = nil
     #endif
@@ -89,8 +90,12 @@ struct PhotoFilterPopupOverlay: View {
                     anchorX: unitAnchorX,
                     anchorWidth: sourceAnchor.width / width,
                     anchorGap: top - localAnchor.maxY,
-                    fillsProposedSize: true
+                    fillsProposedSize: true,
+                    onProgress: { shadowProgress.value = $0 }
                 )
+                .background {
+                    FilterPopupShadow(progress: shadowProgress, cornerRadius: 16)
+                }
                 .frame(width: width)
                 .modifier(FilterPopupHeight(height: panelHeight))
                 .animation(pageTransitionsEnabled && pageHeights.count > 1 && isPresented ? pageResize : nil, value: panelHeight)
@@ -180,12 +185,8 @@ struct PhotoFilterPopupOverlay: View {
         // UIHostingController centers its oversized root above the anchor.
         .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
         .clipped()
-        // Shadow the panel surface once. Applying a shadow to the entire
-        // content makes the synchronous Genie capture blur every child.
         .background {
             ZTransferGlassSurface(cornerRadius: 16, kind: .panel)
-                .compositingGroup()
-                .shadow(color: .black.opacity(0.16), radius: 10, y: 5)
         }
     }
 
@@ -565,5 +566,32 @@ private struct FilterPopupHeight: AnimatableModifier {
     func body(content: Content) -> some View {
         content.frame(height: height, alignment: .top)
             .transaction { $0.animation = nil }
+    }
+}
+
+@MainActor
+private final class FilterPopupShadowProgress: ObservableObject {
+    @Published var value: CGFloat = 0
+}
+
+/// Draw a simple rounded-path drop shadow outside the Genie snapshot host so
+/// the shadow fades smoothly with popup progress instead of popping in after
+/// the Genie capture hands off to the live view.
+private struct FilterPopupShadow: View {
+    @ObservedObject var progress: FilterPopupShadowProgress
+    let cornerRadius: CGFloat
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let p = min(max(progress.value, 0), 1)
+        let weight = p * p
+        let baseOpacity: CGFloat = colorScheme == .dark ? 0.24 : 0.14
+        ZTransferRoundedPathShadow(
+            cornerRadius: cornerRadius,
+            opacity: baseOpacity * weight,
+            radius: 14,
+            y: 6
+        )
+        .allowsHitTesting(false)
     }
 }

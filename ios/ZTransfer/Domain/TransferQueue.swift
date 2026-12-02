@@ -863,12 +863,13 @@ actor TransferQueue {
 
     @discardableResult
     func enqueue(_ file: CameraFile, storageMode: TransferStorageMode,
-                 effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil) -> UUID? {
+                 effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil,
+                 id: UUID = UUID()) -> UUID? {
         guard !previewDeleteReservation.contains(file.id) else { return nil }
         let effects = queuedEffects(effects, enabled: photoEffectsEnabled)
         let item = TransferQueueItem(
             attemptOrder: allocateAttemptOrder(),
-            id: UUID(), file: file,
+            id: id, file: file,
             destinationFolderName: transferStorageFolderName(file: file, mode: storageMode),
             effects: Self.effectsForFile(effects, file: file)
         )
@@ -877,16 +878,18 @@ actor TransferQueue {
 
     @discardableResult
     func enqueue(_ file: CameraFile, organizeByDate: Bool = false,
-                 effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil) -> UUID? {
-        enqueue(file, storageMode: organizeByDate ? .byDay : .unified, effects: effects, photoEffectsEnabled: photoEffectsEnabled)
+                 effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil,
+                 id: UUID = UUID()) -> UUID? {
+        enqueue(file, storageMode: organizeByDate ? .byDay : .unified, effects: effects, photoEffectsEnabled: photoEffectsEnabled, id: id)
     }
 
     @discardableResult
     func enqueueCrop(_ file: CameraFile, selection: JpegCropSelection,
-                     storageMode: TransferStorageMode, effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil) -> UUID? {
+                     storageMode: TransferStorageMode, effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil,
+                     id: UUID = UUID()) -> UUID? {
         guard !Task.isCancelled, !previewDeleteReservation.contains(file.id), Self.isJpegPhotoName(file.fileName) else { return nil }
         let effects = queuedEffects(effects, enabled: photoEffectsEnabled)
-        let item = TransferQueueItem(attemptOrder: allocateAttemptOrder(), id: UUID(), file: file,
+        let item = TransferQueueItem(attemptOrder: allocateAttemptOrder(), id: id, file: file,
             destinationFolderName: transferStorageFolderName(file: file, mode: storageMode),
             effects: Self.effectsForFile(effects, file: file),
             cropSelection: selection)
@@ -914,18 +917,21 @@ actor TransferQueue {
 
     @discardableResult
     func enqueue(_ files: [CameraFile], storageMode: TransferStorageMode,
-                 effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil) -> [UUID] {
+                 effects: PhotoEffectsSettings? = nil, photoEffectsEnabled: Bool? = nil,
+                 ids: [UUID]? = nil) -> [UUID] {
         // Snapshot the editor once; Android resolves the watermark entitlement
         // against the requested preference when generation actually runs.
         let effects = queuedEffects(effects, enabled: photoEffectsEnabled)
         var seen: Set<UInt32> = []
         let queuedAt = Date()
-        let additions = files.filter { !previewDeleteReservation.contains($0.id) && seen.insert($0.id).inserted }.map { file in
-            TransferQueueItem(attemptOrder: allocateAttemptOrder(), id: UUID(), file: file,
-                              destinationFolderName: transferStorageFolderName(
-                                file: file, mode: storageMode, fallback: queuedAt
-                              ),
-                              effects: Self.effectsForFile(effects, file: file))
+        let additions = files.enumerated().compactMap { index, file -> TransferQueueItem? in
+            guard !previewDeleteReservation.contains(file.id), seen.insert(file.id).inserted else { return nil }
+            let itemID = (ids != nil && index < ids!.count) ? ids![index] : UUID()
+            return TransferQueueItem(attemptOrder: allocateAttemptOrder(), id: itemID, file: file,
+                                     destinationFolderName: transferStorageFolderName(
+                                        file: file, mode: storageMode, fallback: queuedAt
+                                     ),
+                                     effects: Self.effectsForFile(effects, file: file))
         }
         guard !additions.isEmpty else { return [] }
         items.append(contentsOf: additions)
