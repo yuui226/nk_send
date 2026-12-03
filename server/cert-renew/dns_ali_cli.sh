@@ -5,8 +5,12 @@ dns_ali_cli_info='AliDNS through the preconfigured Alibaba Cloud CLI profile'
 ZT_ALIYUN_BIN="${ZT_ALIYUN_BIN:-/usr/local/bin/aliyun}"
 ZT_ALIYUN_PROFILE="${ZT_ALIYUN_PROFILE:-ztransfer-}"
 ZT_DNS_DOMAIN='ztransfer.top'
-ZT_DNS_FQDN='_acme-challenge.apk.ztransfer.top'
-ZT_DNS_RR='_acme-challenge.apk'
+case "${ZT_CERT_DOMAIN:-apk.ztransfer.top}" in
+  apk.ztransfer.top) ZT_DNS_RR='_acme-challenge.apk' ;;
+  api.ztransfer.top) ZT_DNS_RR='_acme-challenge.api' ;;
+  *) return 1 ;;
+esac
+ZT_DNS_FQDN="$ZT_DNS_RR.$ZT_DNS_DOMAIN"
 ZT_NODE_BIN="${ZT_NODE_BIN:-/opt/node/bin/node}"
 
 dns_ali_cli_add() {

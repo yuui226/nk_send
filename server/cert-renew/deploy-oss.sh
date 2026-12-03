@@ -4,6 +4,8 @@ umask 077
 
 BASE='/opt/ztransfer-cert-renew'
 OSSUTIL="$BASE/bin/ossutil"
+ALIYUN="${ZT_ALIYUN_BIN:-/usr/local/bin/aliyun}"
+PROFILE="${ZT_ALIYUN_PROFILE:-ztransfer-}"
 OSS_CONFIG="$BASE/ossutil.conf"
 SYNC_CONFIG="$BASE/sync-ossutil-config.js"
 CANDIDATE_DIR="$BASE/candidate"
@@ -11,7 +13,7 @@ DEPLOYED_DIR="$BASE/deployed"
 WORK_DIR="$BASE/work"
 BUCKET='ztransfer-hk'
 DOMAIN='apk.ztransfer.top'
-TEST_URL='https://apk.ztransfer.top/'
+TEST_URL='https://apk.ztransfer.top/ZTransfer.apk'
 
 mkdir -p "$CANDIDATE_DIR" "$DEPLOYED_DIR" "$WORK_DIR"
 chmod 700 "$BASE" "$CANDIDATE_DIR" "$DEPLOYED_DIR" "$WORK_DIR"
@@ -69,20 +71,25 @@ put_certificate() {
     --output-format json >/dev/null
 }
 
-control_plane_matches() {
+oss_certificate_id() {
   local expected=$1
   "$OSSUTIL" --config-file "$OSS_CONFIG" api list-cname \
-    --bucket "$BUCKET" --output-format json 2>/dev/null \
+    --bucket "$BUCKET" --output-format json --quiet 2>/dev/null \
     | /opt/node/bin/node -e '
 let input = "";
 process.stdin.on("data", chunk => input += chunk);
 process.stdin.on("end", () => {
   try {
     const result = JSON.parse(input);
-    const certificate = result.Cname && result.Cname.Certificate;
+    const bindings = Array.isArray(result.Cname) ? result.Cname : [result.Cname];
+    const certificate = bindings.find(item => item?.Domain === "apk.ztransfer.top")?.Certificate;
     const actual = String(certificate && certificate.Fingerprint || "")
       .replace(/:/g, "").toUpperCase();
-    process.exit(certificate && certificate.Status === "Enabled" && actual === process.argv[1] ? 0 : 1);
+    if (certificate?.Status !== "Enabled" || actual !== process.argv[1]) {
+      process.exitCode = 1;
+      return;
+    }
+    process.stdout.write(String(certificate.CertId || ""));
   } catch (_) {
     process.exit(1);
   }
@@ -91,23 +98,22 @@ process.stdin.on("end", () => {
 }
 
 wait_until_live() {
-  local expected_sha256=$1 expected_sha1=$2 attempt live
-  # OSS 边缘节点会逐步同步证书；控制面指纹一致且公网实际命中新证书后，
-  # 才确认本次部署成功。无需等待仍持有有效旧证书的每个边缘节点同步完毕。
-  for attempt in $(seq 1 60); do
+  local expected_sha256=$1 attempts=${2:-20} attempt live
+  # 公网域名已指向 CDN，此处验证 CDN 边缘证书和下载地址。
+  for attempt in $(seq 1 "$attempts"); do
     live="$(timeout 15 openssl s_client -connect "$DOMAIN:443" -servername "$DOMAIN" </dev/null 2>/dev/null \
       | openssl x509 -noout -fingerprint -sha256 2>/dev/null \
       | cut -d= -f2 | tr -d ':\r\n' | tr '[:lower:]' '[:upper:]' || true)"
-    if control_plane_matches "$expected_sha1" \
-      && [ -n "$live" ] && [ "$live" = "$expected_sha256" ] \
-      && curl -sSI --max-time 20 "$TEST_URL" >/dev/null; then
+    if [ "$live" = "$expected_sha256" ] \
+      && curl -fsSI --max-time 12 "$TEST_URL" >/dev/null; then
       return 0
     fi
-    sleep 10
+    if [ "$attempt" -lt "$attempts" ]; then sleep 10; fi
   done
   return 1
 }
 
+[ -x "$ALIYUN" ] || fail '找不到阿里云 CLI'
 [ -x "$OSSUTIL" ] || fail '找不到 ossutil'
 [ -s "$candidate_cert" ] || fail '找不到候选证书'
 [ -s "$candidate_key" ] || fail '找不到候选私钥'
@@ -117,22 +123,27 @@ validate_pair "$candidate_cert" "$candidate_key"
 candidate_fp="$(fingerprint "$candidate_cert")"
 candidate_sha1="$(fingerprint_sha1 "$candidate_cert")"
 candidate_xml="$WORK_DIR/candidate.xml"
-trap 'rm -f "$WORK_DIR/candidate.xml" "$WORK_DIR/rollback.xml"' EXIT
+trap 'rm -f "$WORK_DIR/candidate.xml"' EXIT
 
-echo '正在更新 OSS 自定义域名证书...'
-put_certificate "$candidate_cert" "$candidate_key" "$candidate_xml"
+if ! cert_id="$(oss_certificate_id "$candidate_sha1")"; then
+  echo '正在更新 OSS 自定义域名证书...'
+  put_certificate "$candidate_cert" "$candidate_key" "$candidate_xml"
+  for attempt in $(seq 1 12); do
+    if cert_id="$(oss_certificate_id "$candidate_sha1")"; then break; fi
+    sleep 5
+  done
+fi
+[[ "$cert_id" =~ ^[0-9]+-(cn-hangzhou|ap-southeast-1)$ ]] \
+  || fail 'OSS 控制面未返回可用于 CDN 的候选证书 ID'
 
-if ! wait_until_live "$candidate_fp" "$candidate_sha1"; then
-  if [ -s "$DEPLOYED_DIR/fullchain.pem" ] && [ -s "$DEPLOYED_DIR/private.key" ]; then
-    echo '新证书上线验证失败，正在恢复上一张已验证证书...' >&2
-    rollback_xml="$WORK_DIR/rollback.xml"
-    put_certificate "$DEPLOYED_DIR/fullchain.pem" "$DEPLOYED_DIR/private.key" "$rollback_xml" || true
-  fi
-  fail 'OSS 更新后未在规定时间内通过 HTTPS 验证'
+if ! wait_until_live "$candidate_fp" 1; then
+  "$ALIYUN" cdn SetCdnDomainSSLCertificate \
+    --profile "$PROFILE" --DomainName "$DOMAIN" --SSLProtocol on \
+    --CertType cas --CertId "${cert_id%%-*}" --CertRegion "${cert_id#*-}" >/dev/null \
+    || fail 'CDN 证书绑定失败；下次任务会重试'
+  wait_until_live "$candidate_fp" || fail 'CDN 尚未通过公网证书及 APK 下载地址验证；下次任务会重试'
 fi
 
-install -m 600 "$candidate_cert" "$DEPLOYED_DIR/fullchain.pem.new"
-install -m 600 "$candidate_key" "$DEPLOYED_DIR/private.key.new"
-mv -f "$DEPLOYED_DIR/fullchain.pem.new" "$DEPLOYED_DIR/fullchain.pem"
-mv -f "$DEPLOYED_DIR/private.key.new" "$DEPLOYED_DIR/private.key"
-echo "OSS 证书已生效，SHA-256 指纹: $candidate_fp"
+install -m 600 "$candidate_cert" "$DEPLOYED_DIR/cdn-verified-fullchain.pem.new"
+mv -f "$DEPLOYED_DIR/cdn-verified-fullchain.pem.new" "$DEPLOYED_DIR/cdn-verified-fullchain.pem"
+echo "OSS 和 CDN 证书均已通过验证，SHA-256 指纹: $candidate_fp"

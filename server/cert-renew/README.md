@@ -1,19 +1,14 @@
-# apk.ztransfer.top 证书自动续期
+# ZTransfer 下载与 API 证书自动续期
 
 ## 这是什么
 
-这是 `apk.ztransfer.top` 的 HTTPS 证书自动续期服务。
+这是 `apk.ztransfer.top` 和 `api.ztransfer.top` 的 HTTPS 证书自动续期服务。
 
-用户通过浏览器或 ZTransfer 访问香港 OSS 下载 APK 时，浏览器需要验证域名证书。证书过期后，
+用户通过浏览器或 ZTransfer 访问 CDN 下载 APK 时，浏览器需要验证域名证书。证书过期后，
 浏览器会提示连接不安全，甚至直接阻止下载。本服务会在证书进入续期窗口后自动完成申请、验证、
 部署和检查，正常情况下不需要人工续证。
 
-它只维护 HTTPS 证书，不负责以下工作：
-
-- 不上传、删除或重命名 APK；
-- 不决定哪个 APK 是最新版；
-- 不修改服务端返回的更新地址；
-- 不修改 ZTransfer App、官网或激活服务。
+下载证书部署到香港 OSS 和 CDN。API 证书部署到腾讯云上的授权服务，换证后验证健康检查和支付回调路由。
 
 本方案使用 Let’s Encrypt 签发的第三方证书，不消耗阿里云“个人测试证书（免费版）”额度。
 
@@ -23,7 +18,8 @@
 | --- | --- |
 | 下载域名 | `apk.ztransfer.top` |
 | OSS Bucket | 香港地域 `ztransfer-hk` |
-| 运行服务器 | 轻量应用服务器 `106.15.239.203` |
+| 续期服务器 | 腾讯云轻量 `122.51.32.193` |
+| 历史 OSS 续期服务器 | 阿里云轻量 `106.15.239.203` |
 | 服务器目录 | `/opt/ztransfer-cert-renew` |
 | RAM 用户 | `ztransfer-cert-renew` |
 | 阿里云 CLI profile | `ztransfer-` |
@@ -33,7 +29,7 @@
 | systemd timer | `ztransfer-cert-renew.timer` |
 | systemd service | `ztransfer-cert-renew.service` |
 
-首次自动签发和 OSS 部署完成于 2026-08-06。该日期只是部署记录，证书会持续自动更新。
+首次自动签发和 OSS 部署完成于 2026-08-06。腾讯云上原先用于 `www.au9999.net` 的 Certbot 定时器已停用，该域名的续期配置已移至 `/etc/letsencrypt/renewal-disabled/`。2026-12-03 已在腾讯云启用两个自有子域名的续期定时器，并验证首次签发和部署。
 
 ## 工作原理
 
@@ -52,19 +48,21 @@ deploy-oss.sh 校验证书、私钥和域名
     ↓
 ossutil 调用 OSS PutCname 更新 apk.ztransfer.top 的证书
     ↓
-核对 OSS 控制面指纹、公网证书指纹和 HTTPS 访问
+核对 OSS 控制面指纹并取得证书 ID
+    ↓
+用同一个证书 ID 更新 CDN HTTPS 绑定，验证公网证书指纹及 APK 地址
 ```
 
 具体保护逻辑：
 
 1. `acme.sh` 根据 CA 的续期窗口决定是否签发，不会每 6 小时申请一张证书。
-2. DNS 脚本只允许操作 `_acme-challenge.apk.ztransfer.top`，不会修改其他解析记录。
+2. 每个任务只创建和清理自己的 DNS 验证记录，分别是 `_acme-challenge.apk.ztransfer.top` 和 `_acme-challenge.api.ztransfer.top`。
 3. 部署前检查证书有效期、域名以及证书和私钥是否匹配。
-4. OSS 更新后同时核对控制面证书指纹和公网证书指纹。
-5. OSS 边缘节点可能短时间新旧证书并存；只要两张证书仍有效，下载不会中断。
-6. 新证书验证成功后才保存为已部署版本；失败时保留并尝试恢复上一张证书。
-7. 如果 CA 已签发成功但 OSS 部署失败，下一轮定时检查会继续部署该候选证书。
-8. 使用文件锁避免两个续期任务同时运行。
+4. OSS 控制面验证候选证书指纹后，复用其返回的证书 ID 绑定 CDN。
+5. CDN 边缘节点可能短时间新旧证书并存；只要两张证书仍有效，下载不会中断。
+6. OSS 和 CDN 都验证成功后才写入部署标记。
+7. 如果 CA 已签发成功但 OSS 或 CDN 部署失败，下一轮定时检查会继续部署该候选证书。
+8. 两个域名各自使用独立的 ACME 状态和文件锁，防止同一域名的任务重复运行。
 
 ## 项目文件
 
@@ -72,10 +70,12 @@ ossutil 调用 OSS PutCname 更新 apk.ztransfer.top 的证书
 | --- | --- |
 | `renew.sh` | 总入口，判断首次签发或常规续期，并处理待部署证书重试 |
 | `dns_ali_cli.sh` | acme.sh 的 AliDNS DNS-01 验证插件 |
-| `deploy-oss.sh` | 校验证书、更新 OSS、检查线上状态并处理回退 |
+| `deploy-oss.sh` | 校验证书、更新 OSS 和 CDN 并检查线上状态 |
+| `deploy-api.sh` | 校验 API 证书及私钥，切换证书并验证服务，失败时回退 |
 | `sync-ossutil-config.js` | 从阿里云 CLI profile 生成仅供 ossutil 使用的配置 |
 | `ztransfer-cert-renew.service` | systemd 一次性续期任务及安全隔离配置 |
 | `ztransfer-cert-renew.timer` | 每 6 小时触发一次检查 |
+| `ztransfer-api-cert-renew.service`、`ztransfer-api-cert-renew.timer` | 腾讯云 API 独立续期任务及定时器 |
 | `README.md` | 本文档 |
 
 仓库中不保存 AccessKey、证书私钥或 ossutil 认证配置。敏感数据只存在服务器上。
@@ -84,12 +84,12 @@ ossutil 调用 OSS PutCname 更新 apk.ztransfer.top 的证书
 
 ```text
 /opt/ztransfer-cert-renew/
-├── acme/             # acme.sh 3.1.4
+├── acme/             # acme.sh 3.1.7
 ├── bin/ossutil       # ossutil 2.3.0
 ├── acme-config/      # ACME 账号和续期状态
 ├── acme-certs/       # CA 签发的证书
 ├── candidate/        # 最新候选证书和私钥
-├── deployed/         # 上一份已验证部署的证书和私钥
+├── deployed/         # 已验证部署的证书标记及历史部署副本
 ├── work/             # 部署时的临时文件
 ├── ossutil.conf      # 运行时生成的 OSS 凭证配置
 └── 本目录中的脚本
@@ -142,10 +142,8 @@ openssl s_client -connect apk.ztransfer.top:443 -servername apk.ztransfer.top </
 
 ```bash
 curl -fsS --range 0-0 -o /dev/null \
-  https://apk.ztransfer.top/ZTransfer-1.57-test.apk && echo OK
+  https://apk.ztransfer.top/ZTransfer.apk && echo OK
 ```
-
-上面的 APK 文件名只是当前测试对象。正式包名称变化不会影响证书续期。
 
 ## 更换 RAM AccessKey
 
@@ -171,7 +169,7 @@ journalctl -u ztransfer-cert-renew.service -n 50 --no-pager
 
 ## RAM 最小权限
 
-RAM 用户只需要管理指定 DNS 验证记录和指定 Bucket 自定义域名证书。恢复环境时可使用以下策略，
+RAM 用户只需要管理指定 DNS 验证记录和指定 Bucket 自定义域名证书，以及指定 CDN 域名的 HTTPS 绑定。恢复环境时可使用以下策略，
 将 `<阿里云账号ID>` 替换为主账号 ID：
 
 ```json
@@ -198,6 +196,11 @@ RAM 用户只需要管理指定 DNS 验证记录和指定 Bucket 自定义域名
     },
     {
       "Effect": "Allow",
+      "Action": ["cdn:SetCdnDomainSSLCertificate"],
+      "Resource": "acs:cdn:*:<阿里云账号ID>:domain/apk.ztransfer.top"
+    },
+    {
+      "Effect": "Allow",
       "Action": [
         "yundun-cert:DescribeSSLCertificatePrivateKey",
         "yundun-cert:DescribeSSLCertificatePublicKeyDetail",
@@ -210,6 +213,39 @@ RAM 用户只需要管理指定 DNS 验证记录和指定 Bucket 自定义域名
 ```
 
 不要给该用户增加 OSS 对象上传、下载、覆盖或删除权限。
+
+## 部署到腾讯云
+
+APK 域名使用独立的 `ztransfer-cert-renew.timer`。先在目标主机安装阿里云 CLI、ossutil 和 acme.sh，再准备
+专用 RAM profile。若能访问历史主机，迁移原 ACME 账号、候选证书以及续期配置，避免额外签发。
+从空目录部署时由 `renew.sh` 首次签发证书。仅在独立续期任务验证成功后，再处理历史主机上的旧任务。
+
+## 升级已有续期服务器
+
+给 `ztransfer-cert-renew` 的现有 RAM 策略追加上面的 CDN 域名权限，保留其他权限。
+将更新后的 `renew.sh` 和 `deploy-oss.sh` 安装到服务器的 `/opt/ztransfer-cert-renew/`，
+保留现有 ACME 状态和候选证书。首次运行会用当前候选证书补齐 CDN 部署，无需强制申请证书。
+
+```bash
+systemctl start ztransfer-cert-renew.service
+journalctl -u ztransfer-cert-renew.service -n 100 --no-pager
+```
+
+看到 OSS 和 CDN 均通过验证后，检查定时器仍处于 active 状态。
+
+## API 证书
+
+`ztransfer-api-cert-renew.timer` 每 6 小时检查一次，复用现有 RAM profile 进行 API 子域名的 DNS 验证。
+API 的 ACME 状态和候选证书保存在 `/opt/ztransfer-cert-renew/api/`。
+授权服务的 TLS 配置读取 `/opt/ztransfer-api-tls/current/fullchain.pem`
+和 `/opt/ztransfer-api-tls/current/privkey.pem`。
+`current` 切到新证书后，部署脚本重启授权服务，核对证书指纹、健康检查和支付回调路由。
+验证失败时，脚本切回 `verified` 指向的上一张证书并重启服务。API 证书只签发 `api.ztransfer.top`。
+
+```bash
+systemctl list-timers 'ztransfer*cert-renew.timer' --all
+journalctl -u ztransfer-api-cert-renew.service -n 100 --no-pager
+```
 
 ## 停用和恢复
 
@@ -256,8 +292,13 @@ journalctl -u ztransfer-cert-renew.service -n 200 --no-pager
 
 ### 更新后偶尔仍看到旧证书
 
-OSS 边缘节点采用渐进同步，短时间命中新旧证书都可能发生。不要反复手工重新绑定证书，先等待传播。
+CDN 边缘节点采用渐进同步，短时间命中新旧证书都可能发生。不要反复手工重新绑定证书，先等待传播。
 部署脚本会核对 OSS 控制面和至少一个公网节点的新证书指纹。
+
+### CDN 更新失败
+
+检查 CLI profile 的 `cdn:SetCdnDomainSSLCertificate` 权限。OSS 绑定已完成时，
+重试会复用同一张证书的 ID，不会重复上传证书。
 
 ### APK 返回 NoSuchKey
 

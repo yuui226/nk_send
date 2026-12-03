@@ -4,9 +4,9 @@
 
 - Bucket：`ztransfer-hk`
 - 地域：香港 `cn-hongkong`
-- 发布 Endpoint：`https://apk.ztransfer.top`（已绑定本 Bucket 的自定义域名；ossutil 使用 `--addressing-style cname`）
-- 香港区域仍为 `cn-hongkong`。上传、凭证检查及同桶复制统一使用上述入口，避免原始 OSS 域名连接异常。
-- OSS 命令临时清除代理环境变量，显式使用 `--proxy env` 配合 `NO_PROXY=*` 直连，结束后恢复环境；连接超时 10 秒、读取超时 30 秒、失败重试 2 次。系统 TUN／透明代理不受环境变量控制。
+- 发布 Endpoint：`https://oss-cn-hongkong.aliyuncs.com`（ossutil 使用 `--addressing-style virtual`；公网下载通过 CDN 域名）
+- 上传、凭证检查和同桶复制统一使用香港区域 Endpoint。
+- 管理工具优先使用环境变量配置的代理，Mac 上还可读取系统代理。连接超时 10 秒，读取超时 30 秒，失败重试 2 次。系统 TUN 或透明代理可能独立于这些设置。
 - 自定义公网域名：`https://apk.ztransfer.top`
 - App 版本目录：`releases/`
 - 新用户固定对象：`ZTransfer.apk`
@@ -26,7 +26,7 @@ https://apk.ztransfer.top/releases/ZTransfer-v1.57-<SHA前12位>.apk
     App 更新专用；发布后永不覆盖，可以长期缓存。
 
 https://apk.ztransfer.top/ZTransfer.apk
-    官网和新用户专用；每次发布覆盖，禁止缓存旧版本。
+    官网和新用户专用。每次发布覆盖，OSS 的 CopyObject 事件触发 CDN 刷新。
 ```
 
 ## 2. RAM 最小权限
@@ -104,7 +104,7 @@ Mac 版保存在系统钥匙串中（服务名 `com.ztransfer.admin.oss-upload`�
 4. 上传不可变的 `releases/ZTransfer-v{versionName}-{SHA前12位}.apk`；
 5. 设置 APK Content-Type、公共读和一年不可变缓存；
 6. 再次确认服务端当前版本没有在上传期间变化；
-7. 由 OSS 在同桶内把版本对象复制为 `ZTransfer.apk`，设置为禁止缓存，不再从管理机重复上传；
+7. 由 OSS 在同桶内把版本对象复制为 `ZTransfer.apk`，保留源站禁止缓存的响应头，不再从管理机重复上传。OSS 域名管理通过 `CopyObject` 事件自动刷新固定下载 URL 的 CDN 缓存；
 8. 上传和复制成功后直接向服务端发布新版本信息，不再额外执行公网校验。
 
 如果任一步失败，管理工具不会继续提交服务端版本信息。跨 OSS 和业务服务不存在分布式事务；如果
@@ -122,6 +122,8 @@ https://apk.ztransfer.top/ZTransfer.apk
 
 管理工具“验证当前 OSS 下载”仍会从公网完整下载两个地址，深度验证 APK 的版本、签名、文件大小和
 SHA-256；该手动检查不属于每次发布的快速路径。
+
+CDN 缓存规则、自动刷新及故障处理见 [下载加速与证书运维手册](../docs/发布与运维/下载加速与证书运维手册.md)。
 
 ## 6. 不要做的事情
 

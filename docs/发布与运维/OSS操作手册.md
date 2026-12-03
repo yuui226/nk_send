@@ -9,7 +9,7 @@ ZTransfer 的正式 APK 统一发布到香港 OSS：
 | App 自动更新 | `https://apk.ztransfer.top/releases/ZTransfer-v<versionName>-<hash>.apk` |
 | 官网和新用户 | `https://apk.ztransfer.top/ZTransfer.apk` |
 
-用户下载不需要密码，不经过蓝奏云，安装包流量不经过业务服务器。
+用户通过阿里云全球 CDN 下载，香港 OSS 保存源文件。现网缓存、证书和故障回退见 [下载加速与证书运维手册](下载加速与证书运维手册.md)。
 
 ## 日常发布
 

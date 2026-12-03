@@ -1,6 +1,6 @@
 # App 更新系统
 
-本文档描述当前 App、服务端、Windows 管理工具和香港 OSS 的完整更新逻辑。
+本文档描述 App、服务端、发布管理工具、CDN 和香港 OSS 的更新逻辑。现网 DNS、缓存刷新与证书排障见 [下载加速与证书运维手册](下载加速与证书运维手册.md)。
 
 ## 1. 两类下载地址
 
@@ -16,7 +16,7 @@ https://apk.ztransfer.top/ZTransfer.apk
 
 - 版本地址发布后永不覆盖，App 可以稳定下载和重试。
 - 固定地址每次发布覆盖，用户永远使用同一个链接取得最新版。
-- 两者都由香港 OSS 直接传输，不经过业务服务器带宽。
+- 两个地址都由 CDN 分发，香港 OSS 提供源文件。
 - 当前版本以前的蓝奏云记录仅保留服务端兼容，不再用于发布新版本。
 
 ## 2. 组成
@@ -26,7 +26,7 @@ https://apk.ztransfer.top/ZTransfer.apk
 - 自动或手动检查更新；
 - 判断软更新和硬更新；
 - 用户确认后向服务端请求当前版本下载地址；
-- 直接从香港 OSS 下载 APK 并显示进度；
+- 从 CDN 下载 APK 并显示进度；
 - 预检 versionCode 后打开 Android 系统安装器；
 - 上报系统安装器成功拉起次数。
 
@@ -39,21 +39,21 @@ https://apk.ztransfer.top/ZTransfer.apk
 - 保存检查和安装器触发的聚合统计；
 - 兼容解析历史蓝奏云发布记录。
 
-### Windows 管理工具
+### 发布管理工具
 
 - 读取 APK 的包名、versionCode 和 versionName；
 - 计算文件大小和 SHA-256；
-- 上传并验证版本化 APK；
-- 覆盖并验证新用户固定 APK；
-- 验证全部通过后向服务端发布元数据；
+- 校验本地 APK 后，将版本对象上传到香港 OSS；
+- 在 OSS 内复制并覆盖新用户固定 APK，由 OSS 触发 CDN 刷新；
+- 对象上传和复制成功后向服务端发布元数据；
 - 修改软硬更新策略并查看统计。
 
 ### 香港 OSS
 
 - Bucket：`ztransfer-hk`；
 - 自定义域名：`apk.ztransfer.top`；
-- 传输 APK 文件并承担下载流量；
-- 访问日志可用于分析固定链接和实际对象请求。
+- 管理工具通过香港区域 Endpoint 上传，CDN 在缓存缺失时从 OSS 回源；
+- 下载用量查看 CDN 日志，回源和对象请求查看 OSS 日志。
 
 ## 3. 发布信息
 
@@ -92,7 +92,7 @@ https://apk.ztransfer.top/ZTransfer.apk
 版本对象已存在时保留原对象，不会覆盖历史文件。确认测试通过后再进入以下正式发布流程。
 
 1. 提高 App `versionCode` 并生成正式签名 APK。
-2. 双击 `server/激活码管理.bat`。
+2. 在 Mac 双击 `server/激活码管理.command`，在 Windows 双击 `server/激活码管理.bat`。
 3. 进入“App 更新管理”。
 4. 选择“发布新版本”并选择本地 APK。
 5. 填写更新说明并选择软更新或硬更新。
@@ -107,11 +107,10 @@ https://apk.ztransfer.top/ZTransfer.apk
 5. 上传 `releases/ZTransfer-v{versionName}-{SHA前12位}.apk`；
 6. 设置公共读、APK Content-Type 和不可变缓存；
 7. 再次确认服务端当前版本没有变化；
-8. 通过 OSS 同桶复制覆盖 `ZTransfer.apk`，设置禁止缓存；
+8. 通过 OSS 同桶复制覆盖 `ZTransfer.apk`，保留源站不缓存响应头，并触发 CDN 自动刷新；
 9. 上传和复制成功后调用 `/admin/update/publish` 更新服务端发布记录。
 
-上传后不再自动执行公网校验；手动“验证当前 OSS 下载”仍保留。上传工具配置见
-`server/OSS发布设置.md`。
+公网校验使用管理工具的「验证当前 OSS 下载」。固定地址仍返回旧版时，先核对 OSS 对象，再检查 CDN 刷新结果。 [管理工具 OSS 设置](../../server/OSS发布设置.md)
 
 ## 5. 软更新和硬更新
 
@@ -156,7 +155,7 @@ GET /v1/app/latest?currentVersionCode=26&currentVersionName=1.56
 
 3. 服务端确认 27 仍是当前发布版本；
 4. 服务端原样返回当前版本化 OSS URL；
-5. App 直接连接香港 OSS 下载到私有更新目录；
+5. App 从 CDN 下载到私有更新目录；
 6. 连接失败时重新领取一次地址并重试一次；
 7. 下载完成后预检 APK versionCode；
 8. 打开 Android 系统安装器；

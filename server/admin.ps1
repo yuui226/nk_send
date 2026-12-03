@@ -34,9 +34,8 @@ $TokenFile = Join-Path $PSScriptRoot "admin-token.txt"
 $MaxPriceFen = 10000000
 $OssBucket = "ztransfer-hk"
 $OssRegion = "cn-hongkong"
-# This custom domain is bound directly to ztransfer-hk (not a download-only CDN).
-# Use CNAME addressing so ossutil does not prepend the bucket name to this host.
-$OssEndpoint = "https://apk.ztransfer.top"
+# Uploads and server-side copies use the regional OSS endpoint.
+$OssEndpoint = "https://oss-cn-hongkong.aliyuncs.com"
 $OssPublicBaseUrl = "https://apk.ztransfer.top"
 $OssLatestObjectKey = "ZTransfer.apk"
 $ExpectedApkSignerSha256 = "388c6ea56aa0b3fc0cc78ab878285d6223763b822a55514b6eb267058829072b"
@@ -870,7 +869,7 @@ function Invoke-OssUtilAuthenticated($ossutil, $commandArgs) {
         $env:OSS_ACCESS_KEY_ID = $credential.AccessKeyId
         $env:OSS_ACCESS_KEY_SECRET = $credential.AccessKeySecret
         $networkArgs = @($commandArgs) + @(
-            '--addressing-style', 'cname', '--proxy', $(if ($proxy) { $proxy } else { 'env' }),
+            '--addressing-style', 'virtual', '--proxy', $(if ($proxy) { $proxy } else { 'env' }),
             '--connect-timeout', '10', '--read-timeout', '30', '--retry-times', '2'
         )
         & $ossutil @networkArgs | Out-Host

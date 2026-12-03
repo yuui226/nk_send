@@ -6,7 +6,7 @@ Remove-Item Env:ZT_SERVER, Env:ZT_SERVER_PIN -ErrorAction SilentlyContinue
 . (Join-Path $PSScriptRoot '../admin.ps1') -LibraryMode
 function Assert($condition, $message) { if (-not $condition) { throw $message } }
 Assert $AdminIsMac 'This test must run on macOS'
-Assert ($OssEndpoint -eq 'https://apk.ztransfer.top') 'OSS must use the bound custom domain'
+Assert ($OssEndpoint -eq 'https://oss-cn-hongkong.aliyuncs.com') 'OSS writes must use the regional endpoint'
 Assert ($CurlExecutable -eq '/usr/bin/curl') 'Mac curl selection'
 $testDir = Join-Path ([IO.Path]::GetTempPath()) ('zt-admin-mac-' + [guid]::NewGuid())
 New-Item -ItemType Directory $testDir | Out-Null
@@ -53,7 +53,7 @@ try {
         $global:LASTEXITCODE = 0
     }
     function Mock-OssUtil {
-        Assert ($args[[array]::IndexOf($args, '--addressing-style') + 1] -eq 'cname') 'CNAME addressing missing'
+        Assert ($args[[array]::IndexOf($args, '--addressing-style') + 1] -eq 'virtual') 'Virtual-host addressing missing'
         Assert ($args[[array]::IndexOf($args, '--proxy') + 1] -eq $(if ($script:ExpectedProxy) { $script:ExpectedProxy } else { 'env' })) 'Proxy selection incorrect'
         Assert ($args[[array]::IndexOf($args, '--retry-times') + 1] -eq '2') 'Bounded retry policy missing'
         Assert ($env:OSS_ACCESS_KEY_ID -eq 'fake-id') 'OSS access ID not passed'
