@@ -49,7 +49,7 @@ private fun GlassNavigationButton(
         shape = RoundedCornerShape(22.dp),
         contentPadding = PaddingValues(horizontal = 9.dp, vertical = 7.dp),
         enforceMinimumTouchTarget = false,
-        modifier = modifier.size(width = 40.dp, height = 36.dp),
+        modifier = modifier.size(width = 40.dp, height = AppToolbarButtonHeight),
     ) {
         Icon(
             icon,

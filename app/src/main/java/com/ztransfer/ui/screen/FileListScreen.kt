@@ -3,10 +3,8 @@ package com.ztransfer.ui.screen
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 
-import com.ztransfer.ui.util.landscapeCutoutInsets
-import com.ztransfer.ui.util.LandscapeCutoutEdge
-import com.ztransfer.ui.util.landscapeListInsets
-import com.ztransfer.ui.util.landscapeSideCutout
+import com.ztransfer.ui.util.landscapeControlInsets
+import com.ztransfer.ui.util.landscapeLeftCutout
 import com.ztransfer.ui.util.navigationControls
 import com.ztransfer.ui.util.navigationControlsPadding
 import com.ztransfer.util.HistogramMode
@@ -75,6 +73,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -132,6 +131,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -227,6 +227,63 @@ private class VisibleItemBoundsRegistry<K> {
             if (include(key)) value.validBoundsInRoot()?.let { put(key, it) }
         }
     }
+}
+
+private suspend fun prepareFileListPreviewReturn(
+    previewed: PhotoPreviewItem,
+    groups: List<FileGroup>,
+    collapsedDates: Map<String, Boolean>,
+    collapseBurstPhotos: Boolean,
+    burstIdByHandle: Map<Int, String>,
+    expandedBurstCollections: MutableMap<String, Boolean>,
+    gridState: LazyGridState,
+    columns: Int,
+    density: Density,
+    photoBounds: VisibleItemBoundsRegistry<Int>,
+    burstBounds: VisibleItemBoundsRegistry<String>,
+): PreviewReturnTarget? {
+    val item = when (previewed) {
+        is PhotoPreviewItem.Photo -> {
+            val file = withContext(Dispatchers.Default) {
+                groups.asSequence().flatMap { it.files.asSequence() }
+                    .firstOrNull { matchesPublishedPreviewPhotoDeleteTarget(previewed.file, it) }
+            } ?: return null
+            val burstId = burstIdByHandle[file.handle]
+            // A single photo needs its own card even if its collection was folded during preview.
+            if (collapseBurstPhotos && burstId != null && expandedBurstCollections[burstId] != true) {
+                expandedBurstCollections[burstId] = true
+                withFrameNanos { }
+            }
+            ThumbnailGridItem.Photo(file)
+        }
+        is PhotoPreviewItem.BurstCollection -> ThumbnailGridItem.BurstCollection(previewed.id, previewed.files)
+    }
+    if (gridState.layoutInfo.visibleItemsInfo.none { it.key == item.key }) {
+        val collapsed = collapsedDates.filterValues { it }.keys
+        val expanded = expandedBurstCollections.keys.toSet()
+        val index = withContext(Dispatchers.Default) {
+            thumbnailGridIndexForKey(groups, collapsed, burstIdByHandle, collapseBurstPhotos, expanded, item.key)
+        } ?: return null
+        val current = gridState.firstVisibleItemIndex
+        val runway = columns.coerceIn(1, 8) * 3
+        // Pre-position distant rows behind the preview, then scroll the last few rows smoothly.
+        if (abs(index - current) > runway * 2) {
+            gridState.scrollToItem(if (index > current) (index - runway).coerceAtLeast(0) else index + runway)
+            withFrameNanos { }
+        }
+        gridState.animateScrollToItem(index, -with(density) { 88.dp.roundToPx() })
+    }
+    withFrameNanos { }
+    if (gridState.layoutInfo.visibleItemsInfo.none { it.key == item.key }) return null
+    val bounds = when (item) {
+        is ThumbnailGridItem.Photo -> photoBounds[item.file.handle]?.let { visible ->
+            PreviewAnchorBounds(photoBounds.fullBounds(item.file.handle) ?: visible, visible)
+        }
+        is ThumbnailGridItem.BurstCollection -> burstBounds[item.id]?.let { visible ->
+            PreviewAnchorBounds(burstBounds.fullBounds(item.id) ?: visible, visible)
+        }
+    } ?: return null
+    return PreviewReturnTarget(item.key, bounds)
 }
 
 /** 只从当前真实可见的普通格位或折叠合集格位选择自动入队动画起点。 */
@@ -518,8 +575,9 @@ internal fun queueExecutionControl(
 
 /** 队列入口收起为普通按钮时使用固定材质种子，保证木纹/金属微纹在重组后保持一致。 */
 private const val QUEUE_ENTRY_BUTTON_TEXTURE_SEED = 0x2A71E001
+internal val AlbumQueueEndPadding = 12.dp
 private const val REMOTE_BUSY_VISUAL_DELAY_MS = 180L
-private val FileGridSidePadding = 12.dp
+private val FileGridSidePadding = AppContentGutter
 private val THUMBNAIL_THEME_BORDER_WIDTH = 0.75.dp
 private val TOP_BAR_COMPACT_BUTTON_MIN_WIDTH = 40.dp
 
@@ -529,7 +587,7 @@ private val TOP_BAR_COMPACT_BUTTON_MIN_WIDTH = 40.dp
 // 主筛选与日期编辑共用宽度：标准内容宽 272dp，类型最多五列，标记三列。
 // 评级右侧固定容纳五颗星，左侧吸收窄屏差额；开关和切页都不改变面板宽度。
 private val FILTER_PANEL_MAX_WIDTH = 300.dp
-private val FILTER_PANEL_SCREEN_MARGIN = 12.dp
+private val FILTER_PANEL_SCREEN_MARGIN = AppContentGutter
 private val FILTER_PANEL_CONTENT_PADDING = 14.dp
 private val FILTER_CONTROL_GAP = 8.dp
 private val FILTER_COMPACT_CONTROL_HEIGHT = 34.dp
@@ -651,7 +709,7 @@ fun FileListScreen(
     var showSettings by remember { mutableStateOf(false) }
     var transferDirectoryAttention by remember { mutableStateOf(false) }
     // 双 Z 标按钮在根坐标系中的边界：设置面板贴其下缘展开（下拉弹窗），并以其中心为动画原点。
-    val zAnchor = remember { arrayOfNulls<Rect>(1) }
+    var zAnchor by remember { mutableStateOf<Rect?>(null) }
     // 高级版烟花彩蛋：设置面板里的"高级版"徽标点击时在本页放烟花（与连接页共用实现）。
     val fireworks = rememberFireworksState()
     // "整组吸入"动画：飞行中的卡片摞可并发多摞；终点、押扣和胶囊接住回弹
@@ -679,9 +737,7 @@ fun FileListScreen(
     val burstBoundsRegistry = remember { VisibleItemBoundsRegistry<String>() }
     // 类型筛选下拉：开关 + 筛选按钮在根坐标系中的边界（面板贴其下缘展开）。
     var showFilter by remember { mutableStateOf(false) }
-    val filterAnchor = remember { arrayOfNulls<Rect>(1) }
-    // 弹出时冻结点击瞬间的有效坐标；顶栏随后因信号胶囊等重排也不再拖着面板跳动。
-    var openedFilterAnchor by remember { mutableStateOf<Rect?>(null) }
+    var filterAnchor by remember { mutableStateOf<Rect?>(null) }
     // 网格滚动状态提升到页面层供回顶按钮使用，但不能跨“列表被连接流程清空”保留。
     // 用空/非空作为状态槽身份：新连接的第一批照片会自然拿到全新的 0 位置状态；
     // 普通重组、继续分批加载以及离开子页面再返回都仍复用当前状态。
@@ -843,7 +899,7 @@ fun FileListScreen(
         }
     }
     val topInset = metrics.topBarTopPadding(0.dp)
-    val listInsets = landscapeListInsets()
+    val listInsets = landscapeControlInsets()
     val sidePadding = listInsets.asPaddingValues()
     val layoutDirection = LocalLayoutDirection.current
     val bottomInset = WindowInsets.navigationControls.asPaddingValues().calculateBottomPadding()
@@ -1176,7 +1232,7 @@ fun FileListScreen(
     var previewAnchorClip by remember { mutableStateOf<Rect?>(null) }
     var previewSourceAtOpen by remember { mutableStateOf<Any?>(null) }
     var previewBuildJob by remember { mutableStateOf<Job?>(null) }
-    var previewReturnHandle by remember { mutableStateOf<Int?>(null) }
+    var previewReturnKey by remember { mutableStateOf<Any?>(null) }
     var previewReturnNonce by remember { mutableStateOf(0) }
     // 预览会话固定为打开瞬间的展示模型。“未传输”激活时，当前照片在
     // 后台传完会从网格派生列表移除；若预览仍直接引用实时模型，固定下标会
@@ -1391,84 +1447,21 @@ fun FileListScreen(
             true
         }
 
-    // 关闭预览前把当前照片放回视野。很远时先在全黑预览层后无感预定位到相邻几行，
-    // 再走 LazyGrid 自身的短程平滑滚动；这样不会让框架为性能做的长距离跳段暴露出来。
-    val preparePreviewDismissTarget: suspend (NikonCamera.FileInfo) -> PreviewAnchorBounds? =
-        prepare@{ previewed ->
-            val groupsSnapshot = groups
-            val file = withContext(Dispatchers.Default) {
-                groupsSnapshot.asSequence().flatMap { it.files.asSequence() }
-                    .firstOrNull { matchesPublishedPreviewPhotoDeleteTarget(previewed, it) }
-            }
-            // 预览期间可能因“未传输”等筛选条件自动移出当前照片。此时既不乱滚，
-            // 也不为了一个已不可见目标擅自展开连拍合集，直接使用原地淡出。
-            if (file == null) return@prepare null
-
-            // 当前照片若来自折叠连拍，底层只有合集封面、没有 A 自己的格子。先在黑幕下
-            // 展开该合集，确保后续缩回和双脉冲都落在 A，而不是误指合集封面。
-            val returnBurstId = burstIdByHandle[file.handle]
-            if (transferState.collapseBurstPhotos && returnBurstId != null &&
-                expandedBurstCollections[returnBurstId] != true
-            ) {
-                expandedBurstCollections[returnBurstId] = true
-                withFrameNanos { }
-            }
-            val alreadyVisible = gridState.layoutInfo.visibleItemsInfo.any {
-                it.key == file.handle
-            }
-            if (!alreadyVisible) {
-                // 只在关闭时计算一次，且把可能有几千项的纯模型扫描移出主线程。
-                val collapsedSnapshot = collapsedDates.filterValues { it }.keys
-                val burstIdsSnapshot = expandedBurstCollections.keys.toSet()
-                val collapseBursts = transferState.collapseBurstPhotos
-                val target = withContext(Dispatchers.Default) {
-                    var lazyIndex = 0
-                    var found: Int? = null
-                    for (group in groupsSnapshot) {
-                        lazyIndex += 1 // 日期标题
-                        if (group.date in collapsedSnapshot) continue
-                        val groupItems = buildThumbnailGridItems(
-                            files = group.files,
-                            burstIdByHandle = burstIdByHandle,
-                            collapseBurstPhotos = collapseBursts,
-                            expandedBurstIds = burstIdsSnapshot,
-                        )
-                        for (item in groupItems) {
-                            if (item is ThumbnailGridItem.Photo && item.file.handle == file.handle) {
-                                found = lazyIndex
-                                break
-                            }
-                            lazyIndex += 1
-                        }
-                        if (found != null) break
-                    }
-                    found
-                }
-                target ?: return@prepare null
-                val current = gridState.firstVisibleItemIndex
-                val runway = effectiveColumns.coerceIn(1, 8) * 3
-                if (abs(target - current) > runway * 2) {
-                    val nearby = if (target > current) {
-                        (target - runway).coerceAtLeast(0)
-                    } else {
-                        target + runway
-                    }
-                    gridState.scrollToItem(nearby)
-                    withFrameNanos { }
-                }
-                // 目标最终停在顶栏下方一段舒适留白处，而非生硬贴住屏幕顶边。
-                gridState.animateScrollToItem(
-                    index = target,
-                    scrollOffset = -with(previewDensity) { 88.dp.roundToPx() },
-                )
-                withFrameNanos { }
-            }
-            // 等一帧让目标格子登记布局坐标，再按当前位置求边界；找不到就原地淡出。
-            withFrameNanos { }
-            cellBoundsRegistry[file.handle]?.let { visible ->
-                PreviewAnchorBounds(cellBoundsRegistry.fullBounds(file.handle) ?: visible, visible)
-            }
-        }
+    val preparePreviewDismissTarget: suspend (PhotoPreviewItem) -> PreviewReturnTarget? = { previewed ->
+        prepareFileListPreviewReturn(
+            previewed = previewed,
+            groups = groups,
+            collapsedDates = collapsedDates,
+            collapseBurstPhotos = transferState.collapseBurstPhotos,
+            burstIdByHandle = burstIdByHandle,
+            expandedBurstCollections = expandedBurstCollections,
+            gridState = gridState,
+            columns = effectiveColumns,
+            density = previewDensity,
+            photoBounds = cellBoundsRegistry,
+            burstBounds = burstBoundsRegistry,
+        )
+    }
 
     // 根需不透明底色：与队列页左右滑动转场期间两页同屏层叠，透明根会让底层页面透出。
     // 与 Scaffold 共用全局背景刷（浅色纯色/深色微渐变）。
@@ -1596,7 +1589,7 @@ fun FileListScreen(
                     exportReflowActive = exportReflowActive,
                     cameraCatalogReflowActive = cameraCatalogReflowActive,
                     cameraCatalogAffectedDates = cameraCatalogAffectedDates,
-                    returnFocusHandle = previewReturnHandle,
+                    returnFocusKey = previewReturnKey,
                     returnFocusNonce = previewReturnNonce,
                     onExportExitFinished = { handle ->
                         if (handle in exitingExportHandles) {
@@ -1618,7 +1611,6 @@ fun FileListScreen(
                     hideMessage = filterRatingEnabled && filterRating != null && ratingScan.loading,
                     onClearFilters = {
                         showFilter = false
-                        openedFilterAnchor = null
                         transferViewModel.clearFilters()
                     },
                 )
@@ -1692,23 +1684,13 @@ fun FileListScreen(
             cameraViewModel = cameraViewModel,
             signalPulse = signalPulse,
             filterActive = filterActive,
-            zAnchor = zAnchor,
-            filterAnchor = filterAnchor,
+            onSettingsAnchorChanged = { zAnchor = it },
+            onFilterAnchorChanged = { filterAnchor = it },
             onOpenSettings = {
                 transferDirectoryAttention = false
                 showSettings = true
             },
-            onToggleFilter = {
-                if (showFilter) {
-                    showFilter = false
-                    openedFilterAnchor = null
-                } else {
-                    filterAnchor[0]?.let { measuredAnchor ->
-                        openedFilterAnchor = measuredAnchor
-                        showFilter = true
-                    }
-                }
-            },
+            onOpenFilter = { showFilter = true },
         )
 
         // ---------- "整组吸入"动画层：一摞卡片残影沿弧线飞向队列胶囊，到达即触发胶囊弹跳 ----------
@@ -1730,9 +1712,9 @@ fun FileListScreen(
         }
 
         // ---------- 类型/标记筛选浮层：从筛选按钮变形弹出、关闭缩回按钮（见 FilterOverlay）----------
-        openedFilterAnchor?.takeIf { showFilter }?.let { frozenAnchor ->
+        if (showFilter) {
             FilterOverlay(
-                anchorBounds = frozenAnchor,
+                anchorBounds = filterAnchor,
                 availableExts = availableExts,
                 current = filterCriteria,
                 ratingProgress = ratingScan,
@@ -1758,10 +1740,7 @@ fun FileListScreen(
                     )
                 },
                 onReset = transferViewModel::clearFilters,
-                onDismiss = {
-                    showFilter = false
-                    openedFilterAnchor = null
-                }
+                onDismiss = { showFilter = false },
             )
         }
 
@@ -1776,7 +1755,7 @@ fun FileListScreen(
                 effectPreviewExif = state.effectPreviewExif,
                 requestTransferDirectoryAttention = transferDirectoryAttention,
                 onEffectPreviewRequested = cameraViewModel::requestEffectPreview,
-                anchorBounds = zAnchor[0],
+                anchorBounds = zAnchor,
                 onDismiss = {
                     showSettings = false
                     transferDirectoryAttention = false
@@ -1836,20 +1815,18 @@ fun FileListScreen(
                             if (expanded) expandedBurstCollections[id] = true
                             else expandedBurstCollections.remove(id)
                         },
-                        onDismiss = { session, returnFile ->
+                        onDismiss = { session, returnTarget ->
                             if (session == previewSessionId) {
                                 updatePreviewIndex(null)
                                 previewItems = emptyList()
                                 previewSourceAtOpen = null
-                                returnFile?.let { file ->
+                                returnTarget?.let { target ->
                                     val nonce = previewReturnNonce + 1
                                     previewReturnNonce = nonce
-                                    previewReturnHandle = state.files.firstOrNull {
-                                        matchesPublishedPreviewPhotoDeleteTarget(file, it)
-                                    }?.handle
+                                    previewReturnKey = target.gridKey
                                     scrollScope.launch {
                                         delay(760)
-                                        if (previewReturnNonce == nonce) previewReturnHandle = null
+                                        if (previewReturnNonce == nonce) previewReturnKey = null
                                     }
                                 }
                             }
@@ -1903,7 +1880,7 @@ private fun FileListFilterEmptyState(
 ) {
     val colors = AppTheme.colors
     Box(
-        modifier = Modifier.fillMaxSize().windowInsetsPadding(landscapeListInsets()),
+        modifier = Modifier.fillMaxSize().windowInsetsPadding(landscapeControlInsets()),
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -2024,17 +2001,17 @@ private fun FileListTopBar(
     cameraViewModel: CameraViewModel,
     signalPulse: Int,
     filterActive: Boolean,
-    zAnchor: Array<Rect?>,
-    filterAnchor: Array<Rect?>,
+    onSettingsAnchorChanged: (Rect) -> Unit,
+    onFilterAnchorChanged: (Rect) -> Unit,
     onOpenSettings: () -> Unit,
-    onToggleFilter: () -> Unit,
+    onOpenFilter: () -> Unit,
 ) {
     val colors = AppTheme.colors
     val metrics = LocalAdaptiveLayoutMetrics.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .windowInsetsPadding(landscapeListInsets())
+            .windowInsetsPadding(landscapeControlInsets())
             .graphicsLayer {
                 compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
                 alpha = topControlsAlpha()
@@ -2072,8 +2049,8 @@ private fun FileListTopBar(
                     enforceMinimumTouchTarget = false,
                     materialContentColor = colors.accentYellow,
                     modifier = Modifier
-                        .height(36.dp)
-                        .onGloballyPositioned { if (it.isAttached) zAnchor[0] = it.boundsInRoot() }
+                        .height(AppToolbarButtonHeight)
+                        .onGloballyPositioned { if (it.isAttached) onSettingsAnchorChanged(it.boundsInRoot()) }
                 ) {
                     ZMark(modifier = Modifier.height(20.dp))
                 }
@@ -2115,7 +2092,7 @@ private fun FileListTopBar(
                     label = "filterMarkFill",
                 )
                 GlassButton(
-                    onClick = onToggleFilter,
+                    onClick = onOpenFilter,
                     shape = RoundedCornerShape(22.dp),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     enforceMinimumTouchTarget = false,
@@ -2124,9 +2101,9 @@ private fun FileListTopBar(
                     activeOutline = true,
                     materialContentColor = filterMarkColor,
                     modifier = Modifier
-                        .height(36.dp)
+                        .height(AppToolbarButtonHeight)
                         .widthIn(min = TOP_BAR_COMPACT_BUTTON_MIN_WIDTH)
-                        .onGloballyPositioned { if (it.isAttached) filterAnchor[0] = it.boundsInRoot() }
+                        .onGloballyPositioned { if (it.isAttached) onFilterAnchorChanged(it.boundsInRoot()) }
                 ) {
                     FilterMark(
                         modifier = Modifier.size(19.dp),
@@ -2235,13 +2212,13 @@ private class FileListPreviewHostParams(
     val onTransferFromPreview: (NikonCamera.FileInfo) -> Boolean,
     val onTransferBurstPreview: (List<NikonCamera.FileInfo>) -> Boolean,
     val canonicalRow: (NikonCamera.FileInfo) -> NikonCamera.FileInfo,
-    val prepareDismissTarget: suspend (NikonCamera.FileInfo) -> PreviewAnchorBounds?,
+    val prepareDismissTarget: suspend (PhotoPreviewItem) -> PreviewReturnTarget?,
     val isSessionActive: (Long) -> Boolean,
     val showHint: (String) -> Unit,
     val notConnectedHint: String,
     val onRequestTransferDirectory: () -> Unit,
     val onBurstExpandedChange: (String, Boolean) -> Unit,
-    val onDismiss: (Long, NikonCamera.FileInfo?) -> Unit,
+    val onDismiss: (Long, PreviewReturnTarget?) -> Unit,
 )
 
 /** Keep preview overlay wiring out of the large photo-list composition for ART verification. */
@@ -2382,7 +2359,7 @@ private fun FileListPreviewOverlayHost(params: FileListPreviewHostParams) {
             onRotationChanged = transferViewModel::setPreviewRotationQuarterTurns,
             onHistogramModeChanged = transferViewModel::setPreviewHistogramMode,
             prepareDismissTarget = params.prepareDismissTarget,
-            onDismiss = { returnFile -> params.onDismiss(openedSession, returnFile) },
+            onDismiss = { returnTarget -> params.onDismiss(openedSession, returnTarget) },
         )
     }
 }
@@ -2397,7 +2374,7 @@ private fun FileListEmptyState(
 ) {
     val colors = AppTheme.colors
     Box(
-        modifier = Modifier.fillMaxSize().windowInsetsPadding(landscapeListInsets()),
+        modifier = Modifier.fillMaxSize().windowInsetsPadding(landscapeControlInsets()),
         contentAlignment = Alignment.Center,
     ) {
         Column(
@@ -2536,7 +2513,7 @@ private fun BoxScope.FileListRemoteEntry(
     Box(
         modifier = Modifier
             .align(AbsoluteAlignment.BottomLeft)
-            .then(if (dock == null) Modifier.windowInsetsPadding(landscapeCutoutInsets()) else Modifier)
+            .then(if (dock == null) Modifier.windowInsetsPadding(landscapeControlInsets()) else Modifier)
             .navigationControlsPadding()
             .padding(bottom = dock?.bottomPadding ?: 40.dp)
             .size(width = introButtonWidth + (dock?.expandedOffset ?: 20.dp) + 4.dp, height = 56.dp),
@@ -2642,7 +2619,7 @@ private data class RemoteEntryCutoutDock(
 
 @Composable
 private fun remoteEntryCutoutDock(): RemoteEntryCutoutDock? {
-    val cutout = landscapeSideCutout(LandscapeCutoutEdge.LEFT) ?: return null
+    val cutout = landscapeLeftCutout() ?: return null
     val bounds = cutout.bounds ?: return null
     val layoutDirection = LocalLayoutDirection.current
     val density = LocalDensity.current
@@ -2985,7 +2962,7 @@ fun QueuePill(
             layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
         }
     } else Modifier
-    val pillModifier = modifier.height(36.dp).then(widthModifier).graphicsLayer {
+    val pillModifier = modifier.height(AppToolbarButtonHeight).then(widthModifier).graphicsLayer {
         // Normal data-driven changes stay opaque; only the final few pixels fade at zero.
         alpha = if (firstMeasure && visible) 1f else
             (widthAnim.value / with(density) { 8.dp.toPx() }).coerceIn(0f, 1f)
@@ -3471,7 +3448,7 @@ fun SignalPill(
         enforceMinimumTouchTarget = false,
         // 顶栏按钮统一 36dp 高；信号条内容 15dp，在按钮内垂直居中。
         modifier = Modifier
-            .height(36.dp)
+            .height(AppToolbarButtonHeight)
             // 收起状态与筛选按钮共用 40dp 宽度基线；展开的 dBm 文本仍可自然增宽。
             .widthIn(min = TOP_BAR_COMPACT_BUTTON_MIN_WIDTH)
             .graphicsLayer {
@@ -3764,6 +3741,26 @@ internal fun buildThumbnailGridItems(
     return result
 }
 
+internal fun thumbnailGridIndexForKey(
+    groups: List<FileGroup>,
+    collapsedDates: Set<String>,
+    burstIdByHandle: Map<Int, String>,
+    collapseBurstPhotos: Boolean,
+    expandedBurstIds: Set<String>,
+    key: Any,
+): Int? {
+    var index = 0
+    for (group in groups) {
+        index++ // Date header
+        if (group.date in collapsedDates) continue
+        val items = buildThumbnailGridItems(group.files, burstIdByHandle, collapseBurstPhotos, expandedBurstIds)
+        val offset = items.indexOfFirst { it.key == key }
+        if (offset >= 0) return index + offset
+        index += items.size
+    }
+    return null
+}
+
 /** Keeps an expanded burst expanded when camera-side deletion changes its derived collection id. */
 internal fun reconciledExpandedBurstIds(
     previousGroups: List<BurstPhotoGroup>,
@@ -3800,7 +3797,7 @@ private class ThumbnailGridTransitionState(
     val exportReflowActive: Boolean = false,
     val cameraCatalogReflowActive: Boolean = false,
     val cameraCatalogAffectedDates: Set<String> = emptySet(),
-    val returnFocusHandle: Int? = null,
+    val returnFocusKey: Any? = null,
     val returnFocusNonce: Int = 0,
     val onExportExitFinished: (Int) -> Unit = {},
 )
@@ -3845,7 +3842,7 @@ private fun ThumbnailGrid(
     val exportReflowActive = transition.exportReflowActive
     val cameraCatalogReflowActive = transition.cameraCatalogReflowActive
     val cameraCatalogAffectedDates = transition.cameraCatalogAffectedDates
-    val returnFocusHandle = transition.returnFocusHandle
+    val returnFocusKey = transition.returnFocusKey
     val returnFocusNonce = transition.returnFocusNonce
     val onExportExitFinished = transition.onExportExitFinished
     val colors = AppTheme.colors
@@ -4147,6 +4144,7 @@ private fun ThumbnailGrid(
                                         if (coordinates == null) burstBoundsRegistry.remove(item.id)
                                         else burstBoundsRegistry[item.id] = coordinates
                                     },
+                                    returnFocusNonce = returnFocusNonce.takeIf { returnFocusKey == item.key },
                                     modifier = Modifier.fillMaxSize().graphicsLayer { alpha = firstBatchAlpha() }
                                 )
                             }
@@ -4197,9 +4195,7 @@ private fun ThumbnailGrid(
                                     else (index.coerceAtMost(18) * 15).toLong(),
                                     revealKey = filterRevealTick,
                                     exiting = file.handle in exitingExportHandles,
-                                    returnFocusNonce = returnFocusNonce.takeIf {
-                                        returnFocusHandle == file.handle
-                                    },
+                                    returnFocusNonce = returnFocusNonce.takeIf { returnFocusKey == item.key },
                                     onExitFinished = onExportExitFinished,
                                     modifier = Modifier.fillMaxSize()
                                 )
@@ -4229,10 +4225,12 @@ private fun BurstCollectionCell(
     onToggle: () -> Unit,
     onPreviewFirst: (Rect) -> Unit,
     onCoordinatesChanged: (LayoutCoordinates?) -> Unit,
+    returnFocusNonce: Int? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = AppTheme.colors
     val a11y = stringResource(R.string.burst_collection_a11y, files.size)
+    val returnFocusPulse = rememberPreviewReturnPulse(collectionId, returnFocusNonce)
     // Store layout references; root bounds are needed only for a click/long press or queue flight.
     val plusCoordinatesRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
     val collectionCoordinatesRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
@@ -4251,6 +4249,11 @@ private fun BurstCollectionCell(
 
     BoxWithConstraints(
         modifier = modifier
+            .graphicsLayer {
+                val scale = 1f + 0.055f * returnFocusPulse.value
+                scaleX = scale
+                scaleY = scale
+            }
             .onGloballyPositioned {
                 collectionCoordinatesRef[0] = it
                 latestOnCoordinatesChanged(it)
@@ -4338,6 +4341,16 @@ private fun BurstCollectionCell(
                 )
         )
 
+        if (returnFocusNonce != null) {
+            Box(
+                Modifier.fillMaxSize(0.86f)
+                    .align(Alignment.Center)
+                    .offset(y = 1.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .previewReturnFlash(returnFocusPulse),
+            )
+        }
+
         // 图片区域仅响应长按；普通轻触仍不做任何事。按钮后绘制在更高层，
         // 因而左下入队和右下展开不会被这层手势抢占。
         Box(
@@ -4416,6 +4429,24 @@ private fun BurstCollectionCell(
         }
     }
 }
+
+@Composable
+private fun rememberPreviewReturnPulse(key: Any, nonce: Int?): State<Float> {
+    val pulse = remember(key, nonce) { Animatable(0f) }
+    if (nonce != null) {
+        LaunchedEffect(pulse) {
+            repeat(2) {
+                pulse.animateTo(1f, tween(110, easing = FastOutSlowInEasing))
+                pulse.animateTo(0f, tween(155, easing = FastOutSlowInEasing))
+                delay(35)
+            }
+        }
+    }
+    return pulse.asState()
+}
+
+private fun Modifier.previewReturnFlash(pulse: State<Float>): Modifier =
+    graphicsLayer { alpha = pulse.value * 0.11f }.background(Color.White)
 
 @Composable
 internal fun BurstStackPhoto(
@@ -4520,7 +4551,7 @@ private fun ThumbnailCell(
     // 仅当前完成传输的格子缩小淡出。动画结束后父层才把它加入过滤集合，
     // 因而 LazyGrid 有完整的旧、 新位置可用于其余条目的补位动画。
     val exitProgress = remember(file.handle) { Animatable(1f) }
-    val returnFocusPulse = remember(file.handle) { Animatable(0f) }
+    val returnFocusPulse = rememberPreviewReturnPulse(file.handle, returnFocusNonce)
     val latestOnExitFinished by rememberUpdatedState(onExitFinished)
     LaunchedEffect(exiting) {
         if (exiting) {
@@ -4547,17 +4578,6 @@ private fun ThumbnailCell(
             cellBoundsRegistry.remove(file.handle)
         }
     }
-    if (returnFocusNonce != null) {
-        LaunchedEffect(returnFocusNonce) {
-            returnFocusPulse.snapTo(0f)
-            repeat(2) {
-                returnFocusPulse.animateTo(1f, tween(110, easing = FastOutSlowInEasing))
-                returnFocusPulse.animateTo(0f, tween(155, easing = FastOutSlowInEasing))
-                delay(35)
-            }
-        }
-    }
-
     val thumbnailShape = RoundedCornerShape(8.dp)
     val thumbnailBorderWidth = if (inExpandedBurstCollection) 1.dp else THUMBNAIL_THEME_BORDER_WIDTH
     val thumbnailBorderColor = if (inExpandedBurstCollection) {
@@ -4758,8 +4778,7 @@ private fun ThumbnailCell(
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .graphicsLayer { alpha = returnFocusPulse.value * 0.11f }
-                    .background(Color.White)
+                    .previewReturnFlash(returnFocusPulse)
             )
         }
     }
@@ -4949,7 +4968,7 @@ internal fun allowGridRemoteThumbnails(previewOpen: Boolean): Boolean = !preview
  */
 @Composable
 private fun FilterOverlay(
-    anchorBounds: Rect,
+    anchorBounds: Rect?,
     availableExts: List<String>,
     current: PhotoFilterCriteria,
     ratingProgress: PhotoRatingScan,
@@ -4968,10 +4987,21 @@ private fun FilterOverlay(
     var ratingTipAnchor by remember { mutableStateOf<Rect?>(null) }
     var editingDate by remember { mutableStateOf(false) }
     val metrics = LocalAdaptiveLayoutMetrics.current
-    // 顶边贴按钮下缘 + 8dp；筛选窗左右居中，避免锚点靠右时面板贴边。
-    val panelTop = with(density) { anchorBounds.bottom.toDp() } + 8.dp
-    val panelMaxHeight = (metrics.height - panelTop - 20.dp)
-        .coerceAtLeast(100.dp)
+    val anchor = anchorBounds?.takeUnless { it.isEmpty }
+    val buttonBottom = anchor?.let { with(density) { it.bottom.toDp() } }
+        ?: metrics.topBarTopPadding(6.dp) + AppToolbarButtonHeight
+    val panelTop = maxOf(buttonBottom + 8.dp, metrics.displaySafeTop)
+    val panelInsets = landscapeControlInsets().union(WindowInsets.navigationControls.only(WindowInsetsSides.Bottom))
+    val panelAlignment = if (metrics.isLandscape && anchor != null) {
+        // Place the button near the left edge of the glass, inside the existing safe margins.
+        val leftInset = panelInsets.getLeft(density, LocalLayoutDirection.current)
+        val offset = with(density) {
+            anchor.left.roundToInt() - leftInset - FILTER_PANEL_SCREEN_MARGIN.roundToPx()
+        }
+        Alignment { size, space, _ ->
+            IntOffset(offset.coerceIn(0, (space.width - size.width).coerceAtLeast(0)), 0)
+        }
+    } else Alignment.TopCenter
 
     // 外部“一键清除”发生时同步丢弃面板草稿，不能让旧日期范围继续存活。
     var working by remember(current) { mutableStateOf(current) }
@@ -5006,10 +5036,11 @@ private fun FilterOverlay(
     AnchorPopup(
         anchorBounds = anchorBounds,
         onDismiss = onDismiss,
-        panelAlignment = Alignment.TopCenter,
+        panelAlignment = panelAlignment,
         panelModifier = Modifier
-            .windowInsetsPadding(landscapeListInsets())
-            .padding(start = FILTER_PANEL_SCREEN_MARGIN, end = FILTER_PANEL_SCREEN_MARGIN, top = panelTop)
+            .windowInsetsPadding(panelInsets)
+            .padding(horizontal = FILTER_PANEL_SCREEN_MARGIN)
+            .padding(top = panelTop, bottom = 12.dp)
             .widthIn(max = FILTER_PANEL_MAX_WIDTH)
             .fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
@@ -5025,7 +5056,6 @@ private fun FilterOverlay(
             // 每一页保留独立的滚动状态；矮屏下日期页也不能超出可用高度。
             val pageModifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = panelMaxHeight)
                 .verticalScroll(rememberScrollState())
             if (showDateEditor) {
                 DateRangeEditor(

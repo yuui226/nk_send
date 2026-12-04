@@ -1,7 +1,9 @@
 package com.ztransfer.ui.screen
 
 import com.ztransfer.ui.util.navigationControls
-import com.ztransfer.ui.util.landscapeCutoutInsets
+import com.ztransfer.ui.util.landscapeControlInsets
+import com.ztransfer.ui.util.windowControlDisplayInsets
+import com.ztransfer.ui.util.windowDisplayInsets
 import com.ztransfer.ui.util.navigationControlsPadding
 import com.ztransfer.ui.util.AppDialog
 import com.ztransfer.effects.effectivePhotoEffectModules
@@ -239,6 +241,18 @@ internal fun transferDirectoryNeedsAttention(
     isDirectorySet: Boolean,
 ): Boolean = requested && !isDirectorySet
 
+@Composable
+internal fun photoEffectsDialogInsets(isLandscape: Boolean): WindowInsets {
+    if (isLandscape) {
+        return windowControlDisplayInsets().union(WindowInsets.navigationControls).add(
+            WindowInsets(left = AppContentGutter, top = AppContentGutter, right = AppContentGutter, bottom = AppContentGutter),
+        )
+    }
+    return windowDisplayInsets().union(WindowInsets.navigationControls)
+        .union(WindowInsets(left = 16.dp, top = 20.dp, right = 16.dp, bottom = 20.dp))
+        .union(WindowInsets.statusBars.only(WindowInsetsSides.Top))
+}
+
 /**
  * 轻量设置面板（全屏覆盖层，非系统 Dialog），从顶栏设置按钮变形弹出、关闭缩回按钮
  * （见 [AnchorPopup]）。内容按功能分为四块玻璃分区卡片：传输目录 / 照片列表 / 通用 / 界面，
@@ -291,10 +305,6 @@ fun SettingsOverlay(
             exif = effectPreviewExif,
         )
     }
-    // 弹窗打开后锁定入口位置。按钮风格切换会让外部 GlassButton 更换实现并重新测量；
-    // 若继续跟踪实时 anchor，面板会在用户眼前上下跳动，关闭动画的归宿也会漂移。
-    val openingAnchorBounds = remember { anchorBounds }
-
     val directoryPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
@@ -364,6 +374,7 @@ fun SettingsOverlay(
     var expandedEffectsPreview by remember {
         mutableStateOf<ExpandedEffectsPreview?>(null)
     }
+    var effectsPreviewBounds by remember { mutableStateOf<Rect?>(null) }
     var watermarkImageImporting by remember { mutableStateOf(false) }
     var frameDraftDecorationEnabled by remember { mutableStateOf(state.photoFrameEnabled) }
     var frameDraftBorderEnabled by remember {
@@ -573,42 +584,29 @@ fun SettingsOverlay(
     // 面板顶边贴按钮下缘 + 8dp；按钮尚未测量时按顶栏下方近似定位。
     val density = LocalDensity.current
     val metrics = LocalAdaptiveLayoutMetrics.current
-    val sideBySideEffects = settingsPage == SettingsPage.EFFECTS && metrics.usesSideBySideEffectsLayout
+    val supportsSideBySideEffects = metrics.usesSideBySideEffectsLayout
+    val sideBySideEffects = settingsPage == SettingsPage.EFFECTS && supportsSideBySideEffects
     val settingsPanelMaxWidth = if (sideBySideEffects) {
         metrics.settingsEffectsSideBySideMaxWidth
     } else {
         metrics.settingsMainMaxWidth
     }
-    val panelTop = if (openingAnchorBounds != null) {
-        with(density) { openingAnchorBounds.bottom.toDp() } + 8.dp
-    } else 76.dp + metrics.landscapeTopMargin
-    val safePanelTop = maxOf(panelTop, metrics.displayCutoutTop)
+    val buttonBottom = anchorBounds?.takeUnless { it.isEmpty }?.let { with(density) { it.bottom.toDp() } }
+        ?: metrics.topBarTopPadding(6.dp) + AppToolbarButtonHeight
+    val safePanelTop = maxOf(buttonBottom + 8.dp, metrics.displaySafeTop)
     val navigationBottomInsets = WindowInsets.navigationControls.only(WindowInsetsSides.Bottom)
     val navigationSideInsets = WindowInsets.navigationControls.only(WindowInsetsSides.Horizontal)
-    val landscapeEffectsWindow = effectsOnly && metrics.isLandscape
-    val effectsTopPadding = metrics.topBarTopPadding(8.dp, includeDisplayCutout = !landscapeEffectsWindow)
-    val contentTopPadding = if (landscapeEffectsWindow) effectsTopPadding else 0.dp
-    val contentTopInset = if (landscapeEffectsWindow) {
-        WindowInsets.displayCutout.only(WindowInsetsSides.Top)
-    } else {
-        WindowInsets(0, 0, 0, 0)
-    }
-    val scrollInsets = contentTopInset.union(navigationBottomInsets)
     val panelInsets = when {
-        landscapeEffectsWindow -> navigationSideInsets.union(
-            WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
-        )
-        sideBySideEffects -> navigationSideInsets.union(
-            WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
-        )
+        effectsOnly -> photoEffectsDialogInsets(metrics.isLandscape)
+        sideBySideEffects -> landscapeControlInsets().union(windowDisplayInsets().only(WindowInsetsSides.Bottom))
         // 设置首页的导航区放在面板外，只限制可用高度，避免把玻璃面板撑高。
-        settingsPage == SettingsPage.MAIN -> navigationSideInsets.union(landscapeCutoutInsets())
+        settingsPage == SettingsPage.MAIN -> navigationSideInsets.union(landscapeControlInsets())
             .union(navigationBottomInsets)
-        else -> navigationSideInsets.union(landscapeCutoutInsets())
+        else -> navigationSideInsets.union(landscapeControlInsets())
     }
 
     AnchorPopup(
-        anchorBounds = openingAnchorBounds,
+        anchorBounds = anchorBounds,
         onClosing = photoNp3Draft::cancelPending,
         onDismiss = {
             if (settingsPage == SettingsPage.EFFECTS) commitPhotoEffectsDraft()
@@ -622,10 +620,6 @@ fun SettingsOverlay(
         },
         panelModifier = if (effectsOnly) Modifier
             .windowInsetsPadding(panelInsets)
-            .padding(
-                start = 12.dp, end = 12.dp, bottom = 8.dp,
-                top = if (landscapeEffectsWindow) 0.dp else effectsTopPadding,
-            )
             .widthIn(max = settingsPanelMaxWidth)
             .fillMaxSize()
         else Modifier
@@ -715,7 +709,7 @@ fun SettingsOverlay(
                     .togetherWith(exit + fadeOut(tween(100)))
                     .apply { targetContentZIndex = if (enteringEditor) 1f else 0f }
                     .using(
-                        SizeTransform(
+                        if (effectsOnly) null else SizeTransform(
                             clip = true,
                             sizeAnimationSpec = { _, _ -> tween(240, easing = FastOutSlowInEasing) },
                         )
@@ -725,7 +719,7 @@ fun SettingsOverlay(
             label = "settingsDetailPage",
             modifier = if (effectsOnly || sideBySideEffects) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
         ) { page ->
-            val pageSideBySide = page == SettingsPage.EFFECTS && metrics.usesSideBySideEffectsLayout
+            val pageSideBySide = page == SettingsPage.EFFECTS && supportsSideBySideEffects
             val contentPadding = if (pageSideBySide) 12.dp else 16.dp
             Column(
                 modifier = Modifier
@@ -742,8 +736,7 @@ fun SettingsOverlay(
                             }
                         ).then(
                             if (page == SettingsPage.MAIN) Modifier else Modifier
-                                .windowInsetsPadding(scrollInsets)
-                                .padding(top = contentTopPadding),
+                                .windowInsetsPadding(navigationBottomInsets),
                         )
                     )
                     // 照片效果页整体压一层轻遮罩，让成片边缘与玻璃弹窗背景分离；
@@ -948,14 +941,7 @@ fun SettingsOverlay(
                             targetState = currentRotatedPreview != null,
                             transitionSpec = {
                                 (fadeIn(tween(220, easing = FastOutSlowInEasing)) togetherWith
-                                    fadeOut(tween(140, easing = LinearEasing))).using(
-                                    SizeTransform(
-                                        clip = false,
-                                        sizeAnimationSpec = { _, _ ->
-                                            tween(240, easing = FastOutSlowInEasing)
-                                        },
-                                    )
-                                )
+                                    fadeOut(tween(140, easing = LinearEasing))).using(null)
                             },
                             contentAlignment = Alignment.Center,
                             label = "photoEffectsPreviewSource",
@@ -991,6 +977,7 @@ fun SettingsOverlay(
                                             expandedEffectsPreview =
                                                 ExpandedEffectsPreview(bitmap, anchorRect, comparison)
                                         },
+                                        onPreviewBoundsChanged = { effectsPreviewBounds = it },
                                         constrainToAvailableHeight = constrainHeight,
                                     )
                                 } else {
@@ -1144,9 +1131,8 @@ fun SettingsOverlay(
                 }
                 if (pageSideBySide) {
                     BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                        val gap = 12.dp
-                        val minRightWidth = 272.dp
-                        val maxLeftForRight = (maxWidth - gap - minRightWidth).coerceAtLeast(240.dp)
+                        val gap = AppContentGutter
+                        val maxLeftForRight = (maxWidth - gap - EffectsControlsMinWidth).coerceAtLeast(0.dp)
                         val leftWidth = (maxWidth * 0.56f).coerceAtMost(maxLeftForRight).coerceAtMost(600.dp)
                         Row(
                             modifier = Modifier.fillMaxSize(),
@@ -1156,8 +1142,7 @@ fun SettingsOverlay(
                                 modifier = Modifier
                                     .width(leftWidth)
                                     .fillMaxHeight()
-                                    .windowInsetsPadding(contentTopInset)
-                                    .padding(top = contentTopPadding + contentPadding),
+                                    .padding(top = contentPadding),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 effectsPreviewSlot(true)
@@ -1167,8 +1152,8 @@ fun SettingsOverlay(
                                     .weight(1f)
                                     .fillMaxHeight()
                                     .verticalScroll(photoEffectsEditorScroll)
-                                    .windowInsetsPadding(scrollInsets)
-                                    .padding(top = contentTopPadding + contentPadding),
+                                    .windowInsetsPadding(navigationBottomInsets)
+                                    .padding(top = contentPadding),
                             ) {
                                 effectsHeaderRow()
                                 Spacer(Modifier.height(10.dp))
@@ -1758,8 +1743,7 @@ fun SettingsOverlay(
         SinglePhotoPreviewOverlay(
             bitmap = previewImage,
             comparisonBitmap = preview.comparison()?.let { remember(it) { it.asImageBitmap() } },
-            title = stringResource(R.string.photo_effects),
-            anchorRect = preview.anchorRect,
+            anchorRect = effectsPreviewBounds ?: preview.anchorRect,
             onDismiss = { expandedEffectsPreview = null },
         )
     }
@@ -3079,6 +3063,7 @@ internal fun PhotoEffectsRenderedPreview(
     prefetchFilters: List<PhotoFilterSelection> = emptyList(),
     onOpen: ((Bitmap, Rect, () -> Bitmap?) -> Unit)?,
     constrainToAvailableHeight: Boolean = false,
+    onPreviewBoundsChanged: ((Rect) -> Unit)? = null,
 ) {
     val comparisonHaptics = rememberHaptics(LocalHapticsEnabled.current)
     val colors = AppTheme.colors
@@ -3411,7 +3396,11 @@ internal fun PhotoEffectsRenderedPreview(
         Box(
             contentAlignment = Alignment.Center,
             modifier = aspectModifier
-                .onGloballyPositioned { previewBounds = it.boundsInRoot() }
+                .onGloballyPositioned {
+                    val bounds = it.boundsInRoot()
+                    previewBounds = bounds
+                    onPreviewBoundsChanged?.invoke(bounds)
+                }
                 .pointerInput(previewForGesture, boundsForGesture, onRotate != null, comparisonHaptics) {
                     if (previewForGesture == null || boundsForGesture == null) return@pointerInput
                     detectTapGestures(
@@ -3492,12 +3481,8 @@ internal fun PhotoEffectsRenderedPreview(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center,
         ) {
-            val aspectModifier = if (maxHeight > 0.dp && maxWidth / maxHeight > viewportAspectRatio) {
-                Modifier.fillMaxHeight().aspectRatio(viewportAspectRatio, matchHeightConstraintsFirst = true)
-            } else {
-                Modifier.fillMaxWidth().aspectRatio(viewportAspectRatio)
-            }
-            previewBoxContent(aspectModifier)
+            val width = minOf(maxWidth, maxHeight * viewportAspectRatio)
+            previewBoxContent(Modifier.size(width, width / viewportAspectRatio))
         }
     } else {
         Column {

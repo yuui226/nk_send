@@ -37,10 +37,11 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.toSize
 import com.ztransfer.ui.theme.AppTheme
 import kotlinx.coroutines.launch
 
@@ -94,6 +95,7 @@ fun AnchorPopup(
     val animationScope = rememberCoroutineScope()
     val currentOnDismiss by rememberUpdatedState(onDismiss)
     val currentOnClosing by rememberUpdatedState(onClosing)
+    val currentAnchor by rememberUpdatedState(anchorBounds)
 
     // 关闭只驱动图层动画，不写 Compose State；否则设置面板会在收起首帧整树重组。
     val startClose: () -> Unit = {
@@ -137,79 +139,86 @@ fun AnchorPopup(
         Box(
             modifier = Modifier
                 .align(panelAlignment)
-                .then(panelModifier)
-                .onGloballyPositioned { coordinates ->
-                    val bounds = coordinates.boundsInRoot()
-                    if (animationState.panelBounds?.size != bounds.size) animationState.layerRecorded = false
-                    animationState.panelBounds = bounds
-                    if (!animationState.expansionStarted && !animationState.closing) {
-                        animationState.expansionStarted = true
-                        animationScope.launch {
-                            withFrameNanos { }
-                            if (!animationState.closing) {
-                                progress.animateTo(1f,
-                                    tween(if (gentleMotion) 260 else GENIE_EXPAND_DURATION_MS,
-                                        easing = if (gentleMotion) FastOutSlowInEasing else GenieExpandEasing))
-                                if (!animationState.closing) animationState.interactive = true
-                            }
-                        }
-                    }
-                },
+                .then(panelModifier),
             propagateMinConstraints = true,
         ) {
-            Surface(
+            Box(
                 modifier = Modifier
-                    .then(if (gentleMotion) Modifier.graphicsLayer {
-                        val p = progress.value
-                        val panel = animationState.panelBounds
-                        val anchor = anchorBounds
-                        transformOrigin = if (panel != null && anchor != null && panel.width > 0 && panel.height > 0) {
-                            TransformOrigin(
-                                ((anchor.center.x - panel.left) / panel.width).coerceIn(0f, 1f),
-                                ((anchor.center.y - panel.top) / panel.height).coerceIn(0f, 1f),
-                            )
-                        } else TransformOrigin.Center
-                        alpha = p
-                        scaleX = .94f + .06f * p
-                        scaleY = scaleX
-                    } else Modifier.geniePopupLayer(
-                        layer = genieLayer,
-                        progress = { progress.value },
-                        anchor = { anchorBounds },
-                        panel = { animationState.panelBounds },
-                        layerRecorded = { animationState.layerRecorded },
-                        setLayerRecorded = { animationState.layerRecorded = it },
-                        allowAboveAnchor = true,
-                    ))
-                    // Preserve the original settings-content render boundary beneath the warp.
-                    .graphicsLayer {
-                        compositingStrategy = CompositingStrategy.Auto
-                        alpha = 1f
-                        scaleX = 1f
-                        scaleY = 1f
-                    }
-                    .then(if (gentleMotion) Modifier.pointerInput(Unit) {
-                        // 开合期间先于子控件消费事件，防止重复触发或收起时误改参数。
-                        awaitPointerEventScope {
-                            while (true) {
-                                val event = awaitPointerEvent(PointerEventPass.Initial)
-                                if (!animationState.interactive) event.changes.forEach { it.consume() }
+                    .onGloballyPositioned { coordinates ->
+                        // Measure the glass itself, inside any screen clearance and outside the warp.
+                        val bounds = Rect(coordinates.positionInRoot(), coordinates.size.toSize())
+                        if (bounds.isEmpty) return@onGloballyPositioned
+                        if (animationState.panelBounds?.size != bounds.size) animationState.layerRecorded = false
+                        animationState.panelBounds = bounds
+                        if (!animationState.expansionStarted && !animationState.closing) {
+                            animationState.expansionStarted = true
+                            animationScope.launch {
+                                withFrameNanos { }
+                                if (!animationState.closing) {
+                                    progress.animateTo(1f,
+                                        tween(if (gentleMotion) 260 else GENIE_EXPAND_DURATION_MS,
+                                            easing = if (gentleMotion) FastOutSlowInEasing else GenieExpandEasing))
+                                    if (!animationState.closing) animationState.interactive = true
+                                }
                             }
                         }
-                    } else Modifier)
-                    .pointerInput(Unit) { detectTapGestures { } },
-                shape = shape,
-                color = colors.glassSurfaceHeavy,
-                border = BorderStroke(1.dp, colors.glassPanelBorder),
-                tonalElevation = 6.dp,
+                    },
+                propagateMinConstraints = true,
             ) {
-                Box {
-                    Box(
-                        modifier = Modifier
-                            .matchParentSize()
-                            .background(Brush.verticalGradient(listOf(colors.glassSheen, Color.Transparent)))
-                    )
-                    content(startClose)
+                Surface(
+                    modifier = Modifier
+                        .then(if (gentleMotion) Modifier.graphicsLayer {
+                            val p = progress.value
+                            val panel = animationState.panelBounds
+                            val anchor = currentAnchor
+                            transformOrigin = if (panel != null && !panel.isEmpty && anchor != null && !anchor.isEmpty) {
+                                TransformOrigin(
+                                    ((anchor.center.x - panel.left) / panel.width).coerceIn(0f, 1f),
+                                    ((anchor.center.y - panel.top) / panel.height).coerceIn(0f, 1f),
+                                )
+                            } else TransformOrigin.Center
+                            alpha = p
+                            scaleX = .94f + .06f * p
+                            scaleY = scaleX
+                        } else Modifier.geniePopupLayer(
+                            layer = genieLayer,
+                            progress = { progress.value },
+                            anchor = { currentAnchor },
+                            panel = { animationState.panelBounds },
+                            layerRecorded = { animationState.layerRecorded },
+                            setLayerRecorded = { animationState.layerRecorded = it },
+                            allowAboveAnchor = true,
+                        ))
+                        // Preserve the original settings-content render boundary beneath the warp.
+                        .graphicsLayer {
+                            compositingStrategy = CompositingStrategy.Auto
+                            alpha = 1f
+                            scaleX = 1f
+                            scaleY = 1f
+                        }
+                        .then(if (gentleMotion) Modifier.pointerInput(Unit) {
+                            // 开合期间先于子控件消费事件，防止重复触发或收起时误改参数。
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    if (!animationState.interactive) event.changes.forEach { it.consume() }
+                                }
+                            }
+                        } else Modifier)
+                        .pointerInput(Unit) { detectTapGestures { } },
+                    shape = shape,
+                    color = colors.glassSurfaceHeavy,
+                    border = BorderStroke(1.dp, colors.glassPanelBorder),
+                    tonalElevation = 6.dp,
+                ) {
+                    Box {
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .background(Brush.verticalGradient(listOf(colors.glassSheen, Color.Transparent)))
+                        )
+                        content(startClose)
+                    }
                 }
             }
         }

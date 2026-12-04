@@ -179,29 +179,34 @@ internal fun LandscapeMonitorControls(
         }
     }
     val captureCluster: @Composable () -> Unit = {
-        BoxWithConstraints(Modifier.fillMaxWidth().height((layout.footerHeight + layout.captureLift).dp)) {
-            Column(Modifier.align(Alignment.BottomStart).padding(start = 4.dp),
+        Box(Modifier.fillMaxWidth().height((layout.footerHeight + layout.captureLift).dp)) {
+            Column(Modifier.align(Alignment.BottomStart).padding(start = MonitorFooterControlInset.dp),
                 verticalArrangement = Arrangement.spacedBy(MonitorFooterControlGap.dp)) {
                 dispSlot()
                 rotationSlot()
             }
-            if (layout.photoReview) {
-                val pair = landscapePhotoCaptureSizes(maxWidth.value, layout.shutterSize)
-                Box(Modifier.align(Alignment.TopStart).fillMaxWidth()
-                    .height(maxOf(pair.shutter, pair.reviewHeight).dp)) {
-                    Box(Modifier.align(Alignment.CenterStart).size(pair.reviewWidth.dp, pair.reviewHeight.dp),
+            val photo = layout.photoFooter
+            if (photo != null) {
+                val pair = photo.capture
+                Row(
+                    modifier = Modifier.align(Alignment.TopEnd).height(photo.captureHeight.dp),
+                    horizontalArrangement = Arrangement.spacedBy(pair.gap.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(pair.reviewWidth.dp, pair.reviewHeight.dp),
                         contentAlignment = Alignment.Center) {
                         MonitorDockLayer(panelProgress, dock = false,
                             Modifier.blockMonitorPanelInput { dockOpen }) { reviewButton(pair.reviewScale) }
                     }
-                    Box(Modifier.align(if (!layout.bottomControls && layout.columns == 2)
-                        Alignment.TopCenter else Alignment.TopEnd)) { captureSlot(pair.shutter) }
+                    captureSlot(pair.shutter)
                 }
             } else {
                 Box(Modifier.align(if (!layout.bottomControls && layout.columns == 2)
                     Alignment.TopCenter else Alignment.TopEnd)) { captureSlot(layout.shutterSize) }
             }
-            Box(Modifier.align(Alignment.BottomStart).padding(start = 44.dp)) { localSlot() }
+            Box(Modifier.align(Alignment.BottomStart).padding(
+                start = (MonitorFooterControlInset + MonitorFooterControlSize + MonitorFooterControlGap).dp,
+            )) { localSlot() }
         }
     }
     if (layout.bottomControls) {
@@ -210,7 +215,7 @@ internal fun LandscapeMonitorControls(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f).fillMaxHeight()) { content() }
-                Box(Modifier.width(maxOf(if (layout.photoReview) 128f else 116f, layout.shutterSize + 52f).dp)) { captureCluster() }
+                Box(Modifier.width(layout.footerWidth.dp)) { captureCluster() }
             }
             Box(Modifier.fillMaxSize().padding(top = 40.dp)) { dockContent() }
             header()

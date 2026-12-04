@@ -1,7 +1,7 @@
 package com.ztransfer.ui.screen
 
 import com.ztransfer.ui.util.navigationControls
-import com.ztransfer.ui.util.landscapeListInsets
+import com.ztransfer.ui.util.landscapeControlInsets
 import com.ztransfer.ui.util.navigationControlsPadding
 import com.ztransfer.viewmodel.canRetry
 
@@ -333,8 +333,9 @@ fun TransferScreen(
     }
 
     val metrics = LocalAdaptiveLayoutMetrics.current
-    val topInset = metrics.topBarTopPadding(0.dp)
-    val listInsets = landscapeListInsets()
+    val summaryGap = if (metrics.isLandscape) 8.dp else 10.dp
+    val summaryTop = metrics.topBarTopPadding(6.dp) + AppToolbarButtonHeight + summaryGap
+    val listInsets = landscapeControlInsets()
     val bottomInset = WindowInsets.navigationControls.asPaddingValues().calculateBottomPadding()
     // 内容 edge-to-edge（与 "Z传" 页一致，无顶部黑条）：顶部让出状态栏 + 悬浮控件；
     // 底部只需让出重试与清空；开始/暂停已经与顶部状态胶囊组成固定右缘的操作组。
@@ -350,7 +351,7 @@ fun TransferScreen(
         var summaryHeightPx by remember { mutableIntStateOf(0) }
         val summaryHeight = if (summaryHeightPx > 0) with(LocalDensity.current) { summaryHeightPx.toDp() }
             else 220.dp // Conservative until the first measurement; independent of task activity.
-        val spaceBelowSummary = maxHeight - topInset - 58.dp - summaryHeight - bottomInset - 24.dp
+        val spaceBelowSummary = maxHeight - summaryTop - summaryHeight - bottomInset - 24.dp
         // Two 68dp trigger blocks, 12dp spacing and 8dp clearance. Use measured content so
         // taller text and windows near the compact breakpoint cannot put a FAB over a summary.
         val horizontalActions = compactLayout || spaceBelowSummary < 156.dp
@@ -359,7 +360,7 @@ fun TransferScreen(
             end = 12.dp,
             // Keep the viewport edge-to-edge. Only resting content clears the floating
             // controls; scrolled rows must continue beneath them and the status-bar scrim.
-            top = topInset + 64.dp,
+            top = summaryTop,
             bottom = bottomInset + when {
                 horizontalActions && fabCount > 0 -> 96.dp
                 fabCount >= 3 -> 240.dp
@@ -504,7 +505,7 @@ fun TransferScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(topInset + 56.dp)
+                    .height(summaryTop)
                     .background(
                         Brush.verticalGradient(
                             0f to colors.backgroundTop.copy(alpha = 0.85f),

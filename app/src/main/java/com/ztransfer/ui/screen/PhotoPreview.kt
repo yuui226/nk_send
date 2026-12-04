@@ -2,9 +2,12 @@ package com.ztransfer.ui.screen
 
 import com.ztransfer.ui.util.navigationControls
 import com.ztransfer.ui.util.HorizontalPagerEdges
+import com.ztransfer.ui.util.landscapeControlInsets
 import com.ztransfer.ui.util.landscapeSideInsets
 import com.ztransfer.ui.util.navigationControlsPadding
 import com.ztransfer.ui.util.AppDialog
+import com.ztransfer.ui.util.ProvideWindowDisplayGeometry
+import com.ztransfer.ui.util.windowControlDisplayInsets
 import com.ztransfer.util.HistogramMode
 
 import kotlinx.coroutines.CancellationException
@@ -211,7 +214,6 @@ private data class PreviewPhotoActions(
 
 private data class PreviewEffectsRequest(
     val file: NikonCamera.FileInfo,
-    val anchor: Rect?,
     val rotationQuarterTurns: Int,
 )
 
@@ -465,10 +467,9 @@ internal fun PhotoPreviewOverlay(
     // 每次旋转后回传归一化方向，父层写入全局偏好。
     onRotationChanged: (Int) -> Unit = {},
     onHistogramModeChanged: (HistogramMode) -> Unit = {},
-    // 关闭前让底层列表把当前照片准备到可见位置，并返回它最新的根坐标。
-    prepareDismissTarget: suspend (NikonCamera.FileInfo) -> PreviewAnchorBounds? = { null },
-    // 非空表示当前照片已在底层列表找到，可在预览消失后播放定位脉冲。
-    onDismiss: (NikonCamera.FileInfo?) -> Unit,
+    // 关闭前让底层列表把当前照片或合集移到可见位置，并返回格子的最新坐标。
+    prepareDismissTarget: suspend (PhotoPreviewItem) -> PreviewReturnTarget? = { null },
+    onDismiss: (PreviewReturnTarget?) -> Unit,
     deleteTargets: ((NikonCamera.FileInfo) -> List<PreviewDeleteTarget>)? = null,
     deletePhotoBlockReason: ((List<PreviewDeleteTarget>) -> PreviewDeleteBlock?)? = null,
     onDeleteBlocked: ((NikonCamera.FileInfo, String) -> Unit)? = null,
@@ -506,6 +507,7 @@ internal fun PhotoPreviewOverlay(
     var armedDeleteTargets by remember(currentFile) { mutableStateOf<List<PreviewDeleteTarget>?>(null) }
     val displayedDeleteTargets = armedDeleteTargets ?: availableDeleteTargets
     var effectsRequest by remember { mutableStateOf<PreviewEffectsRequest?>(null) }
+    var effectsButtonBounds by remember { mutableStateOf<Rect?>(null) }
     var cropFile by remember { mutableStateOf<NikonCamera.FileInfo?>(null) }
     var cropPreview by remember { mutableStateOf<com.ztransfer.crop.CropPreview?>(null) }
     var cropFailed by remember { mutableStateOf(false) }
@@ -574,7 +576,7 @@ internal fun PhotoPreviewOverlay(
     val progress = remember { Animatable(0f) }
     var closing by remember { mutableStateOf(false) }
     var burstTransitionBusy by remember { mutableStateOf(false) }
-    val latestCurrentFile by rememberUpdatedState(currentFile)
+    val latestCurrentItem by rememberUpdatedState(currentItem)
     val latestPrepareDismissTarget by rememberUpdatedState(prepareDismissTarget)
     val latestOnDismiss by rememberUpdatedState(onDismiss)
     // 高清图/EXIF 到位会触发大位图纹理上传与预览子树更新，因此稍延后启动。
@@ -610,12 +612,11 @@ internal fun PhotoPreviewOverlay(
             }
             // 长列表的远距离预定位发生在不透明预览层之后；随后才向最新格子坐标缩回，
             // 因此既不会暴露 LazyGrid 的长距离跳段，也不会飞回已经失效的旧格位。
-            val returnFile = latestCurrentFile
-            val returnBounds = returnFile?.let { latestPrepareDismissTarget(it) }
-            collapseAnchorRect = returnBounds?.image
-            collapseAnchorClip = returnBounds?.visible
+            val returnTarget = latestCurrentItem?.let { latestPrepareDismissTarget(it) }
+            collapseAnchorRect = returnTarget?.bounds?.image
+            collapseAnchorClip = returnTarget?.bounds?.visible
             progress.animateTo(0f, Motion.overlayCollapse)
-            latestOnDismiss(returnFile.takeIf { collapseAnchorRect != null })
+            latestOnDismiss(returnTarget)
         }
     }
     // ---- 高清预览：统一使用相机 FHD，不加载本地完整原图 ----
@@ -712,13 +713,11 @@ internal fun PhotoPreviewOverlay(
     var cropBaseScale by remember { mutableFloatStateOf(1f) }
     val metrics = LocalAdaptiveLayoutMetrics.current
     val fullCanvasLandscape = landscapeReview || metrics.isLandscape
+    val portraitImageBottom = if (review == null && !fullCanvasLandscape) {
+        portraitAlbumPreviewBottomPadding(WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
+    } else 0.dp
     val albumHeaderTop = metrics.topBarTopPadding(6.dp)
     val albumInfoHeaderTop = metrics.topBarTopPadding(PREVIEW_INFO_HEADER_TOP)
-    val bottomToolbarPadding = when {
-        landscapeReview -> 8.dp
-        metrics.isCompactHeightLandscape -> 14.dp
-        else -> 32.dp
-    }
     val previewTopInset = if (review == null) metrics.topBarTopPadding(0.dp) else 0.dp
     fun isBurstPhoto(photo: PhotoPreviewItem.Photo): Boolean = photo.burstId != null || photo.file.handle in burstHandles
     fun previewInfoBottom(photo: PhotoPreviewItem.Photo): Dp =
@@ -788,7 +787,7 @@ internal fun PhotoPreviewOverlay(
             if (cropFile != null) closeCrop()
             else if (!burstTransitionBusy && !cropRestoring && !closing && !deletingPhoto) {
                 closingPlacement = (readDisplayedPlacement?.invoke() ?: previewPlacement)
-                    .takeIf { currentFile?.extension !in VIDEO_EXTENSIONS }
+                    .takeIf { currentFile != null && currentFile.extension !in VIDEO_EXTENSIONS }
                 closing = true
             }
         }
@@ -1606,7 +1605,7 @@ internal fun PhotoPreviewOverlay(
         HorizontalPager(
             state = pagerState,
             beyondViewportPageCount = 1,
-            key = { page -> previewItems[page].key },
+            key = { page -> previewItems.getOrNull(page)?.key ?: "missing_preview_page_$page" },
             contentPadding = swipeEdges.contentPadding(),
             flingBehavior = rememberPhotoPreviewFlingBehavior(pagerState),
             userScrollEnabled = previewItems.size > 1 && previewGesturesEnabled && !currentZoomed &&
@@ -1696,7 +1695,8 @@ internal fun PhotoPreviewOverlay(
                 alpha = if (page == pagerState.settledPage || pagerState.isScrollInProgress) 1f else 0f
             } else Modifier
             val pageIsInteractive = !swipeEdges.expanded || page == pagerState.currentPage
-            when (val item = previewItems[page]) {
+            when (val item = previewItems.getOrNull(page)) {
+                null -> Unit
                 is PhotoPreviewItem.Photo -> {
                     val file = item.file
                     val shred = shreddingPhoto?.takeIf { it.file == file }
@@ -1714,7 +1714,7 @@ internal fun PhotoPreviewOverlay(
                         initialThumbnail = openingThumbnail.takeIf { file.handle == openingFile?.handle },
                         imageTop = previewImageTop,
                         infoBottom = previewInfoBottom(item),
-                        modifier = pageVisibility.then(pageModifier),
+                        modifier = pageVisibility.then(pageModifier).padding(bottom = portraitImageBottom),
                         tapWhenZoomed = review != null,
                         cropProgress = cropLayoutProgress.value,
                         isLoadingFhd = highResolutionLoading.containsKey(file.handle),
@@ -1790,6 +1790,7 @@ internal fun PhotoPreviewOverlay(
                 contentDescription = null,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
+                    .padding(bottom = portraitImageBottom)
                     .fillMaxSize()
                     .graphicsLayer {
                         val p = queueFlightProgress.coerceIn(0f, 1f)
@@ -2079,23 +2080,20 @@ internal fun PhotoPreviewOverlay(
         }
 
         if (review != null) {
-            RemoteReviewCloseButton(landscape = landscapeReview, onClick = startClose)
-            val fhdFailed = currentHandle?.let { fhdUnavailable[it] == true } == true
-            val moreFailed = pagerState.currentPage == previewItems.lastIndex && review.loadMoreFailed
-            if (fhdFailed || !cameraState.isConnectedToCamera || moreFailed) {
-                androidx.compose.material3.TextButton(
-                    onClick = {
-                        if (fhdFailed) { currentHandle?.let { fhdUnavailable.remove(it) }; fhdRetry++ }
-                        if (moreFailed) latestReview?.loadMore?.invoke()
-                    },
-                    enabled = cameraState.isConnectedToCamera,
-                    modifier = Modifier.align(Alignment.BottomStart).navigationControlsPadding()
-                        .padding(start = 12.dp, bottom = if (landscapeReview) 60.dp else 84.dp),
-                ) {
-                    Text(stringResource(if (!cameraState.isConnectedToCamera) R.string.remote_review_disconnected
-                        else R.string.remote_review_retry), color = Color.White)
-                }
-            }
+            PreviewReviewControls(
+                review = review,
+                connected = cameraState.isConnectedToCamera,
+                currentHandle = currentHandle,
+                unavailableFhd = fhdUnavailable,
+                pagerState = pagerState,
+                lastPage = previewItems.lastIndex,
+                onClose = startClose,
+                onRetryFhd = { handle ->
+                    fhdUnavailable.remove(handle)
+                    fhdRetry++
+                },
+                onRetryLoadMore = { latestReview?.loadMore?.invoke() },
+            )
         }
 
         if (review != null && currentDisplayExif != null) {
@@ -2254,6 +2252,23 @@ internal fun PhotoPreviewOverlay(
             },
         )
 
+        val albumLandscape = review == null && metrics.isLandscape
+        val bottomNavigationInsets = WindowInsets.navigationControls
+        // Match the queue pill's horizontal edge and keep the gesture area clear at the bottom.
+        val bottomToolbarInsets = if (albumLandscape) {
+            landscapeControlInsets().union(
+                bottomNavigationInsets.union(windowControlDisplayInsets()).only(WindowInsetsSides.Bottom),
+            )
+        } else {
+            bottomNavigationInsets
+        }
+        val albumActionEndPadding = if (albumLandscape) AlbumQueueEndPadding else 20.dp
+        val bottomToolbarPadding = when {
+            landscapeReview -> 8.dp
+            albumLandscape -> 6.dp
+            metrics.isCompactHeightLandscape -> 14.dp
+            else -> PreviewPortraitToolbarBottom
+        }
         // Membership only changes with the pager model/current page. Do not scan a large
         // preview snapshot again for zoom, animation, EXIF or queue-state recompositions.
         val photoActions = remember(previewItems, pagerState.currentPage) {
@@ -2315,9 +2330,15 @@ internal fun PhotoPreviewOverlay(
             histogramMode = histogramMode,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .navigationControlsPadding()
-                .padding(end = if (landscapeReview) 12.dp else if (review != null) 20.dp else 76.dp,
-                    bottom = bottomToolbarPadding)
+                .windowInsetsPadding(bottomToolbarInsets)
+                .padding(
+                    end = when {
+                        landscapeReview -> 12.dp
+                        review != null -> 20.dp
+                        else -> albumActionEndPadding + PreviewActionButtonSize + AppContentGutter
+                    },
+                    bottom = bottomToolbarPadding,
+                )
                 .then(
                     if (previewBottomToolsAnimating) {
                         Modifier.graphicsLayer {
@@ -2327,10 +2348,11 @@ internal fun PhotoPreviewOverlay(
                     } else Modifier
                 ),
             onCollapseBurst = collapsePreviewBurstMember,
-            onOpenEffects = { file, anchor ->
+            onEffectsAnchorChanged = { effectsButtonBounds = it },
+            onOpenEffects = { file ->
                 haptics.tick()
                 effectsRequest = PreviewEffectsRequest(
-                    file, anchor, Math.floorMod((-photoRotationDegrees(file) / 90f).roundToInt(), 4),
+                    file, Math.floorMod((-photoRotationDegrees(file) / 90f).roundToInt(), 4),
                 )
             },
             onOpenCrop = { file ->
@@ -2344,43 +2366,25 @@ internal fun PhotoPreviewOverlay(
             onHistogramModeChanged = onHistogramModeChanged,
             onRotate = rotatePhoto,
         )
-        val burstCollectionItem = currentItem as? PhotoPreviewItem.BurstCollection
-        var retainedBurstCollection by remember { mutableStateOf(burstCollectionItem) }
-        SideEffect { if (burstCollectionItem != null) retainedBurstCollection = burstCollectionItem }
-        PreviewToolVisibility(
-            visible = burstCollectionItem != null,
-            label = "previewBurstTools",
-            instantExit = burstTransitionBusy,
+        PreviewBurstTools(
+            collection = currentItem as? PhotoPreviewItem.BurstCollection,
+            burstTransitionBusy = burstTransitionBusy,
+            queueEnabled = { cropFile == null && cropUiAlpha == 0f && !burstTransitionBusy },
+            onEnqueue = ::enqueueBurstFromPreview,
+            onExpand = expandPreviewBurstCollection,
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationControlsPadding()
-                .padding(bottom = if (metrics.isCompactHeightLandscape) 28.dp else 112.dp)
+                .align(if (albumLandscape) Alignment.BottomEnd else Alignment.BottomCenter)
+                .windowInsetsPadding(bottomToolbarInsets)
+                .padding(
+                    end = if (albumLandscape) albumActionEndPadding else 0.dp,
+                    bottom = if (albumLandscape) bottomToolbarPadding else 112.dp,
+                )
                 .graphicsLayer {
                     translationX =
                         (overlayBounds?.width ?: 0f) * burstPagerSlide.value
                     alpha = progress.value * burstPagerAlpha.value * (1f - cropUiAlpha)
                 },
-        ) {
-            (burstCollectionItem ?: retainedBurstCollection.takeUnless { burstTransitionBusy })?.let { item ->
-                val burstActionActive = burstCollectionItem?.id == item.id
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(22.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TransferQueueButton(
-                        onClick = {
-                            if (burstActionActive && cropFile == null && cropUiAlpha == 0f && !burstTransitionBusy) {
-                                enqueueBurstFromPreview(item)
-                            }
-                        },
-                        buttonSize = 48.dp
-                    )
-                    BurstCollectionExpandButton(
-                        onClick = { if (burstActionActive) expandPreviewBurstCollection(item) }
-                    )
-                }
-            }
-        }
+        )
         PreviewToolVisibility(visible = cropFile != null, label = "previewCropEditor") {
             CropEditor(preview = cropPreview, failed = cropFailed, failure = cropFailure,
                 active = cropFile != null,
@@ -2425,66 +2429,40 @@ internal fun PhotoPreviewOverlay(
                     alpha = progress.value * burstPagerAlpha.value * finalShredFade()
                 }
             } else Modifier
-            PreviewToolVisibility(
-                visible = showPhotoRotationButton,
-                label = "previewRotationButton",
-                instantExit = burstTransitionBusy,
-                modifier = Modifier.align(Alignment.BottomEnd).navigationControlsPadding()
-                    .padding(end = 20.dp, bottom = bottomToolbarPadding + 56.dp)
-                    .blockPointerInput(deletingPhoto)
-                    .then(actionSlotMotionModifier),
-            ) {
-                PreviewRotationButton(
-                    onClick = { if (showPhotoRotationButton && !deletingPhoto) rotatePhoto() },
-                    enabled = previewToolsEnabled && rotationEnabled,
-                )
-            }
-            PreviewToolVisibility(
-                visible = showPhotoQueueButton,
-                label = "previewQueueButton",
-                instantExit = burstTransitionBusy,
-                modifier = Modifier.align(Alignment.BottomEnd).navigationControlsPadding()
-                    .padding(end = 20.dp, bottom = bottomToolbarPadding)
-                    .blockPointerInput(deletingPhoto)
-                    .then(actionSlotMotionModifier),
-            ) {
-                GlassButton(
-                    onClick = {
-                        if (editing) {
-                            val file = cropFile
-                            val prepared = cropPreview
-                            val geometry = cropGeometry
-                            if (file != null && prepared != null && geometry?.hasCrop == true && !cropConfirming) {
-                                haptics.tick()
-                                val displayed = geometry.selection(prepared.originalOrientation)
-                                val visual = CropQueueVisual(prepared.image, prepared.rawSelection(displayed),
-                                    geometry.frame, cropPlacement?.rotation ?: 0f)
-                                cropConfirming = true
-                                val accepted = startPreviewQueueFlight(visual.bitmap, visual.rotation, cropVisual = visual) {
-                                    onCropTransfer(file, prepared.canonicalSelection(displayed))
-                                }
-                                if (accepted) closeCrop() else cropConfirming = false
+            PreviewAlbumActionButtons(
+                showRotation = showPhotoRotationButton,
+                showQueue = showPhotoQueueButton,
+                burstTransitionBusy = burstTransitionBusy,
+                rotationEnabled = previewToolsEnabled && rotationEnabled,
+                queueEnabled = enabled,
+                editing = editing,
+                inputLocked = deletingPhoto,
+                bottomPadding = bottomToolbarPadding,
+                modifier = Modifier.align(Alignment.BottomEnd).windowInsetsPadding(bottomToolbarInsets)
+                    .padding(end = albumActionEndPadding),
+                actionMotion = actionSlotMotionModifier,
+                onRotate = { if (showPhotoRotationButton && !deletingPhoto) rotatePhoto() },
+                onQueue = {
+                    if (editing) {
+                        val file = cropFile
+                        val prepared = cropPreview
+                        val geometry = cropGeometry
+                        if (file != null && prepared != null && geometry?.hasCrop == true && !cropConfirming) {
+                            haptics.tick()
+                            val displayed = geometry.selection(prepared.originalOrientation)
+                            val visual = CropQueueVisual(prepared.image, prepared.rawSelection(displayed),
+                                geometry.frame, cropPlacement?.rotation ?: 0f)
+                            cropConfirming = true
+                            val accepted = startPreviewQueueFlight(visual.bitmap, visual.rotation, cropVisual = visual) {
+                                onCropTransfer(file, prepared.canonicalSelection(displayed))
                             }
-                        } else if (photoActions != null && pagingSettled && !deletingPhoto) {
-                            currentFile?.let { enqueueFromPreview(it) }
+                            if (accepted) closeCrop() else cropConfirming = false
                         }
-                    },
-                    enabled = enabled,
-                    modifier = Modifier.size(44.dp),
-                    shape = CircleShape,
-                    contentPadding = PaddingValues(0.dp),
-                    showOutline = false,
-                    enforceMinimumTouchTarget = false,
-                ) {
-                    androidx.compose.animation.Crossfade(targetState = editing,
-                        animationSpec = tween(PREVIEW_TOOL_FADE_MS), label = "previewQueueConfirm") { confirm ->
-                        Icon(if (confirm) Icons.Default.Check else Icons.Default.Add,
-                            stringResource(if (confirm) R.string.crop_confirm else R.string.cd_transfer),
-                            tint = AppTheme.colors.accentBlue.copy(alpha = if (enabled) 1f else .35f),
-                            modifier = Modifier.size(22.dp))
+                    } else if (photoActions != null && pagingSettled && !deletingPhoto) {
+                        currentFile?.let { enqueueFromPreview(it) }
                     }
-                }
-            }
+                },
+            )
         }
 
         if (review == null) {
@@ -2499,26 +2477,169 @@ internal fun PhotoPreviewOverlay(
         queueFlightCrop?.let { visual ->
             CropQueueFlightGhost(visual,queueFlightProgress,queueFlightTarget,overlayBounds)
         }
-        effectsRequest?.let { request ->
-            photoEffectsViewModel?.let { effectsViewModel ->
-                // 复用这张照片正在进行的 FHD/EXIF 加载；不另取最新照片、不另发相机请求。
-                val source = highResolutionBitmaps[request.file.handle] ?: displayedBitmaps[request.file.handle]
-                PreviewEffectsDialog {
-                    SettingsOverlay(
-                        viewModel = effectsViewModel,
-                        effectsOnly = true,
-                        effectPreviewSource = source?.asAndroidBitmap(),
-                        effectPreviewSourceName = request.file.fileName,
-                        effectPreviewInitialRotationQuarterTurns = request.rotationQuarterTurns,
-                        effectPreviewExif = exifData[request.file.handle],
-                        effectPreviewCameraManufacturer = cameraState.cameraManufacturer,
-                        effectPreviewCameraModel = cameraState.cameraModel,
-                        anchorBounds = request.anchor,
-                        onDismiss = { effectsRequest = null },
-                    )
-                }
+        val request = effectsRequest
+        if (request != null && photoEffectsViewModel != null) {
+            PreviewEffectsEditor(
+                viewModel = photoEffectsViewModel,
+                request = request,
+                source = highResolutionBitmaps[request.file.handle] ?: displayedBitmaps[request.file.handle],
+                exif = exifData[request.file.handle],
+                camera = cameraState,
+                anchor = effectsButtonBounds,
+                onDismiss = { effectsRequest = null },
+            )
+        }
+    }
+}
+
+/** Separate toolbar composition keeps the main preview method within ART verifier limits. */
+@Composable
+private fun PreviewAlbumActionButtons(
+    showRotation: Boolean,
+    showQueue: Boolean,
+    burstTransitionBusy: Boolean,
+    rotationEnabled: Boolean,
+    queueEnabled: Boolean,
+    editing: Boolean,
+    inputLocked: Boolean,
+    bottomPadding: Dp,
+    modifier: Modifier,
+    actionMotion: Modifier,
+    onRotate: () -> Unit,
+    onQueue: () -> Unit,
+) {
+    PreviewToolVisibility(
+        visible = showRotation,
+        label = "previewRotationButton",
+        instantExit = burstTransitionBusy,
+        modifier = modifier.padding(bottom = bottomPadding + PreviewActionButtonSize + AppContentGutter)
+            .blockPointerInput(inputLocked)
+            .then(actionMotion),
+    ) {
+        PreviewRotationButton(onClick = onRotate, enabled = rotationEnabled)
+    }
+    PreviewToolVisibility(
+        visible = showQueue,
+        label = "previewQueueButton",
+        instantExit = burstTransitionBusy,
+        modifier = modifier.padding(bottom = bottomPadding)
+            .blockPointerInput(inputLocked)
+            .then(actionMotion),
+    ) {
+        GlassButton(
+            onClick = onQueue,
+            enabled = queueEnabled,
+            modifier = Modifier.size(PreviewActionButtonSize),
+            shape = CircleShape,
+            contentPadding = PaddingValues(0.dp),
+            showOutline = false,
+            enforceMinimumTouchTarget = false,
+        ) {
+            androidx.compose.animation.Crossfade(
+                targetState = editing,
+                animationSpec = tween(PREVIEW_TOOL_FADE_MS),
+                label = "previewQueueConfirm",
+            ) { confirm ->
+                Icon(
+                    if (confirm) Icons.Default.Check else Icons.Default.Add,
+                    stringResource(if (confirm) R.string.crop_confirm else R.string.cd_transfer),
+                    tint = AppTheme.colors.accentBlue.copy(alpha = if (queueEnabled) 1f else .35f),
+                    modifier = Modifier.size(22.dp),
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun PreviewBurstTools(
+    collection: PhotoPreviewItem.BurstCollection?,
+    burstTransitionBusy: Boolean,
+    queueEnabled: () -> Boolean,
+    onEnqueue: (PhotoPreviewItem.BurstCollection) -> Unit,
+    onExpand: (PhotoPreviewItem.BurstCollection) -> Unit,
+    modifier: Modifier,
+) {
+    var retainedCollection by remember { mutableStateOf(collection) }
+    SideEffect { if (collection != null) retainedCollection = collection }
+    PreviewToolVisibility(
+        visible = collection != null,
+        label = "previewBurstTools",
+        instantExit = burstTransitionBusy,
+        modifier = modifier,
+    ) {
+        val displayed = collection ?: retainedCollection.takeUnless { burstTransitionBusy }
+        if (displayed != null) {
+            val active = collection?.id == displayed.id
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(22.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TransferQueueButton(
+                    onClick = { if (active && queueEnabled()) onEnqueue(displayed) },
+                    buttonSize = 48.dp,
+                )
+                BurstCollectionExpandButton(onClick = { if (active) onExpand(displayed) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewEffectsEditor(
+    viewModel: TransferViewModel,
+    request: PreviewEffectsRequest,
+    source: ImageBitmap?,
+    exif: PhotoExif?,
+    camera: PreviewCameraUiState,
+    anchor: Rect?,
+    onDismiss: () -> Unit,
+) {
+    PreviewEffectsDialog {
+        SettingsOverlay(
+            viewModel = viewModel,
+            effectsOnly = true,
+            effectPreviewSource = source?.asAndroidBitmap(),
+            effectPreviewSourceName = request.file.fileName,
+            effectPreviewInitialRotationQuarterTurns = request.rotationQuarterTurns,
+            effectPreviewExif = exif,
+            effectPreviewCameraManufacturer = camera.cameraManufacturer,
+            effectPreviewCameraModel = camera.cameraModel,
+            anchorBounds = anchor,
+            onDismiss = onDismiss,
+        )
+    }
+}
+
+// Keep monitor retry state in its own composition. ART rejected a Boolean register at this
+// lookup when Compose and D8 lowered the branch inside the main preview method.
+@Composable
+private fun BoxScope.PreviewReviewControls(
+    review: PhotoReviewOptions,
+    connected: Boolean,
+    currentHandle: Int?,
+    unavailableFhd: Map<Int, Boolean>,
+    pagerState: PagerState,
+    lastPage: Int,
+    onClose: () -> Unit,
+    onRetryFhd: (Int) -> Unit,
+    onRetryLoadMore: () -> Unit,
+) {
+    RemoteReviewCloseButton(landscape = review.landscape, onClick = onClose)
+    val retryHandle = currentHandle?.takeIf { unavailableFhd[it] == true }
+    val retryLoadMore = review.loadMoreFailed && pagerState.currentPage == lastPage
+    if (connected && retryHandle == null && !retryLoadMore) return
+    androidx.compose.material3.TextButton(
+        onClick = {
+            retryHandle?.let(onRetryFhd)
+            if (retryLoadMore) onRetryLoadMore()
+        },
+        enabled = connected,
+        modifier = Modifier.align(Alignment.BottomStart).navigationControlsPadding()
+            .padding(start = 12.dp, bottom = if (review.landscape) 60.dp else 84.dp),
+    ) {
+        val label = if (connected) R.string.remote_review_retry else R.string.remote_review_disconnected
+        Text(stringResource(label), color = Color.White)
     }
 }
 
@@ -2884,7 +3005,8 @@ private fun PreviewPhotoTools(
     histogramMode: HistogramMode,
     modifier: Modifier,
     onCollapseBurst: (String) -> Unit,
-    onOpenEffects: (NikonCamera.FileInfo, Rect?) -> Unit,
+    onEffectsAnchorChanged: (Rect) -> Unit,
+    onOpenEffects: (NikonCamera.FileInfo) -> Unit,
     onOpenCrop: (NikonCamera.FileInfo) -> Unit,
     onHistogramModeChanged: (HistogramMode) -> Unit,
     onRotate: () -> Unit,
@@ -2892,7 +3014,6 @@ private fun PreviewPhotoTools(
     // 普通翻页保留工具到淡出结束；主动归组已由外层图层完成退场，
     // 在不可见的交接帧直接移除，避免合集淡入时把旧工具再次带出来。
     var retainedPhotoActions by remember { mutableStateOf(photoActions) }
-    var effectsButtonBounds by remember { mutableStateOf<Rect?>(null) }
     SideEffect { if (photoActions != null) retainedPhotoActions = photoActions }
     PreviewToolVisibility(
         visible = photoActions != null,
@@ -2916,10 +3037,10 @@ private fun PreviewPhotoTools(
                     (if (effectsAvailable && effectsEnabled) 1 else 0) +
                     (if (actions.canCollapseBurst) 1 else 0)
                 val availableSpace = if (verticalTools) maxHeight else maxWidth
-                val actionGap = ((availableSpace - 44.dp * actionCount) / (actionCount - 1))
-                    .coerceIn(4.dp, 12.dp)
+                val actionGap = ((availableSpace - PreviewActionButtonSize * actionCount) / (actionCount - 1))
+                    .coerceIn(4.dp, AppContentGutter)
                 val actionSize = ((availableSpace - actionGap * (actionCount - 1)) / actionCount)
-                    .coerceAtMost(44.dp)
+                    .coerceIn(0.dp, PreviewActionButtonSize)
                 Row(
                     modifier = Modifier.align(Alignment.CenterEnd),
                     verticalAlignment = Alignment.CenterVertically,
@@ -2944,11 +3065,11 @@ private fun PreviewPhotoTools(
                         GlassButton(
                             onClick = {
                                 if (showEffectsButton && actionInputsAllowed && editEnabled) {
-                                    onOpenEffects(current, effectsButtonBounds)
+                                    onOpenEffects(current)
                                 }
                             },
                             modifier = Modifier.size(actionSize)
-                                .onGloballyPositioned { effectsButtonBounds = it.boundsInRoot() },
+                                .onGloballyPositioned { onEffectsAnchorChanged(it.boundsInRoot()) },
                             shape = CircleShape,
                             contentPadding = PaddingValues(0.dp),
                             showOutline = false,
@@ -3041,7 +3162,7 @@ private fun PreviewEffectsDialog(content: @Composable () -> Unit) {
     ) {
         val view = LocalView.current
         val window = (view.parent as DialogWindowProvider).window
-        SideEffect {
+        DisposableEffect(window) {
             window.setLayout(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,
@@ -3050,6 +3171,9 @@ private fun PreviewEffectsDialog(content: @Composable () -> Unit) {
             window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             window.setWindowAnimations(0)
             window.statusBarColor = android.graphics.Color.TRANSPARENT
+            onDispose { }
+        }
+        SideEffect {
             hostView.context.findActivity()?.window?.let { hostWindow ->
                 val hostController = WindowCompat.getInsetsController(hostWindow, hostView)
                 WindowCompat.getInsetsController(window, view).apply {
@@ -3064,7 +3188,17 @@ private fun PreviewEffectsDialog(content: @Composable () -> Unit) {
             LocalContext provides hostContext,
             LocalConfiguration provides hostConfiguration,
         ) {
-            Box(Modifier.fillMaxSize()) { content() }
+            ProvideWindowDisplayGeometry {
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    // Use this window's constraints and insets, which can arrive later than the activity's.
+                    val metrics = adaptiveLayoutMetrics(
+                        windowWidth = maxWidth,
+                        windowHeight = maxHeight,
+                        contentInsets = photoEffectsDialogInsets(maxWidth > maxHeight),
+                    )
+                    CompositionLocalProvider(LocalAdaptiveLayoutMetrics provides metrics) { content() }
+                }
+            }
         }
     }
 }
@@ -3077,7 +3211,6 @@ private fun PreviewEffectsDialog(content: @Composable () -> Unit) {
 internal fun SinglePhotoPreviewOverlay(
     bitmap: ImageBitmap,
     comparisonBitmap: ImageBitmap? = null,
-    title: String,
     anchorRect: Rect?,
     onDismiss: () -> Unit,
 ) {
@@ -3087,8 +3220,9 @@ internal fun SinglePhotoPreviewOverlay(
     var closing by remember { mutableStateOf(false) }
     var rotationDegrees by remember(bitmap) { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(overlayBounds, closing) {
-        if (!closing && overlayBounds != null && progress.value < 1f) {
+    val overlayMeasured = overlayBounds?.isEmpty == false
+    LaunchedEffect(overlayMeasured, closing) {
+        if (!closing && overlayMeasured && progress.value < 1f) {
             progress.animateTo(1f, Motion.overlayExpand)
         }
     }
@@ -3104,7 +3238,7 @@ internal fun SinglePhotoPreviewOverlay(
     // Keep consuming back while collapsing; do not pop the workbench underneath.
     BackHandler { startClose() }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .drawBehind { drawRect(Color.Black, alpha = 0.90f * progress.value) }
@@ -3114,13 +3248,15 @@ internal fun SinglePhotoPreviewOverlay(
             // 阻断未被大图手势处理的拖动，避免事件穿透到设置页滚动容器。
             .pointerInput(Unit) { detectDragGestures { change, _ -> change.consume() } },
     ) {
+        // A resized window gets a fresh fit and no pan from the previous viewport.
+        val viewportKey = remember(bitmap, constraints.maxWidth, constraints.maxHeight) { Any() }
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
                     val bounds = overlayBounds
                     val anchor = anchorRect
-                    if (bounds != null && anchor != null && bounds.width > 0f && bounds.height > 0f) {
+                    if (bounds != null && !bounds.isEmpty && anchor != null && !anchor.isEmpty) {
                         transformOrigin = TransformOrigin(
                             (anchor.center.x - bounds.left) / bounds.width,
                             (anchor.center.y - bounds.top) / bounds.height,
@@ -3143,7 +3279,7 @@ internal fun SinglePhotoPreviewOverlay(
         ) {
             ZoomablePreviewViewport(
                 imageSize = IntSize(bitmap.width, bitmap.height),
-                stateKey = bitmap,
+                stateKey = viewportKey,
                 rotationDegrees = rotationDegrees,
                 isCurrent = true,
                 zoomEnabled = true,
@@ -3154,7 +3290,7 @@ internal fun SinglePhotoPreviewOverlay(
             ) { imageTransform, _ ->
                 Image(
                     bitmap = if (comparing) comparisonBitmap ?: bitmap else bitmap,
-                    contentDescription = title,
+                    contentDescription = stringResource(R.string.photo_effects),
                     contentScale = ContentScale.Fit,
                     modifier = imageTransform,
                 )
@@ -3162,18 +3298,6 @@ internal fun SinglePhotoPreviewOverlay(
         }
 
         val singleMetrics = LocalAdaptiveLayoutMetrics.current
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelMedium,
-            color = Color.White.copy(alpha = 0.85f * progress.value),
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .padding(top = singleMetrics.topBarTopPadding(12.dp), start = 52.dp, end = 52.dp),
-        )
-
         Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)

@@ -2,6 +2,7 @@ package com.ztransfer.ui.screen
 
 import com.ztransfer.protocol.NikonCamera
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -51,6 +52,24 @@ class BurstGridItemsTest {
         assertEquals(files.map { it.handle }, expanded.drop(1).map {
             (it as ThumbnailGridItem.Photo).file.handle
         })
+    }
+
+    @Test
+    fun previewReturnFindsTheCollectionCardWithOrWithoutVisibleMembers() {
+        val groups = listOf(FileGroup("earlier", listOf(file(4))), FileGroup("burst", files))
+        val key = burstCollectionGridKey("burst-a")
+        for (expanded in listOf(emptySet(), setOf("burst-a"))) {
+            val index = thumbnailGridIndexForKey(groups, setOf("earlier"), burstIds, true, expanded, key)
+            assertEquals(2, index)
+        }
+        assertEquals(3, thumbnailGridIndexForKey(groups, setOf("earlier"), burstIds, true, setOf("burst-a"), 1))
+        assertNull(thumbnailGridIndexForKey(groups, setOf("earlier"), burstIds, true, emptySet(), 1))
+    }
+
+    @Test
+    fun previewReturnSkipsACollectionThatIsNoLongerDisplayed() {
+        val groups = listOf(FileGroup("burst", files.take(1)))
+        assertNull(thumbnailGridIndexForKey(groups, emptySet(), burstIds, true, emptySet(), burstCollectionGridKey("burst-a")))
     }
 
     @Test

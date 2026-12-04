@@ -1,9 +1,25 @@
 package com.ztransfer.ui.screen
 
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.ztransfer.ui.util.windowControlDisplayInsets
+
+internal val AppContentGutter = 12.dp
+internal val AppToolbarButtonHeight = 36.dp
+internal val EffectsControlsMinWidth = 272.dp
+private val EffectsPreviewMinWidth = 240.dp
+internal val PreviewActionButtonSize = 44.dp
+internal val PreviewPortraitToolbarBottom = 32.dp
+
+internal fun portraitAlbumPreviewBottomPadding(navigationBottom: Dp): Dp =
+    navigationBottom + PreviewPortraitToolbarBottom + PreviewActionButtonSize + AppContentGutter
 
 /**
  * Window-driven responsive layout metrics shared across all screens.
@@ -16,15 +32,15 @@ data class AdaptiveLayoutMetrics(
     val height: Dp = 915.dp,
     val statusBarTop: Dp = 0.dp,
     val isLandscape: Boolean = width > height,
-    val displayCutoutTop: Dp = 0.dp,
+    val displaySafeTop: Dp = 0.dp,
 ) {
     /** Compact-height landscape (typically phone landscape, height < 500dp). */
     val isCompactHeightLandscape: Boolean
         get() = isLandscape && height < 500.dp
 
-    /** Threshold for side-by-side preview + controls layout in Photo Effects. */
+    /** Both columns must fit, including the gap and the panel's two content gutters. */
     val usesSideBySideEffectsLayout: Boolean
-        get() = isLandscape && width >= 600.dp
+        get() = isLandscape && width >= EffectsPreviewMinWidth + EffectsControlsMinWidth + AppContentGutter * 3
 
     /**
      * Extra top breathing room in landscape only when system status bar insets collapse below 12dp.
@@ -37,13 +53,13 @@ data class AdaptiveLayoutMetrics(
     /**
      * Unified top padding for floating headers across all screens.
      * - Portrait: keeps exact `statusBarTop + portraitExtra`.
-     * - Landscape: clears the physical top cutout even when the status bar is hidden.
-     *   Layouts that already apply the cutout as a window inset can opt out here.
+     * - Landscape: clears the display's top safe area even when the status bar is hidden.
+     *   Layouts that already apply the safe area as a window inset can opt out here.
      */
-    fun topBarTopPadding(portraitExtra: Dp = 6.dp, includeDisplayCutout: Boolean = true): Dp {
+    fun topBarTopPadding(portraitExtra: Dp = 6.dp, includeDisplaySafeTop: Boolean = true): Dp {
         if (!isLandscape) return statusBarTop + portraitExtra
         val barSpacing = (statusBarTop - 4.dp).coerceAtLeast(8.dp)
-        return if (includeDisplayCutout) maxOf(barSpacing, displayCutoutTop) else barSpacing
+        return if (includeDisplaySafeTop) maxOf(barSpacing, displaySafeTop) else barSpacing
     }
 
     val connectionCardsMaxWidth: Dp
@@ -74,3 +90,23 @@ data class AdaptiveLayoutMetrics(
 }
 
 val LocalAdaptiveLayoutMetrics = staticCompositionLocalOf { AdaptiveLayoutMetrics() }
+
+@Composable
+internal fun adaptiveLayoutMetrics(
+    windowWidth: Dp,
+    windowHeight: Dp,
+    contentInsets: WindowInsets,
+    statusBarVisible: Boolean = true,
+): AdaptiveLayoutMetrics {
+    val direction = LocalLayoutDirection.current
+    val safe = contentInsets.asPaddingValues()
+    val isLandscape = windowWidth > windowHeight
+    return AdaptiveLayoutMetrics(
+        width = (windowWidth - safe.calculateLeftPadding(direction) - safe.calculateRightPadding(direction))
+            .coerceAtLeast(0.dp),
+        height = (windowHeight - safe.calculateTopPadding() - safe.calculateBottomPadding()).coerceAtLeast(0.dp),
+        statusBarTop = if (statusBarVisible) WindowInsets.statusBars.asPaddingValues().calculateTopPadding() else 0.dp,
+        isLandscape = isLandscape,
+        displaySafeTop = if (isLandscape) windowControlDisplayInsets().asPaddingValues().calculateTopPadding() else 0.dp,
+    )
+}

@@ -51,7 +51,6 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.testTag
@@ -76,8 +75,8 @@ import com.ztransfer.ui.theme.AppTheme
 import com.ztransfer.ui.theme.ZTransferTheme
 import com.ztransfer.ui.theme.rememberAppBackgroundBrush
 import com.ztransfer.ui.util.navigationControlsPadding
-import com.ztransfer.ui.util.landscapeSideInsets
-import com.ztransfer.ui.util.landscapeListInsets
+import com.ztransfer.ui.util.ProvideWindowDisplayGeometry
+import com.ztransfer.ui.util.landscapeControlInsets
 import com.ztransfer.ui.util.rememberHaptics
 import com.ztransfer.ui.util.applyStatusBarVisibility
 import com.ztransfer.ui.util.applyNavigationBarLayout
@@ -151,51 +150,35 @@ class MainActivity : ComponentActivity() {
                 LocalConfiguration provides localeContext.configuration,
             ) {
                 ZTransferTheme(themeMode = transferState.themeMode, skinPreset = transferState.skinPreset) {
-                    val orientation = baseConfiguration.orientation
-                    val landscape = orientation == Configuration.ORIENTATION_LANDSCAPE
-                    BoxWithConstraints(
-                        Modifier
-                            .fillMaxSize()
-                            .background(rememberAppBackgroundBrush())
-                            .clipToBounds(),
-                    ) {
-                        val sidePadding = landscapeSideInsets(orientation).asPaddingValues()
-                        val direction = LocalLayoutDirection.current
-                        val safeWidth = (maxWidth - sidePadding.calculateLeftPadding(direction) -
-                            sidePadding.calculateRightPadding(direction)).coerceAtLeast(0.dp)
-                        val landscapeLayout = landscape || maxWidth > maxHeight
-                        val statusBarTop = if (landscape) {
-                            0.dp
-                        } else {
-                            WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-                        }
-                        val displayCutoutTop = if (landscape) {
-                            WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
-                        } else {
-                            0.dp
-                        }
-                        val adaptiveMetrics = remember(safeWidth, maxHeight, statusBarTop, landscapeLayout, displayCutoutTop) {
-                            AdaptiveLayoutMetrics(
-                                width = safeWidth,
-                                height = maxHeight,
-                                statusBarTop = statusBarTop,
-                                isLandscape = landscapeLayout,
-                                displayCutoutTop = displayCutoutTop,
-                            )
-                        }
-                        CompositionLocalProvider(
-                            LocalAdaptiveLayoutMetrics provides adaptiveMetrics,
+                    ProvideWindowDisplayGeometry {
+                        val orientation = baseConfiguration.orientation
+                        val landscape = orientation == Configuration.ORIENTATION_LANDSCAPE
+                        BoxWithConstraints(
+                            Modifier
+                                .fillMaxSize()
+                                .background(rememberAppBackgroundBrush())
+                                .clipToBounds(),
                         ) {
-                            var hintVisible by remember { mutableStateOf(showFirstLaunchNotificationHint) }
-                            LaunchedEffect(showFirstLaunchNotificationHint) {
-                                if (!showFirstLaunchNotificationHint) return@LaunchedEffect
-                                // Give the home hint a frame before opening the system permission dialog.
-                                withFrameNanos { }
-                                requestNotificationPermissionIfNeeded()
-                                delay(FIRST_LAUNCH_HINT_DURATION_MS)
-                                hintVisible = false
+                            val metrics = adaptiveLayoutMetrics(
+                                windowWidth = maxWidth,
+                                windowHeight = maxHeight,
+                                contentInsets = landscapeControlInsets(orientation),
+                                statusBarVisible = !landscape,
+                            )
+                            CompositionLocalProvider(
+                                LocalAdaptiveLayoutMetrics provides metrics,
+                            ) {
+                                var hintVisible by remember { mutableStateOf(showFirstLaunchNotificationHint) }
+                                LaunchedEffect(showFirstLaunchNotificationHint) {
+                                    if (!showFirstLaunchNotificationHint) return@LaunchedEffect
+                                    // Give the home hint a frame before opening the system permission dialog.
+                                    withFrameNanos { }
+                                    requestNotificationPermissionIfNeeded()
+                                    delay(FIRST_LAUNCH_HINT_DURATION_MS)
+                                    hintVisible = false
+                                }
+                                MainScreen(transferViewModel, showNotificationHint = hintVisible)
                             }
-                            MainScreen(transferViewModel, showNotificationHint = hintVisible)
                         }
                     }
                 }
@@ -332,7 +315,7 @@ private fun FilesQueueWorkspace(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .fillMaxWidth()
-                    .windowInsetsPadding(landscapeListInsets())
+                    .windowInsetsPadding(landscapeControlInsets())
                     .graphicsLayer {
                         // 保持淡入前后相同的合成方式，避免 alpha=1 时阴影切换绘制路径。
                         compositingStrategy = CompositingStrategy.Offscreen
@@ -506,17 +489,17 @@ internal fun SharedQueueControls(
 
     val metrics = LocalAdaptiveLayoutMetrics.current
     val sharedTopPadding = metrics.topBarTopPadding(6.dp)
-    Box(Modifier.fillMaxSize().windowInsetsPadding(landscapeListInsets())) {
+    Box(Modifier.fillMaxSize().windowInsetsPadding(landscapeControlInsets())) {
         // 入队飞行只需要固定的右缘与垂直中心；锚点独立于会逐帧变宽的胶囊，
         // 速度/数量变化时不再重复计算全局坐标或向 MainScreen 回写状态。
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(end = 12.dp, top = sharedTopPadding),
+                .padding(end = AlbumQueueEndPadding, top = sharedTopPadding),
         ) {
             Spacer(
                 modifier = Modifier
-                    .size(width = 1.dp, height = 36.dp)
+                    .size(width = 1.dp, height = AppToolbarButtonHeight)
                     .onGloballyPositioned { coordinates ->
                         if (coordinates.isAttached) {
                             val bounds = coordinates.boundsInRoot()
@@ -540,7 +523,7 @@ internal fun SharedQueueControls(
                 // container is TopEnd-aligned, so the extra start padding keeps
                 // the row's resting bounds unchanged while preventing the
                 // 1.18x scale from being clipped by the overlay boundary.
-                .padding(start = 48.dp, end = 12.dp, top = sharedTopPadding, bottom = 6.dp),
+                .padding(start = 48.dp, end = AlbumQueueEndPadding, top = sharedTopPadding, bottom = 6.dp),
         ) {
             Row(
                 modifier = Modifier

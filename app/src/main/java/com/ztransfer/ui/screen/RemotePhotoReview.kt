@@ -1,5 +1,6 @@
 package com.ztransfer.ui.screen
 
+import android.content.res.Configuration
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
@@ -34,6 +35,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -51,6 +53,7 @@ import com.ztransfer.ui.theme.LocalButtonTexturePalette
 import com.ztransfer.ui.theme.SkinPreset
 import com.ztransfer.ui.util.navigationControls
 import com.ztransfer.ui.util.navigationControlsPadding
+import com.ztransfer.ui.util.windowControlDisplayInsets
 import com.ztransfer.viewmodel.CameraViewModel
 import com.ztransfer.viewmodel.RemoteReviewCatalog
 import com.ztransfer.viewmodel.TransferViewModel
@@ -87,7 +90,10 @@ internal fun BoxScope.RemoteReviewCloseButton(landscape: Boolean, onClick: () ->
 /** The native review uses the full bottom edge. Software rotation maps system bars to the new axes. */
 @Composable
 internal fun RemoteReviewSurface(rotation: Int, modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
-    val safe = WindowInsets.safeDrawing.union(WindowInsets.navigationControls)
+    val baseInsets = WindowInsets.safeDrawing.union(WindowInsets.navigationControls)
+    val safe = if (rotation != 0 || LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+        baseInsets.union(windowControlDisplayInsets())
+    } else baseInsets
     val contentInsets = if (rotation == 0) {
         Modifier.windowInsetsPadding(safe.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
     } else {

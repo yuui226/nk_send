@@ -9,6 +9,8 @@ import kotlin.math.roundToInt
 
 internal data class PreviewAnchorBounds(val image: Rect, val visible: Rect)
 
+internal data class PreviewReturnTarget(val gridKey: Any, val bounds: PreviewAnchorBounds)
+
 /** A uniform transform about the layer's origin, with clipping in its untransformed coordinates. */
 internal data class PreviewAnchorFrame(val scale: Float, val translation: Offset, val clip: Rect,
     val rotation: Float, val clipRotation: Float)

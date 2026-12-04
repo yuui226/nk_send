@@ -4,6 +4,8 @@ import com.ztransfer.protocol.probeMovieFormat
 import com.ztransfer.protocol.probeLegacyVideoTime
 import com.ztransfer.ui.util.navigationControls
 import com.ztransfer.ui.util.navigationControlsPadding
+import com.ztransfer.ui.util.landscapeControlInsets
+import com.ztransfer.ui.util.windowControlDisplayInsets
 import com.ztransfer.util.HistogramMode
 import com.ztransfer.lut.LutFolderRepository
 import com.ztransfer.lut.LutMonitorState
@@ -418,10 +420,11 @@ fun RemoteScreen(
     // 竖屏下软件旋转时，系统顶部/底部 inset 映射为横屏内容的左/右安全边；
     // 原生横屏在监看内容层处理左右安全区，背景仍铺满屏幕。
     val rotationStatusInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val rotationCutoutInset = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
-    val rotationLeftInset = maxOf(rotationStatusInset, rotationCutoutInset, 6.dp)
-    val rotationRightInset = WindowInsets.navigationControls.asPaddingValues().calculateBottomPadding()
-    val nativeSafeInsets = WindowInsets.safeDrawing.union(WindowInsets.navigationControls).asPaddingValues()
+    val displayInsets = windowControlDisplayInsets()
+    val displayTopInset = displayInsets.asPaddingValues().calculateTopPadding()
+    val rotationLeftInset = maxOf(rotationStatusInset, displayTopInset, 6.dp)
+    val rotationRightInset = WindowInsets.navigationControls.union(displayInsets).asPaddingValues().calculateBottomPadding()
+    val nativeSafeInsets = landscapeControlInsets().asPaddingValues()
     val nativeLandscapeLeftInset = maxOf(
         nativeSafeInsets.calculateLeftPadding(androidx.compose.ui.unit.LayoutDirection.Ltr),
         6.dp,
@@ -596,7 +599,7 @@ fun RemoteScreen(
                         landscapeLayout = isLandscape,
                         monitorPadding = PaddingValues.Absolute(
                             left = contentInsets.first,
-                            top = if (nativeLandscape) rotationCutoutInset else 0.dp,
+                            top = if (nativeLandscape) displayTopInset else 0.dp,
                             right = contentInsets.second,
                         ),
                         tools = tools,
@@ -3232,11 +3235,6 @@ private fun RemoteContent(
 
     // 软件横屏的系统导航栏已映射到侧边；原生布局的底部可继续显示取景内容。
     val navigationBottomInsets = WindowInsets.navigationControls.only(WindowInsetsSides.Bottom)
-    val landscapeControlsBottomInset = if (rotation == 0) {
-        navigationBottomInsets.asPaddingValues().calculateBottomPadding()
-    } else {
-        0.dp
-    }
 
     // ---------- 布局 ----------
     Box(Modifier.fillMaxSize()) {
@@ -3426,11 +3424,12 @@ private fun RemoteContent(
         )
         } else {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val monitorLayout = landscapeMonitorLayout(maxWidth.value,
-                    (maxHeight.value - if (reviewVisible && trialLeftSeconds != null) 28f else 0f).coerceAtLeast(0f),
-                    viewfinderAspect * desqueezeMultiplier,
+                val monitorLayout = landscapeMonitorLayout(
+                    width = maxWidth.value,
+                    height = maxHeight.value,
+                    imageAspect = viewfinderAspect * desqueezeMultiplier,
                     photoReview = reviewVisible,
-                    controlsBottomInset = landscapeControlsBottomInset.value,
+                    controlsBottomInset = landscapeMonitorBottomInset(rotation, trialLeftSeconds != null).value,
                 )
                 val imageX = monitorLayout.image.x.dp
                 val imageY = monitorLayout.image.y.dp
@@ -3601,7 +3600,9 @@ private fun RemoteContent(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .then(
-                        if (rotation == 0) Modifier.windowInsetsPadding(navigationBottomInsets) else Modifier
+                        if (rotation == 0) {
+                            Modifier.windowInsetsPadding(if (landscapeLayout) landscapeMonitorBottomInsets() else navigationBottomInsets)
+                        } else Modifier
                     )
                     .padding(
                         end = if (landscapeLayout) 6.dp else 16.dp,
@@ -4058,6 +4059,19 @@ private fun BatteryPill(percent: Int?) {
             }
         }
     }
+}
+
+@Composable
+private fun landscapeMonitorBottomInsets(): WindowInsets =
+    WindowInsets.navigationControls.union(windowControlDisplayInsets()).only(WindowInsetsSides.Bottom)
+
+@Composable
+private fun landscapeMonitorBottomInset(rotation: Int, hasTrialBadge: Boolean): androidx.compose.ui.unit.Dp {
+    val deviceBottom = if (rotation == 0) landscapeMonitorBottomInsets().asPaddingValues().calculateBottomPadding() else 0.dp
+    if (!hasTrialBadge) return deviceBottom
+    val badgeLineHeight = MaterialTheme.typography.labelMedium.lineHeight
+    val badgeHeight = with(LocalDensity.current) { badgeLineHeight.toDp() }
+    return deviceBottom + badgeHeight + 4.dp + MonitorPhotoCaptureClearance.dp
 }
 
 /** 免费监看余量固定在整页右下角，不占用取景器内的状态叠层空间。 */
