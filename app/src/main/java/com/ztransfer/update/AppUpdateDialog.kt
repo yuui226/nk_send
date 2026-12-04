@@ -20,7 +20,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -29,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -42,8 +45,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.ztransfer.ui.util.AppDialog
 import com.ztransfer.BuildConfig
 import com.ztransfer.R
 import com.ztransfer.license.LicenseManager
@@ -132,9 +135,9 @@ fun AppUpdateHost(
         state is AppUpdateManager.UiState.Verifying ||
         state is AppUpdateManager.UiState.Failed
 
-    Dialog(
+    AppDialog(
         onDismissRequest = {
-            if (required) return@Dialog
+            if (required) return@AppDialog
             when (state) {
                 is AppUpdateManager.UiState.Downloading -> AppUpdateManager.cancelDownload(info)
                 is AppUpdateManager.UiState.Available,
@@ -189,12 +192,22 @@ fun AppUpdateHost(
                         )
                     }
                     if (info.notes.isNotBlank()) {
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            info.notes,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.onBackground
-                        )
+                        // Measure the fixed header and actions first so only the release notes scroll.
+                        key(info.versionCode) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .fillMaxWidth()
+                                    .padding(top = 12.dp)
+                                    .verticalScroll(rememberScrollState()),
+                            ) {
+                                Text(
+                                    info.notes,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.onBackground
+                                )
+                            }
+                        }
                     }
                     if (showStatus) {
                         Spacer(Modifier.height(14.dp))

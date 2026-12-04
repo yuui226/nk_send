@@ -2,7 +2,9 @@ package com.ztransfer
 
 import android.Manifest
 import android.app.Activity
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -38,6 +40,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
@@ -48,6 +51,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.testTag
@@ -71,7 +75,12 @@ import com.ztransfer.ui.screen.*
 import com.ztransfer.ui.theme.AppTheme
 import com.ztransfer.ui.theme.ZTransferTheme
 import com.ztransfer.ui.theme.rememberAppBackgroundBrush
+import com.ztransfer.ui.util.navigationControlsPadding
+import com.ztransfer.ui.util.landscapeCutoutInsets
+import com.ztransfer.ui.util.landscapeListInsets
 import com.ztransfer.ui.util.rememberHaptics
+import com.ztransfer.ui.util.applyStatusBarVisibility
+import com.ztransfer.ui.util.applyNavigationBarLayout
 import com.ztransfer.protocol.CameraConnectionType
 import com.ztransfer.protocol.CameraEndpointOverride
 import com.ztransfer.protocol.NikonCamera
@@ -112,6 +121,8 @@ class MainActivity : ComponentActivity() {
         // 每 6 小时至多检查一次；软更新每日最多提示一次，硬更新始终阻止继续使用。
         AppUpdateManager.init(applicationContext)
         enableEdgeToEdge()   // 内容延伸到系统栏后面，各屏自行处理 inset
+        window.applyNavigationBarLayout(edgeToEdge = true)
+        window.applyStatusBarVisibility(resources.configuration.orientation)
         val showFirstLaunchNotificationHint = shouldShowFirstLaunchNotificationHint(
             sdkInt = Build.VERSION.SDK_INT,
             firstLaunch = claimFirstLaunch(),
@@ -140,19 +151,61 @@ class MainActivity : ComponentActivity() {
                 LocalConfiguration provides localeContext.configuration,
             ) {
                 ZTransferTheme(themeMode = transferState.themeMode, skinPreset = transferState.skinPreset) {
-                    var hintVisible by remember { mutableStateOf(showFirstLaunchNotificationHint) }
-                    LaunchedEffect(showFirstLaunchNotificationHint) {
-                        if (!showFirstLaunchNotificationHint) return@LaunchedEffect
-                        // Give the home hint a frame before opening the system permission dialog.
-                        withFrameNanos { }
-                        requestNotificationPermissionIfNeeded()
-                        delay(FIRST_LAUNCH_HINT_DURATION_MS)
-                        hintVisible = false
+                    val orientation = baseConfiguration.orientation
+                    val landscape = orientation == Configuration.ORIENTATION_LANDSCAPE
+                    BoxWithConstraints(
+                        Modifier
+                            .fillMaxSize()
+                            .background(rememberAppBackgroundBrush())
+                            .clipToBounds(),
+                    ) {
+                        val cutoutPadding = landscapeCutoutInsets(orientation).asPaddingValues()
+                        val direction = LocalLayoutDirection.current
+                        val safeWidth = (maxWidth - cutoutPadding.calculateLeftPadding(direction) -
+                            cutoutPadding.calculateRightPadding(direction)).coerceAtLeast(0.dp)
+                        val landscapeLayout = landscape || maxWidth > maxHeight
+                        val statusBarTop = if (landscape) {
+                            0.dp
+                        } else {
+                            WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+                        }
+                        val adaptiveMetrics = remember(safeWidth, maxHeight, statusBarTop, landscapeLayout) {
+                            AdaptiveLayoutMetrics(
+                                width = safeWidth,
+                                height = maxHeight,
+                                statusBarTop = statusBarTop,
+                                isLandscape = landscapeLayout,
+                            )
+                        }
+                        CompositionLocalProvider(
+                            LocalAdaptiveLayoutMetrics provides adaptiveMetrics,
+                        ) {
+                            var hintVisible by remember { mutableStateOf(showFirstLaunchNotificationHint) }
+                            LaunchedEffect(showFirstLaunchNotificationHint) {
+                                if (!showFirstLaunchNotificationHint) return@LaunchedEffect
+                                // Give the home hint a frame before opening the system permission dialog.
+                                withFrameNanos { }
+                                requestNotificationPermissionIfNeeded()
+                                delay(FIRST_LAUNCH_HINT_DURATION_MS)
+                                hintVisible = false
+                            }
+                            MainScreen(transferViewModel, showNotificationHint = hintVisible)
+                        }
                     }
-                    MainScreen(transferViewModel, showNotificationHint = hintVisible)
                 }
             }
         }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        window.applyNavigationBarLayout(edgeToEdge = true)
+        window.applyStatusBarVisibility(newConfig.orientation)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) window.applyNavigationBarLayout(edgeToEdge = true)
     }
 
     override fun onStart() {
@@ -273,6 +326,7 @@ private fun FilesQueueWorkspace(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .fillMaxWidth()
+                    .windowInsetsPadding(landscapeListInsets())
                     .graphicsLayer {
                         // 保持淡入前后相同的合成方式，避免 alpha=1 时阴影切换绘制路径。
                         compositingStrategy = CompositingStrategy.Offscreen
@@ -325,6 +379,7 @@ private fun CameraState.toMainCameraUiState(): MainCameraUiState = MainCameraUiS
 
 private data class MainTransferUiState(
     val isTransferring: Boolean,
+    val allowLandscape: Boolean,
     val keepScreenOn: Boolean,
     val filterDateRange: PhotoDateRange?,
     val photoLoadingRangeDays: Int,
@@ -332,6 +387,7 @@ private data class MainTransferUiState(
 
 private fun TransferState.toMainTransferUiState(): MainTransferUiState = MainTransferUiState(
     isTransferring = isTransferring,
+    allowLandscape = allowLandscape,
     keepScreenOn = keepScreenOn,
     filterDateRange = filterDateRange,
     photoLoadingRangeDays = photoLoadingRange.days,
@@ -442,14 +498,15 @@ internal fun SharedQueueControls(
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
+    val metrics = LocalAdaptiveLayoutMetrics.current
+    val sharedTopPadding = metrics.topBarTopPadding(6.dp)
+    Box(Modifier.fillMaxSize().windowInsetsPadding(landscapeListInsets())) {
         // 入队飞行只需要固定的右缘与垂直中心；锚点独立于会逐帧变宽的胶囊，
         // 速度/数量变化时不再重复计算全局坐标或向 MainScreen 回写状态。
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .statusBarsPadding()
-                .padding(end = 12.dp, top = 6.dp),
+                .padding(end = 12.dp, top = sharedTopPadding),
         ) {
             Spacer(
                 modifier = Modifier
@@ -473,12 +530,11 @@ internal fun SharedQueueControls(
                     alpha = visibilityAlpha()
                 }
                 .padding(bottom = 16.dp)
-                .statusBarsPadding()
                 // Reserve a left-side spill area for the catch animation.  The
                 // container is TopEnd-aligned, so the extra start padding keeps
                 // the row's resting bounds unchanged while preventing the
                 // 1.18x scale from being clipped by the overlay boundary.
-                .padding(start = 48.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+                .padding(start = 48.dp, end = 12.dp, top = sharedTopPadding, bottom = 6.dp),
         ) {
             Row(
                 modifier = Modifier
@@ -562,7 +618,7 @@ internal fun SharedQueueControls(
             exit = fadeOut() + slideOutVertically { it / 2 },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
+                .navigationControlsPadding()
                 .padding(bottom = 28.dp),
         ) {
             BottomGlassHint(text = stringResource(R.string.pause_after_current_hint))
@@ -608,7 +664,8 @@ fun MainScreen(transferViewModel: TransferViewModel, showNotificationHint: Boole
     val workspaceTopFading by remember { derivedStateOf { workspaceTopAlpha.value > 0f } }
     var queuePageVisible by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
-    val exitHintBottomPadding = (LocalConfiguration.current.screenHeightDp * 0.12f).dp
+    val metrics = LocalAdaptiveLayoutMetrics.current
+    val exitHintBottomPadding = metrics.height * 0.12f
     val backExitHint = stringResource(R.string.return_again_to_exit)
     var lastBackTime by rememberSaveable { mutableLongStateOf(0L) }
     var backExitHintVisible by remember { mutableStateOf(false) }
@@ -790,6 +847,19 @@ fun MainScreen(transferViewModel: TransferViewModel, showNotificationHint: Boole
         }
     }
 
+    // 允许横屏（默认开）：开启后跟随设备方向自由切换；关闭时锁定竖屏并立刻切回竖屏。
+    val activity = context.findActivity()
+    DisposableEffect(activity, transferState.allowLandscape) {
+        if (activity != null) {
+            activity.requestedOrientation = if (transferState.allowLandscape) {
+                ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
+        }
+        onDispose { }
+    }
+
     // 屏幕常亮（设置项，默认开）：FLAG_KEEP_SCREEN_ON 只在本应用窗口前台可见时生效，
     // 切到后台/其它应用自动失效，不会全局锁屏幕。
     val view = LocalView.current
@@ -800,14 +870,10 @@ fun MainScreen(transferViewModel: TransferViewModel, showNotificationHint: Boole
         onDispose { window?.clearFlags(flag) }
     }
 
-    // 页面底色：浅色用纯色防止截图出现水平色带，深色保留纵向微渐变；
-    // 各页共用这一处。恒黑页（遥控/预览）自绘黑底不受影响。
-    val backgroundBrush = rememberAppBackgroundBrush()
     Box(Modifier.fillMaxSize()) {
         Scaffold(
             containerColor = Color.Transparent,
-            modifier = Modifier.background(backgroundBrush),
-            // 不消费系统栏 inset，交由各屏自行处理（文件列表 edge-to-edge，其余用 systemBarsPadding）
+            // 页面铺到透明系统栏后面，交互控件自行避让。
             contentWindowInsets = WindowInsets(0, 0, 0, 0)
         ) { paddingValues ->
             NavHost(
@@ -958,7 +1024,7 @@ fun MainScreen(transferViewModel: TransferViewModel, showNotificationHint: Boole
             exit = fadeOut() + slideOutVertically { it / 2 },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
+                .navigationControlsPadding()
                 .padding(bottom = exitHintBottomPadding),
         ) {
             BottomGlassHint(
@@ -972,7 +1038,7 @@ fun MainScreen(transferViewModel: TransferViewModel, showNotificationHint: Boole
             exit = fadeOut() + slideOutVertically { it / 2 },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
+                .navigationControlsPadding()
                 .padding(bottom = 28.dp),
         ) {
             BottomGlassHint(text = stringResource(R.string.sta_reconnect_attempting))

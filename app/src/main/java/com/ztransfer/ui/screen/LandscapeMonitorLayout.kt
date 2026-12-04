@@ -1,6 +1,6 @@
 package com.ztransfer.ui.screen
 
-/** All dimensions are dp in the already inset-safe landscape viewport. */
+/** All dimensions are dp in the landscape viewport. */
 internal data class MonitorBounds(val x: Float, val y: Float, val width: Float, val height: Float) {
     val right get() = x + width
     val bottom get() = y + height
@@ -46,12 +46,14 @@ internal fun landscapeMonitorLayout(
     height: Float,
     imageAspect: Float,
     photoReview: Boolean = false,
+    controlsBottomInset: Float = 0f,
 ): LandscapeMonitorLayout {
     require(width.isFinite() && height.isFinite() && width >= 0f && height >= 0f)
     require(imageAspect.isFinite() && imageAspect > 0f)
     val shutter = (height * .18f).coerceIn(48f, 64f)
     val fullWidth = minOf((width - 8f).coerceAtLeast(0f),
         (height - 8f).coerceAtLeast(0f) * imageAspect)
+    val controlsBottom = (height - controlsBottomInset).coerceAtLeast(0f)
     // Never reserve a two-column rail just because the viewport is short.
     val minimumRail = if (photoReview) 128f else 116f
     val sideWidth = minOf(fullWidth, (width - minimumRail - 16f).coerceAtLeast(0f))
@@ -59,22 +61,22 @@ internal fun landscapeMonitorLayout(
     // rows beside the capture cluster. A fixed 164dp reservation wastes the
     // space freed by desqueeze and can incorrectly keep the side rail.
     val bottomHeight = 40f + maxOf(46f * 2f + 4f, maxOf(36f, shutter) + if (photoReview) 52f else 40f)
-    val bottomWidth = if (width >= 360f && height >= bottomHeight + 16f)
-        minOf(fullWidth, (height - bottomHeight - 16f) * imageAspect) else -1f
+    val bottomWidth = if (width >= 360f && controlsBottom >= bottomHeight + 16f)
+        minOf(fullWidth, (controlsBottom - bottomHeight - 16f) * imageAspect) else -1f
     val useBottom = bottomWidth > sideWidth + .01f
     val imageWidth = if (useBottom) bottomWidth else sideWidth
     val imageHeight = imageWidth / imageAspect
     val imageY = if (useBottom) minOf((height - imageHeight) / 2f,
-        height - bottomHeight - 12f - imageHeight).coerceAtLeast(4f)
+        controlsBottom - bottomHeight - 12f - imageHeight).coerceAtLeast(4f)
         else (height - imageHeight) / 2f
     val image = MonitorBounds(minOf(4f, width), imageY, imageWidth, imageHeight)
     val controls = if (useBottom) {
         MonitorBounds(4f, image.bottom + 8f, (width - 8f).coerceAtLeast(0f),
-            (height - image.bottom - 12f).coerceAtLeast(0f))
+            (controlsBottom - image.bottom - 12f).coerceAtLeast(0f))
     } else {
         val rightX = (image.right + 8f).coerceAtMost(width)
         MonitorBounds(rightX, minOf(8f, height), (width - rightX - 4f).coerceAtLeast(0f),
-            (height - 12f).coerceAtLeast(0f))
+            (controlsBottom - 12f).coerceAtLeast(0f))
     }
     val columns = if (useBottom) 2 else if (controls.width >= 176f) 2 else 1
     // Enlarge within existing free width only; keep the left DISP/rotation column clear.

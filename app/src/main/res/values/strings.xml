@@ -181,6 +181,7 @@
     <string name="skin_wood">Wood</string>
     <string name="skin_camera_controls">Camera Buttons</string>
     <string name="cd_skin">UI Skin</string>
+    <string name="allow_landscape">Allow landscape</string>
     <string name="haptic_feedback">Haptic feedback</string>
     <string name="keep_screen_on">Keep screen on</string>
     <string name="version_label">ZTransfer v%1$s</string>
@@ -522,12 +523,13 @@
         <item quantity="one">Pro · %1$d day left</item>
         <item quantity="other">Pro · %1$d days left</item>
     </plurals>
-    <string name="purchase_renewed">Renewed · Valid until %1$s</string>
+    <string name="purchase_renewed">🎉 Renewed · Valid until %1$s</string>
     <string name="purchase_opening_alipay">Opening Alipay…</string>
     <string name="purchase_waiting">Complete the payment above — activation is automatic once confirmed.</string>
-    <string name="purchase_activated">Pro unlocked</string>
+    <string name="purchase_activated">🎉 Pro unlocked!</string>
     <string name="purchase_activation_code_label">Your activation code</string>
-    <string name="purchase_activation_code_keep">Keep this activation code safe. You\'ll need it when switching devices or reinstalling.</string>
+    <string name="purchase_activation_code_keep_title">Copy or screenshot your activation code now</string>
+    <string name="purchase_activation_code_keep">You\'ll need it when reinstalling the app or switching devices. You can also view it anytime via "Switch device".</string>
     <string name="settings_view_code">Switch device</string>
     <string name="settings_code_hint">Enter this code on the new device to switch — this one reverts to Free. Don\'t misuse it: misuse disables the code.</string>
     <string name="copy_code">Copy</string>
@@ -535,6 +537,7 @@
     <string name="purchase_paid_not_active">Payment received but auto-activation failed — copy the code above and use "Enter activation code".</string>
     <string name="purchase_code_copied">Activation code copied</string>
     <string name="purchase_done">Done</string>
+    <string name="purchase_saved_and_done">I\'ve saved it, get started</string>
     <string name="err_purchase_no_network">Check your connection and retry. If it still fails, try another phone hotspot or Wi-Fi network.</string>
     <string name="err_purchase_unreachable">Check your connection and retry. If it still fails, try another phone hotspot or Wi-Fi network.</string>
     <string name="err_purchase_failed">Couldn\'t create the order — try again later or contact support.</string>

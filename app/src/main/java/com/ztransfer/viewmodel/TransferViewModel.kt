@@ -642,6 +642,8 @@ data class TransferState(
     val collapseBurstPhotos: Boolean = false,
     // 照片网格手势：默认保持轻触传输、长按预览；开启后只交换两个触发入口。
     val tapToPreview: Boolean = false,
+    // 允许横屏（默认开启）：开启后跟随设备方向自由横竖屏；关闭后锁定竖屏，不影响监看横屏。
+    val allowLandscape: Boolean = true,
     // 触感反馈开关：默认开启，用户关闭后持久化，下次启动保持。
     val hapticsEnabled: Boolean = true,
     // 屏幕常亮（默认开启）：应用在前台时不熄屏——熄屏后系统会冻结进程/让 Wi-Fi 打盹，
@@ -1446,6 +1448,7 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
                 ),
                 collapseBurstPhotos = prefs.getBoolean("collapse_burst_photos", true),
                 tapToPreview = prefs.getBoolean("tap_to_preview", false),
+                allowLandscape = prefs.getBoolean("allow_landscape", true),
                 hapticsEnabled = prefs.getBoolean("haptics_enabled", true),
                 keepScreenOn = prefs.getBoolean("keep_screen_on", true),
                 mainSettingsHelpViewed = prefs.getBoolean(
@@ -1666,6 +1669,11 @@ class TransferViewModel(application: Application) : AndroidViewModel(application
     fun setSkinPreset(skin: SkinPreset) {
         prefs.edit().putString("skin_preset", skin.name).apply()
         _state.update { it.copy(skinPreset = skin) }
+    }
+
+    fun setAllowLandscape(enabled: Boolean) {
+        prefs.edit().putBoolean("allow_landscape", enabled).apply()
+        _state.update { it.copy(allowLandscape = enabled) }
     }
 
     fun setHapticsEnabled(enabled: Boolean) {

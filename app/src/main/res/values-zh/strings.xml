@@ -181,6 +181,7 @@
     <string name="skin_wood">木纹</string>
     <string name="skin_camera_controls">相机按键</string>
     <string name="cd_skin">界面皮肤</string>
+    <string name="allow_landscape">允许横屏</string>
     <string name="haptic_feedback">触感反馈</string>
     <string name="keep_screen_on">屏幕常亮</string>
     <string name="version_label">Z传 v%1$s</string>
@@ -520,12 +521,13 @@
     <plurals name="sub_expiring_soon">
         <item quantity="other">高级版剩余 %1$d 天</item>
     </plurals>
-    <string name="purchase_renewed">续费成功 · 有效期延长至 %1$s</string>
+    <string name="purchase_renewed">🎉 续费成功 · 有效期延长至 %1$s</string>
     <string name="purchase_opening_alipay">正在打开支付宝…</string>
     <string name="purchase_waiting">在上方页面完成支付，到账后自动激活。</string>
-    <string name="purchase_activated">高级版已解锁</string>
+    <string name="purchase_activated">🎉 恭喜，高级版已解锁！</string>
     <string name="purchase_activation_code_label">你的激活码</string>
-    <string name="purchase_activation_code_keep">换机或重装时需要此激活码，请妥善保存。</string>
+    <string name="purchase_activation_code_keep_title">请立即复制或截图保存激活码</string>
+    <string name="purchase_activation_code_keep">重装 App 或换机时需要输入此激活码，后续也可点击「换机」按钮随时查看。</string>
     <string name="settings_view_code">换机</string>
     <string name="settings_code_hint">在新设备输入此激活码即可换机，本机会恢复成免费版。请勿滥用，滥用会导致激活码失效。</string>
     <string name="copy_code">复制</string>
@@ -533,6 +535,7 @@
     <string name="purchase_paid_not_active">已收到付款但自动激活未成功，请复制上方激活码，用「输入激活码」完成激活。</string>
     <string name="purchase_code_copied">已复制激活码</string>
     <string name="purchase_done">完成</string>
+    <string name="purchase_saved_and_done">我已保存，开始使用</string>
     <string name="err_purchase_no_network">请检查网络后重试，仍失败可换用其他手机热点或 Wi-Fi。</string>
     <string name="err_purchase_unreachable">请检查网络后重试，仍失败可换用其他手机热点或 Wi-Fi。</string>
     <string name="err_purchase_failed">下单失败，请稍后重试或联系客服。</string>

@@ -18,6 +18,7 @@
     <string name="settings_help_theme">跟随系统，或固定使用深色、浅色。</string>
     <string name="settings_help_language">跟随系统，或选择应用语言。</string>
     <string name="settings_help_skin">更换按钮的外观材质。</string>
+    <string name="settings_help_allow_landscape">开启后，界面会跟随设备方向自动切换横竖屏（关闭则保持竖屏，不影响监看横屏）。</string>
     <string name="settings_help_haptics">开启或关闭操作时的振动。</string>
     <string name="settings_help_screen">使用 App 时保持屏幕亮起。</string>
     <string name="settings_help_pro">查看高级版权益并激活。</string>

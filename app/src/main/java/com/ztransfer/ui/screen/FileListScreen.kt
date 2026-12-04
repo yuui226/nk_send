@@ -3,6 +3,10 @@ package com.ztransfer.ui.screen
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 
+import com.ztransfer.ui.util.landscapeCutoutInsets
+import com.ztransfer.ui.util.landscapeListInsets
+import com.ztransfer.ui.util.navigationControls
+import com.ztransfer.ui.util.navigationControlsPadding
 import com.ztransfer.util.HistogramMode
 
 import android.app.Activity
@@ -10,6 +14,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.Bitmap
+import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -83,6 +88,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -114,6 +120,8 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -511,6 +519,7 @@ internal fun queueExecutionControl(
 /** 队列入口收起为普通按钮时使用固定材质种子，保证木纹/金属微纹在重组后保持一致。 */
 private const val QUEUE_ENTRY_BUTTON_TEXTURE_SEED = 0x2A71E001
 private const val REMOTE_BUSY_VISUAL_DELAY_MS = 180L
+private val FileGridSidePadding = 12.dp
 private val THUMBNAIL_THEME_BORDER_WIDTH = 0.75.dp
 private val TOP_BAR_COMPACT_BUTTON_MIN_WIDTH = 40.dp
 
@@ -819,12 +828,29 @@ fun FileListScreen(
     )
     // 筛选浮层的返回键收起由 FilterOverlay 内部（AnchorPopup 的 BackHandler）处理。
 
-    val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val metrics = LocalAdaptiveLayoutMetrics.current
+    val effectiveColumns = metrics.effectivePhotoColumns(transferState.thumbnailColumns)
+    var lastLayoutSize by remember { mutableStateOf(metrics.width to metrics.height) }
+    LaunchedEffect(metrics.width, metrics.height) {
+        val nextSize = metrics.width to metrics.height
+        if (nextSize != lastLayoutSize) {
+            lastLayoutSize = nextSize
+            if (queueFlights.isNotEmpty()) {
+                val cancelledCount = queueFlights.sumOf { if (it.holdsQueueCount) it.count else 0 }
+                queueFlights.clear()
+                if (cancelledCount > 0) latestQueueFlightsCancelled(cancelledCount)
+            }
+        }
+    }
+    val topInset = metrics.topBarTopPadding(0.dp)
+    val listInsets = landscapeListInsets()
+    val sidePadding = listInsets.asPaddingValues()
+    val layoutDirection = LocalLayoutDirection.current
+    val bottomInset = WindowInsets.navigationControls.asPaddingValues().calculateBottomPadding()
     // 列表内容内边距：顶部让出状态栏 + 悬浮控件高度；底部让出导航栏。内容本身 edge-to-edge。
     val listPadding = PaddingValues(
-        start = 12.dp,
-        end = 12.dp,
+        start = sidePadding.calculateStartPadding(layoutDirection) + FileGridSidePadding,
+        end = sidePadding.calculateEndPadding(layoutDirection) + FileGridSidePadding,
         top = topInset + 54.dp,
         bottom = bottomInset + 12.dp
     )
@@ -1420,7 +1446,7 @@ fun FileListScreen(
                 }
                 target ?: return@prepare null
                 val current = gridState.firstVisibleItemIndex
-                val runway = transferState.thumbnailColumns.coerceIn(1, 4) * 3
+                val runway = effectiveColumns.coerceIn(1, 8) * 3
                 if (abs(target - current) > runway * 2) {
                     val nearby = if (target > current) {
                         (target - runway).coerceAtLeast(0)
@@ -1458,7 +1484,10 @@ fun FileListScreen(
     ) {
         // ---------- 内容（铺满，延伸到系统栏后面）----------
         if (state.isConnectedToCamera && state.isLoadingFiles && presentedCameraFiles.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier.fillMaxSize().windowInsetsPadding(listInsets),
+                contentAlignment = Alignment.Center,
+            ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     CircularProgressIndicator(color = colors.accentBlue)
                     Spacer(modifier = Modifier.height(16.dp))
@@ -1597,7 +1626,7 @@ fun FileListScreen(
         }
 
         // ---------- 监看入口（左下角毛玻璃相机钮） ----------
-        // 顶部完整显示；离开顶部后沿一条轻微上拱的路径缩进左边，只露出约半颗。
+        // 横屏优先利用挖孔同侧空位，其他情况下保留原来的边缘入口。
         // 收起态第一次点击只展开，第二次点击才进入监看，避免浏览照片时误触跳页。
         // 传输进行中禁止进入监看：监看要独占相机通道（LV 取帧连续占锁），与下载抢锁会两败俱伤。
         // 图标压暗示意不可用，点击给出提示而非静默无响应。
@@ -1636,14 +1665,13 @@ fun FileListScreen(
                 haptics.tick()
                 remoteExpandedAwayFromTop = true
             },
-            modifier = Modifier.align(Alignment.BottomStart),
         )
 
         // ---------- 回到顶部（右下角毛玻璃圆钮）：仅在深处向顶部滚动时短暂出现 ----------
         FileListBackToTopButton(
             visible = showBackTop,
             gridState = gridState,
-            thumbnailColumns = transferState.thumbnailColumns,
+            thumbnailColumns = effectiveColumns,
             scrollScope = scrollScope,
             onStartReturn = {
                 showBackTop = false
@@ -1652,14 +1680,13 @@ fun FileListScreen(
             onEndReturn = { returningToTop = false },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .navigationBarsPadding()
+                .windowInsetsPadding(listInsets)
+                .navigationControlsPadding()
                 .padding(end = 20.dp, bottom = 24.dp),
         )
 
-        // ---------- 顶部渐变 scrim 与悬浮顶部控件（抽离以控制 FileListScreen DEX 寄存器数）----------
+        // ---------- 悬浮顶部控件（抽离以控制 FileListScreen DEX 寄存器数）----------
         FileListTopBar(
-            atTop = atTop,
-            topInset = topInset,
             topControlsAlpha = topControlsAlpha,
             visible = previewIndex == null,
             cameraViewModel = cameraViewModel,
@@ -1755,6 +1782,7 @@ fun FileListScreen(
                     transferDirectoryAttention = false
                 },
                 onPlayFireworks = { fireworks.launch() },
+                onCelebrateFireworks = { fireworks.launchCelebration() },
                 cameraConnectionType = state.connectionType,
                 cameraConnected = state.isConnectedToCamera,
                 cameraIsStaMode = state.isStaConnection,
@@ -1839,7 +1867,8 @@ fun FileListScreen(
             exit = fadeOut() + slideOutVertically { it / 2 },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
+                .windowInsetsPadding(listInsets)
+                .navigationControlsPadding()
                 .padding(bottom = 28.dp)
         ) {
             GlassHintSurface {
@@ -1873,7 +1902,10 @@ private fun FileListFilterEmptyState(
     onClearFilters: () -> Unit,
 ) {
     val colors = AppTheme.colors
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    Box(
+        modifier = Modifier.fillMaxSize().windowInsetsPadding(landscapeListInsets()),
+        contentAlignment = Alignment.Center,
+    ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             val breathe = rememberInfiniteTransition(label = "emptyFilter")
             val breatheAlpha = breathe.animateFloat(
@@ -1943,7 +1975,7 @@ private fun FileListBackToTopButton(
                             ?.toFloat()
                             ?: visibleItems.firstOrNull()?.size?.height?.toFloat()
                             ?: with(density) { 120.dp.toPx() }
-                        val columnCount = thumbnailColumns.coerceIn(1, 4)
+                        val columnCount = thumbnailColumns.coerceIn(1, 8)
                         val estimatedRows =
                             (gridState.firstVisibleItemIndex + columnCount - 1) / columnCount
                         val estimatedDistance = (
@@ -1987,8 +2019,6 @@ private fun FileListBackToTopButton(
 
 @Composable
 private fun FileListTopBar(
-    atTop: Boolean,
-    topInset: Dp,
     topControlsAlpha: () -> Float,
     visible: Boolean,
     cameraViewModel: CameraViewModel,
@@ -2000,30 +2030,17 @@ private fun FileListTopBar(
     onToggleFilter: () -> Unit,
 ) {
     val colors = AppTheme.colors
-    if (!atTop) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(topInset + 56.dp)
-                .background(
-                    Brush.verticalGradient(
-                        0f to colors.backgroundTop.copy(alpha = 0.85f),
-                        0.45f to colors.backgroundTop.copy(alpha = 0.5f),
-                        1f to Color.Transparent
-                    )
-                )
-        )
-    }
+    val metrics = LocalAdaptiveLayoutMetrics.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .windowInsetsPadding(landscapeListInsets())
             .graphicsLayer {
                 compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
                 alpha = topControlsAlpha()
             }
             .padding(bottom = 16.dp)
-            .statusBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(start = 12.dp, end = 12.dp, top = metrics.topBarTopPadding(6.dp), bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         AnimatedVisibility(
@@ -2379,7 +2396,10 @@ private fun FileListEmptyState(
     onReconnect: () -> Unit,
 ) {
     val colors = AppTheme.colors
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    Box(
+        modifier = Modifier.fillMaxSize().windowInsetsPadding(landscapeListInsets()),
+        contentAlignment = Alignment.Center,
+    ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.padding(horizontal = 32.dp)
@@ -2469,16 +2489,22 @@ private fun FileListEmptyState(
 
 /** Entry measurements/animations compile separately; navigation state stays in FileListScreen. */
 @Composable
-private fun FileListRemoteEntry(
+private fun BoxScope.FileListRemoteEntry(
     expanded: Boolean,
     introExpanded: Boolean,
     busyVisual: Boolean,
     onClick: () -> Unit,
     onPeek: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val colors = AppTheme.colors
     val remoteEntryDescription = stringResource(R.string.cd_remote_entry)
+    val iconColor = if (busyVisual) colors.onSurfaceVariant.copy(alpha = 0.5f) else colors.accentBlue
+    val dock = remoteEntryCutoutDock()
+    val alignment = when (dock?.onLeft) {
+        true -> AbsoluteAlignment.BottomLeft
+        false -> AbsoluteAlignment.BottomRight
+        null -> Alignment.BottomStart
+    }
     val remoteReveal = animateFloatAsState(
         targetValue = if (expanded) 1f else 0f,
         animationSpec = spring(dampingRatio = 0.58f, stiffness = 360f),
@@ -2500,7 +2526,11 @@ private fun FileListRemoteEntry(
     }
     val introButtonWidth = maxOf(140.dp, introLabelWidth + 62.dp)
     val remoteButtonWidth = animateDpAsState(
-        targetValue = if (introExpanded) introButtonWidth else 52.dp,
+        targetValue = when {
+            introExpanded -> introButtonWidth
+            !expanded && dock != null -> dock.width
+            else -> 52.dp
+        },
         animationSpec = if (introExpanded) {
             Motion.bouncy()
         } else {
@@ -2509,38 +2539,49 @@ private fun FileListRemoteEntry(
         label = "remoteEntryWidth",
     )
     Box(
-        modifier = modifier
-            .navigationBarsPadding()
-            .padding(bottom = 40.dp)
-            .size(width = introButtonWidth + 24.dp, height = 56.dp),
-        contentAlignment = Alignment.CenterStart
+        modifier = Modifier
+            .align(alignment)
+            .then(if (dock == null) Modifier.windowInsetsPadding(landscapeListInsets()) else Modifier)
+            .navigationControlsPadding()
+            .padding(bottom = dock?.bottomPadding ?: 40.dp)
+            .size(width = introButtonWidth + (dock?.expandedOffset ?: 20.dp) + 4.dp, height = 56.dp),
+        contentAlignment = when (dock?.onLeft) {
+            true -> AbsoluteAlignment.CenterLeft
+            false -> AbsoluteAlignment.CenterRight
+            null -> Alignment.CenterStart
+        }
     ) {
         GlassButton(
             onClick = onClick,
             modifier = Modifier
-                .offset(x = 20.dp)
+                .then(if (dock == null) Modifier.offset(x = 20.dp) else Modifier)
                 .layout { measurable, constraints ->
                     val width = remoteButtonWidth.value.roundToPx()
                         .coerceIn(constraints.minWidth, constraints.maxWidth)
                     val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
                     layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
                 }
-                .height(52.dp)
+                .height(if (dock == null) 52.dp else 48.dp)
                 .graphicsLayer {
                     // 弹簧允许轻微越界；路径中段上抬，收起时带一点俏皮歪头。
                     val progress = remoteReveal.value.coerceIn(-0.12f, 1.12f)
                     val pathProgress = progress.coerceIn(0f, 1f)
                     val arc = sin(pathProgress * Math.PI).toFloat()
-                    translationX = -hiddenTravelPx * (1f - progress)
-                    translationY = -playfulLiftPx * arc
-                    val scale = 0.88f + 0.12f * progress
-                    scaleX = scale
-                    scaleY = scale
-                    rotationZ = -3.5f * (1f - pathProgress) + arc * 1.25f
-                    transformOrigin = TransformOrigin.Center
+                    if (dock != null) {
+                        val offset = dock.edgePadding + (dock.expandedOffset - dock.edgePadding) * pathProgress
+                        translationX = offset.toPx() * (if (dock.onLeft) 1f else -1f)
+                    } else {
+                        translationX = -hiddenTravelPx * (1f - progress)
+                        translationY = -playfulLiftPx * arc
+                        val scale = 0.88f + 0.12f * progress
+                        scaleX = scale
+                        scaleY = scale
+                        rotationZ = -3.5f * (1f - pathProgress) + arc * 1.25f
+                        transformOrigin = TransformOrigin.Center
+                    }
                 },
             shape = CircleShape,
-            contentPadding = PaddingValues(14.dp),
+            contentPadding = PaddingValues(if (dock == null) 14.dp else 4.dp),
             showSheen = false,
             active = introExpanded && !busyVisual,
             activeColor = colors.accentBlue,
@@ -2549,18 +2590,14 @@ private fun FileListRemoteEntry(
             frostedOpacityBoost = 0.35f,
             // 入口必须走公共按钮材质：毛玻璃、钛合金、木纹均与当前主题同步。
             // 按压缩放由 GlassButton 统一提供，不在此重复实现。
-            shadowElevation = 6.dp
+            shadowElevation = if (dock == null) 6.dp else 3.dp,
+            enforceMinimumTouchTarget = dock == null,
         ) {
             RemoteMark(
                 modifier = Modifier
-                    .size(24.dp),
-                color = if (busyVisual) {
-                    colors.onSurfaceVariant.copy(alpha = 0.5f)
-                } else {
-                    colors.accentBlue
-                },
-                // 收起时由屏内 48dp 热区承担唯一语义，避免无障碍树出现两个同名入口。
-                contentDescription = remoteEntryDescription.takeIf { expanded }
+                    .size(if (!expanded && dock != null) minOf(24.dp, dock.width - 8.dp) else 24.dp),
+                color = iconColor,
+                contentDescription = remoteEntryDescription.takeIf { expanded || dock != null }
             )
             AnimatedVisibility(
                 visible = introExpanded,
@@ -2585,7 +2622,7 @@ private fun FileListRemoteEntry(
                 )
             }
         }
-        if (!expanded) {
+        if (!expanded && dock == null) {
             // 视觉上只露出半颗，但保留 48dp 的屏内点击热区，兼顾发现性与可访问性。
             Box(
                 modifier = Modifier
@@ -2603,6 +2640,64 @@ private fun FileListRemoteEntry(
             )
         }
     }
+}
+
+private data class RemoteEntryCutoutDock(
+    val onLeft: Boolean,
+    val width: Dp,
+    val edgePadding: Dp,
+    val expandedOffset: Dp,
+    val bottomPadding: Dp,
+)
+
+@Composable
+private fun remoteEntryCutoutDock(): RemoteEntryCutoutDock? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || !LocalAdaptiveLayoutMetrics.current.isLandscape) return null
+    val layoutDirection = LocalLayoutDirection.current
+    val cutoutPadding = landscapeCutoutInsets().asPaddingValues()
+    val left = cutoutPadding.calculateLeftPadding(layoutDirection)
+    val right = cutoutPadding.calculateRightPadding(layoutDirection)
+    val onLeft = left >= right
+    val sideInset = maxOf(left, right)
+    if (sideInset <= 0.dp) return null
+
+    val density = LocalDensity.current
+    val view = LocalView.current
+    val cutout = view.rootWindowInsets?.displayCutout ?: return null
+    val sideInsetPx = with(density) { sideInset.roundToPx() }
+    val bounds = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (onLeft) cutout.boundingRectLeft else cutout.boundingRectRight
+    } else {
+        cutout.boundingRects.firstOrNull { rect ->
+            if (onLeft) rect.left < sideInsetPx else rect.right > view.rootView.width - sideInsetPx
+        } ?: return null
+    }
+    if (bounds.isEmpty) return null
+
+    val navigationPadding = WindowInsets.navigationControls.asPaddingValues()
+    val navigationSide = if (onLeft) navigationPadding.calculateLeftPadding(layoutDirection)
+        else navigationPadding.calculateRightPadding(layoutDirection)
+    val usableWidth = sideInset + FileGridSidePadding - navigationSide
+    val width = minOf(40.dp, usableWidth - 8.dp)
+    if (width < 24.dp) return null
+
+    val availableBottom = LocalAdaptiveLayoutMetrics.current.height - navigationPadding.calculateBottomPadding()
+    val cutoutTop = with(density) { bounds.top.toDp() }
+    val cutoutBottom = with(density) { bounds.bottom.toDp() }
+    val belowCutout = availableBottom - cutoutBottom - 8.dp - 48.dp
+    val bottomPadding = if (belowCutout >= 8.dp) {
+        minOf(40.dp, belowCutout)
+    } else {
+        maxOf(40.dp, availableBottom - cutoutTop + 8.dp)
+    }
+    if (bottomPadding + 48.dp > availableBottom - 8.dp) return null
+    return RemoteEntryCutoutDock(
+        onLeft = onLeft,
+        width = width,
+        edgePadding = (usableWidth - width) / 2f,
+        expandedOffset = (sideInset - navigationSide).coerceAtLeast(0.dp) + 20.dp,
+        bottomPadding = bottomPadding,
+    )
 }
 
 internal data class QueuePillTaskSummary(
@@ -3770,7 +3865,7 @@ private fun ThumbnailGrid(
     val existingExportIndex = transferState.existingExportIndex
     val existingExportRevision = transferState.existingExportRevision
     val storageMode = transferState.storageMode
-    val columns = transferState.thumbnailColumns
+    val columns = LocalAdaptiveLayoutMetrics.current.effectivePhotoColumns(transferState.thumbnailColumns)
     val tapToPreview = transferState.tapToPreview
     val collapseBurstPhotos = transferState.collapseBurstPhotos
     val filterRevealTick = transition.filterRevealTick
@@ -3900,7 +3995,7 @@ private fun ThumbnailGrid(
 
     LazyVerticalGrid(
         state = gridState,
-        columns = GridCells.Fixed(columns.coerceIn(1, 4)),
+        columns = GridCells.Fixed(columns.coerceIn(1, 8)),
         modifier = modifier,
         contentPadding = contentPadding,
         // 竖向行距烘焙在每个格子底部（6dp），随收合动画一起缩放；这里只留横向间距。
@@ -4901,16 +4996,10 @@ private fun FilterOverlay(
     var showRatingTip by remember { mutableStateOf(false) }
     var ratingTipAnchor by remember { mutableStateOf<Rect?>(null) }
     var editingDate by remember { mutableStateOf(false) }
-    val screenWidth = LocalConfiguration.current.screenWidthDp.dp
-    val panelWidth = minOf(
-        FILTER_PANEL_MAX_WIDTH,
-        screenWidth - FILTER_PANEL_SCREEN_MARGIN * 2,
-    )
+    val metrics = LocalAdaptiveLayoutMetrics.current
     // 顶边贴按钮下缘 + 8dp；筛选窗左右居中，避免锚点靠右时面板贴边。
     val panelTop = with(density) { anchorBounds.bottom.toDp() } + 8.dp
-    val panelStart = ((screenWidth - panelWidth) / 2f)
-        .coerceAtLeast(FILTER_PANEL_SCREEN_MARGIN)
-    val panelMaxHeight = (LocalConfiguration.current.screenHeightDp.dp - panelTop - 20.dp)
+    val panelMaxHeight = (metrics.height - panelTop - 20.dp)
         .coerceAtLeast(100.dp)
 
     // 外部“一键清除”发生时同步丢弃面板草稿，不能让旧日期范围继续存活。
@@ -4946,9 +5035,12 @@ private fun FilterOverlay(
     AnchorPopup(
         anchorBounds = anchorBounds,
         onDismiss = onDismiss,
+        panelAlignment = Alignment.TopCenter,
         panelModifier = Modifier
-            .padding(start = panelStart, top = panelTop)
-            .width(panelWidth),
+            .windowInsetsPadding(landscapeListInsets())
+            .padding(start = FILTER_PANEL_SCREEN_MARGIN, end = FILTER_PANEL_SCREEN_MARGIN, top = panelTop)
+            .widthIn(max = FILTER_PANEL_MAX_WIDTH)
+            .fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
         dim = false,
     ) { _ ->

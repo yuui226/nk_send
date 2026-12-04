@@ -18,6 +18,7 @@
     <string name="settings_help_theme">Follow the system, or always use light or dark mode.</string>
     <string name="settings_help_language">Follow the system, or choose an app language.</string>
     <string name="settings_help_skin">Change the material and appearance of buttons.</string>
+    <string name="settings_help_allow_landscape">Allow the interface to rotate with the device (when off, stays portrait without affecting monitor landscape).</string>
     <string name="settings_help_haptics">Turn vibration feedback on or off.</string>
     <string name="settings_help_screen">Keep the screen on while using the app.</string>
     <string name="settings_help_pro">View Pro features and activate a license.</string>

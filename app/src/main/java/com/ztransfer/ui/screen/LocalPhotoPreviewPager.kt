@@ -43,51 +43,72 @@ internal fun LocalPhotoPreviewPager(
     onOpen: (Bitmap, Rect, () -> Bitmap?) -> Unit,
     onPageChanged: (Int) -> Unit = {},
     debugBrand: String? = null,
+    constrainToAvailableHeight: Boolean = false,
+    modifier: Modifier = Modifier,
 ) {
     val colors = AppTheme.colors
-    if (photos.isEmpty()) {
-        Surface(
-            onClick = onChoose,
-            enabled = !generating,
-            shape = RoundedCornerShape(12.dp),
-            color = colors.onBackground.copy(alpha = 0.035f),
-            border = BorderStroke(1.dp, colors.glassPanelBorder),
-            modifier = Modifier.fillMaxWidth().aspectRatio(4f / 3f),
-        ) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(stringResource(R.string.local_photo_choose_short), color = colors.accentBlue,
-                    style = MaterialTheme.typography.labelLarge)
-                Text(stringResource(R.string.local_photo_multi_select), color = colors.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall)
-            }
-        }
-        return
+    val viewportShape = Modifier.aspectRatio(4f / 3f)
+    val viewport = if (constrainToAvailableHeight) {
+        viewportShape
+    } else {
+        Modifier.fillMaxWidth().then(viewportShape)
     }
-
-    // A new selection starts on page one; no map of decoded images grows with the selection.
-    key(photos) {
-        val pager = rememberPagerState { photos.size }
-        Column {
-            HorizontalPager(
-                userScrollEnabled = photos.size > 1,
-                state = pager,
-                key = { photos[it].toString() },
-                beyondViewportPageCount = 0,
-                pageSpacing = 12.dp,
-                modifier = Modifier.fillMaxWidth().aspectRatio(4f / 3f),
-            ) { index ->
-                LocalPhotoPreviewPage(
-                    uri = photos[index],
-                    onOpen = onOpen,
-                    debugBrand = debugBrand,
-                    effects = effects,
-                    prefetchFilters = if (index == pager.settledPage && !generating) prefetchFilters else emptyList(),
-                )
+    Box(
+        modifier = if (constrainToAvailableHeight) modifier.fillMaxSize() else modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (photos.isEmpty()) {
+            Surface(
+                onClick = onChoose,
+                enabled = !generating,
+                shape = RoundedCornerShape(12.dp),
+                color = colors.onBackground.copy(alpha = 0.035f),
+                border = BorderStroke(1.dp, colors.glassPanelBorder),
+                modifier = viewport,
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        stringResource(R.string.local_photo_choose_short),
+                        color = colors.accentBlue,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                    Text(
+                        stringResource(R.string.local_photo_multi_select),
+                        color = colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
             }
-            LaunchedEffect(pager.currentPage) { onPageChanged(pager.currentPage) }
+        } else {
+            // A new selection starts on page one; no map of decoded images grows with the selection.
+            key(photos) {
+                val pager = rememberPagerState { photos.size }
+                HorizontalPager(
+                    userScrollEnabled = photos.size > 1,
+                    state = pager,
+                    key = { photos[it].toString() },
+                    beyondViewportPageCount = 0,
+                    pageSpacing = 12.dp,
+                    modifier = viewport,
+                ) { index ->
+                    LocalPhotoPreviewPage(
+                        uri = photos[index],
+                        onOpen = onOpen,
+                        debugBrand = debugBrand,
+                        effects = effects,
+                        prefetchFilters = if (index == pager.settledPage && !generating) {
+                            prefetchFilters
+                        } else {
+                            emptyList()
+                        },
+                        constrainToAvailableHeight = constrainToAvailableHeight,
+                    )
+                }
+                LaunchedEffect(pager.currentPage) { onPageChanged(pager.currentPage) }
+            }
         }
     }
 }
@@ -99,6 +120,7 @@ private fun LocalPhotoPreviewPage(
     debugBrand: String?,
     effects: LocalPhotoBatchEffects,
     prefetchFilters: List<PhotoFilterSelection>,
+    constrainToAvailableHeight: Boolean = false,
 ) {
     val context = LocalContext.current
     val preview by produceState<Result<LocalPhotoPreview>?>(null, uri) {
@@ -145,6 +167,7 @@ private fun LocalPhotoPreviewPage(
                 grain = effects.grain,
                 prefetchFilters = prefetchFilters,
                 onOpen = onOpen,
+                constrainToAvailableHeight = constrainToAvailableHeight,
             )
             preview == null -> CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
             else -> Text(stringResource(R.string.local_photo_preview_failed),

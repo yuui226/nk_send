@@ -27,11 +27,11 @@ import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import com.ztransfer.ui.util.AppDialog
 import com.ztransfer.R
 import com.ztransfer.effects.FavoritePhotoFilter
 import com.ztransfer.filter.BuiltInPhotoFilters
@@ -338,8 +338,8 @@ internal fun PhotoFilterEditor(
                     orderPhotoFilterChoices(category.options.mapNotNull { documentsByUri[it.uri] }, favoriteRanks))
             }
         }
-        val maxHeight = (configuration.screenHeightDp - 120).coerceIn(120, 560).dp
-        Dialog(onDismissRequest = { showChooser = false; showFolderHint = false },
+        val maxHeight = (LocalAdaptiveLayoutMetrics.current.height - 120.dp).coerceIn(120.dp, 560.dp)
+        AppDialog(onDismissRequest = { showChooser = false; showFolderHint = false },
             properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Surface(
                 modifier = Modifier.padding(horizontal = 24.dp).width(320.dp),

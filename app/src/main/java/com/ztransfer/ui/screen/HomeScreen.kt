@@ -80,9 +80,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.ztransfer.ui.util.navigationControls
+import com.ztransfer.ui.util.landscapeCutoutInsets
+import com.ztransfer.ui.util.navigationControlsPadding
+import com.ztransfer.ui.util.AppDialog
 import com.ztransfer.R
 import com.ztransfer.gps.NikonGpsService
 import com.ztransfer.gps.GpsViewModel
@@ -473,33 +476,68 @@ fun HomeScreen(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .systemBarsPadding()
+                .windowInsetsPadding(landscapeCutoutInsets())
+                .windowInsetsPadding(
+                    WindowInsets.systemBars.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                ),
         ) {
+            val metrics = LocalAdaptiveLayoutMetrics.current
+            val navigationBottom = WindowInsets.navigationControls.asPaddingValues().calculateBottomPadding()
+            val isEnglish = LocalConfiguration.current.locales[0].language == "en"
             // 提示只占用卡片内部留白，不改变卡片外形，避免识别结果出现时整页跳动。
             // 英文步骤换行更多，单独为其保留额外高度；中文与繁中保持紧凑卡片。
-            val cardHeight = if (LocalConfiguration.current.locales[0].language == "en") {
-                324.dp
-            } else {
-                296.dp
-            }
+            val baseCardHeight = if (isEnglish) 324.dp else 296.dp
+            // 只有横屏且短边/可用高度不足（手机横屏、矮分屏）时，才把照片效果按钮移到右下角；
+            // 平板横屏等短边 >= 500dp 且纵向空间充裕的窗口，保持常规居中双卡 + 底部横向按钮。
+            val sideEffectsEntry = metrics.isLandscape &&
+                (metrics.isCompactHeightLandscape ||
+                    maxHeight - navigationBottom < baseCardHeight + 56.dp + 62.dp + 16.dp)
+            val sideEffectsButtonWidth = if (isEnglish) 60.dp else 44.dp
+            val sideEffectsButtonEndPadding = 16.dp
+            val sideEffectsButtonBottomPadding = 14.dp
             val horizontalPadding = if (maxWidth < 360.dp) 14.dp else 20.dp
-            val toolbarHeight = 56.dp
+            val landscapeCardsMaxWidth = 480.dp
+            // 宽屏手机横屏下，居中卡片左右均不与左上设置按钮或右下照片效果按钮重叠，
+            // 可彻底释放顶部与底部空间给连接卡片与 GPS。
+            val cardsClearCornerControls = sideEffectsEntry &&
+                (maxWidth - landscapeCardsMaxWidth) / 2f >= sideEffectsButtonWidth + sideEffectsButtonEndPadding + 16.dp
+            val toolbarHeight = when {
+                cardsClearCornerControls -> 10.dp
+                sideEffectsEntry -> 44.dp + metrics.landscapeTopMargin
+                else -> 56.dp + metrics.landscapeTopMargin
+            }
+            val bottomReserved = if (sideEffectsEntry) {
+                maxOf(10.dp, navigationBottom)
+            } else {
+                62.dp + navigationBottom
+            }
             val cardSpacing = 12.dp
             val gpsSpacing = 10.dp
             // The GPS control is a standalone wheel (no extra card frame/padding).
             // Reserve its exact collapsed height so USB + GPS matches the Wi-Fi card.
             val gpsCollapsedHeight = 50.dp
-            val usbCardHeight = (cardHeight - gpsSpacing - gpsCollapsedHeight).coerceAtLeast(180.dp)
+            val cardHeight = if (sideEffectsEntry) {
+                (maxHeight - toolbarHeight - bottomReserved).coerceIn(220.dp, baseCardHeight)
+            } else {
+                baseCardHeight
+            }
+            val usbCardHeight = (cardHeight - gpsSpacing - gpsCollapsedHeight).coerceAtLeast(
+                if (sideEffectsEntry) 160.dp else 180.dp
+            )
             // Keep one proportional rule for every screen size; the available room itself
             // naturally shrinks on compact displays, so a separate compact branch is unnecessary.
             val spacerWeight = 0.28f
-            val spacerRoom = (maxHeight - toolbarHeight - cardHeight - 62.dp).coerceAtLeast(0.dp)
-            val topSpacerHeight = spacerRoom * (spacerWeight / (spacerWeight + 1f))
+            val spacerRoom = (maxHeight - toolbarHeight - cardHeight - bottomReserved).coerceAtLeast(0.dp)
+            val topSpacerHeight = if (sideEffectsEntry) {
+                spacerRoom * 0.5f
+            } else {
+                spacerRoom * (spacerWeight / (spacerWeight + 1f))
+            }
             // Lift the complete connection scene while leaving the bottom workspace entry in
             // place. Derive the lift from the same proportional spacer as the cards, so the
             // expanded GPS detail gets a little more lower breathing room without hard-coded
             // large/small-screen offsets.
-            val connectionSceneLift = topSpacerHeight * 0.06f
+            val connectionSceneLift = if (sideEffectsEntry) 0.dp else topSpacerHeight * 0.06f
 
             // The hint ends above the cards and takes no space in the connection layout.
             Box(
@@ -528,7 +566,14 @@ fun HomeScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = horizontalPadding),
+                    .padding(
+                        start = horizontalPadding,
+                        end = if (sideEffectsEntry && !cardsClearCornerControls) {
+                            sideEffectsButtonWidth + sideEffectsButtonEndPadding + 12.dp
+                        } else {
+                            horizontalPadding
+                        },
+                    ),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 // 给原有顶栏留空间；确认模式后卡片退场，仅模式图标飞向屏幕上方。
@@ -538,6 +583,7 @@ fun HomeScreen(
 
                 Row(
                     modifier = Modifier
+                        .widthIn(max = if (sideEffectsEntry) landscapeCardsMaxWidth else metrics.connectionCardsMaxWidth)
                         .fillMaxWidth()
                         .offset(y = -connectionSceneLift)
                         .heightIn(min = cardHeight),
@@ -546,7 +592,8 @@ fun HomeScreen(
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = cardHeight),
+                            .heightIn(min = cardHeight)
+                            .zIndex(if (selectedConnection == CameraConnectionType.WIFI) 0f else 2f),
                     ) {
                         ConnectionMethodCard(
                             modifier = Modifier
@@ -865,49 +912,106 @@ fun HomeScreen(
                     )
                 }
 
-                Spacer(Modifier.weight(1f))
+                if (!sideEffectsEntry) {
+                    Spacer(Modifier.weight(1f))
 
-                // 工作台在空间关系上位于连接页下方，入口贴近屏幕底部提示下滑方向。
+                    // 工作台在空间关系上位于连接页下方，入口贴近屏幕底部提示下滑方向。
+                    GlassButton(
+                        onClick = onOpenLocalPhotoEffects,
+                        enabled = localPhotoEffectsEnabled,
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                        modifier = Modifier.height(44.dp),
+                    ) {
+                        Icon(
+                            Icons.Default.PhotoFilter,
+                            contentDescription = null,
+                            tint = colors.accentBlue,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.local_photo_effects_entry),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onBackground,
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Icon(
+                            Icons.Default.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(18.dp + navigationBottom))
+                }
+            }
+
+            if (sideEffectsEntry) {
+                val photoEffectsLabel = stringResource(R.string.local_photo_effects_entry)
+                val verticalCjkLabel = remember(photoEffectsLabel) {
+                    if (photoEffectsLabel.any { Character.UnicodeScript.of(it.code) == Character.UnicodeScript.HAN }) {
+                        photoEffectsLabel.toCharArray().joinToString("\n")
+                    } else {
+                        null
+                    }
+                }
                 GlassButton(
                     onClick = onOpenLocalPhotoEffects,
                     enabled = localPhotoEffectsEnabled,
                     shape = RoundedCornerShape(16.dp),
-                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
-                    modifier = Modifier.height(44.dp),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .windowInsetsPadding(WindowInsets.navigationControls.only(WindowInsetsSides.Bottom))
+                        .padding(
+                            end = sideEffectsButtonEndPadding,
+                            bottom = sideEffectsButtonBottomPadding,
+                        )
+                        .width(sideEffectsButtonWidth),
                 ) {
-                    Icon(
-                        Icons.Default.PhotoFilter,
-                        contentDescription = null,
-                        tint = colors.accentBlue,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = stringResource(R.string.local_photo_effects_entry),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onBackground,
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Icon(
-                        Icons.Default.KeyboardArrowDown,
-                        contentDescription = null,
-                        tint = colors.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
-                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            Icons.Default.PhotoFilter,
+                            contentDescription = null,
+                            tint = colors.accentBlue,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.height(5.dp))
+                        Text(
+                            text = verticalCjkLabel ?: photoEffectsLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            lineHeight = if (verticalCjkLabel != null) 15.sp else 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onBackground,
+                            textAlign = TextAlign.Center,
+                            maxLines = if (verticalCjkLabel != null) 6 else 3,
+                        )
+                        Spacer(Modifier.height(5.dp))
+                        Icon(
+                            Icons.Default.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
-                Spacer(Modifier.height(18.dp))
             }
         }
 
         // ---------- 左上角 "Z传" 设置入口；右上角只保留必要的订阅续期提示。
         // 高级版购买、激活、已激活状态和常驻续费入口全部统一放进设置面板。 ----------
         val fireworks = rememberFireworksState()
+        val topBarMetrics = LocalAdaptiveLayoutMetrics.current
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .windowInsetsPadding(landscapeCutoutInsets())
+                .padding(start = 12.dp, end = 12.dp, top = topBarMetrics.topBarTopPadding(6.dp), bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             GlassButton(
@@ -948,7 +1052,7 @@ fun HomeScreen(
                 onDismiss = { showRenewInfo = false },
                 onCelebrate = {
                     licenseRefreshNonce++
-                    fireworks.launch()
+                    fireworks.launchCelebration()
                 },
                 onHoldCameraWifi = { viewModel.holdCameraWifi(it) }
             )
@@ -962,6 +1066,7 @@ fun HomeScreen(
                 anchorBounds = zAnchor,
                 onDismiss = { showSettings = false },
                 onPlayFireworks = { fireworks.launch() },
+                onCelebrateFireworks = { fireworks.launchCelebration() },
                 onLicenseUpdated = { licenseRefreshNonce++ },
                 onHoldCameraWifi = { viewModel.holdCameraWifi(it) },
                 cameraConnectionType = state.connectionType,
@@ -1879,7 +1984,7 @@ private fun ResetStaPairingDialog(
         add(stringResource(R.string.sta_paired_camera_count, pairedCameraCount))
         addAll(pairedCameraModels)
     }.joinToString(" · ")
-    Dialog(onDismissRequest = onDismiss) {
+    AppDialog(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = colors.glassSurfaceHeavy,
@@ -2125,8 +2230,9 @@ private fun TipsBubble(
         anchorBounds = anchorBounds,
         onDismiss = onDismiss,
         panelModifier = Modifier
+            .windowInsetsPadding(landscapeCutoutInsets())
             .padding(start = 20.dp, end = 20.dp, top = panelTop)
-            .navigationBarsPadding()
+            .navigationControlsPadding()
             .fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
         dim = false,
@@ -2162,6 +2268,7 @@ private fun GpsHelpBubble(
         anchorBounds = anchorBounds,
         onDismiss = onDismiss,
         panelModifier = Modifier
+            .windowInsetsPadding(landscapeCutoutInsets())
             .padding(start = 18.dp, end = 18.dp, top = panelTop)
             .widthIn(max = 244.dp),
         panelAlignment = Alignment.TopEnd,

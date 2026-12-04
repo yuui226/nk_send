@@ -49,7 +49,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -63,6 +62,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ztransfer.ui.util.AppDialog
 import com.ztransfer.BuildConfig
 import com.ztransfer.R
 import com.ztransfer.license.LicenseManager
@@ -174,7 +174,7 @@ fun ProDialog(
         LaunchedEffect(Unit) { delay(1200); onDismiss(); onCelebrate() }
     }
 
-    Dialog(onDismissRequest = onDismiss) {
+    AppDialog(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(22.dp),
             color = colors.glassSurfaceHeavy,
@@ -640,7 +640,7 @@ fun RenewDialog(
     val subscriptionExpired = subExp <= System.currentTimeMillis() / 1000
     val urgent = subscriptionExpired || daysLeft <= SUB_WARN_DAYS
 
-    Dialog(onDismissRequest = onDismiss) {
+    AppDialog(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(22.dp),
             color = colors.glassSurfaceHeavy,
@@ -767,7 +767,7 @@ fun SwitchDeviceDialog(onDismiss: () -> Unit) {
     val code = LicenseManager.purchasedCode() ?: return
     var copied by remember { mutableStateOf(false) }
 
-    Dialog(onDismissRequest = onDismiss) {
+    AppDialog(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(22.dp),
             color = colors.glassSurfaceHeavy,

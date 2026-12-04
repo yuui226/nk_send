@@ -11,7 +11,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -29,17 +33,34 @@ import kotlin.math.sin
  * 每发播完自行从 [active] 移除。连接页与照片列表页各持一个实例（[rememberFireworksState]），
  * 徽标点击时 launch()，页面顶层用 [FireworksOverlay] 渲染。
  */
-class FireworksState {
+class FireworksState(private val scope: CoroutineScope) {
     internal val active = mutableStateListOf<Int>()
     private var seq = 0
+
     fun launch() {
         seq++
         active.add(seq)
     }
+
+    /** 高级版解锁/续费庆祝：错峰连放多发烟花，覆盖全部 6 种珠光配色。 */
+    fun launchCelebration(
+        count: Int = CELEBRATION_FIREWORK_COUNT,
+        intervalMs: Long = CELEBRATION_FIREWORK_INTERVAL_MS,
+    ) {
+        scope.launch {
+            repeat(count.coerceAtLeast(1)) { index ->
+                if (index > 0 && intervalMs > 0L) delay(intervalMs)
+                launch()
+            }
+        }
+    }
 }
 
 @Composable
-fun rememberFireworksState(): FireworksState = remember { FireworksState() }
+fun rememberFireworksState(): FireworksState {
+    val scope = rememberCoroutineScope()
+    return remember(scope) { FireworksState(scope) }
+}
 
 /**
  * 渲染当前所有活跃烟花（各自全屏 Canvas、不拦截触摸）。放在页面最上层,不加暗幕,直接放。
@@ -255,3 +276,5 @@ private fun Firework(
 private const val LAUNCH_PROGRESS = 0.2f
 private const val LAUNCH_DURATION_MS = 400
 private const val BURST_DURATION_MS = 1_600
+private const val CELEBRATION_FIREWORK_COUNT = 6
+private const val CELEBRATION_FIREWORK_INTERVAL_MS = 150L

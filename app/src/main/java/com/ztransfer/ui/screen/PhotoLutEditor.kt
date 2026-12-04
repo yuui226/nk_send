@@ -11,7 +11,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.animation.core.*
 import androidx.compose.animation.AnimatedVisibility
@@ -30,6 +29,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ztransfer.ui.util.AppDialog
 import com.ztransfer.R
 import com.ztransfer.filter.PhotoFilterSelection
 import com.ztransfer.lut.*
@@ -146,8 +146,8 @@ internal fun PhotoLutEditor(state: PhotoLutEditorState, hapticsEnabled: Boolean)
     }
 
     if (showChooser) {
-        val maxHeight = (LocalConfiguration.current.screenHeightDp - 120).coerceIn(120, 560).dp
-        Dialog(onDismissRequest = { showChooser = false },
+        val maxHeight = (LocalAdaptiveLayoutMetrics.current.height - 120.dp).coerceIn(120.dp, 560.dp)
+        AppDialog(onDismissRequest = { showChooser = false },
             properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Surface(
                 modifier = Modifier.padding(horizontal = 24.dp).width(320.dp),

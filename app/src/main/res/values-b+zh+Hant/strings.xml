@@ -181,6 +181,7 @@
     <string name="skin_wood">木紋</string>
     <string name="skin_camera_controls">相機按鍵</string>
     <string name="cd_skin">介面皮膚</string>
+    <string name="allow_landscape">允許橫向</string>
     <string name="haptic_feedback">觸覺回饋</string>
     <string name="keep_screen_on">保持螢幕開啟</string>
     <string name="version_label">Z傳 v%1$s</string>
@@ -516,12 +517,13 @@
     <plurals name="sub_expiring_soon">
         <item quantity="other">高級版剩餘 %1$d 天</item>
     </plurals>
-    <string name="purchase_renewed">續費成功 · 有效期延長至 %1$s</string>
+    <string name="purchase_renewed">🎉 續費成功 · 有效期延長至 %1$s</string>
     <string name="purchase_opening_alipay">正在開啟支付寶…</string>
     <string name="purchase_waiting">在上方頁面完成付款，到帳後自動啟用。</string>
-    <string name="purchase_activated">高級版已解鎖</string>
+    <string name="purchase_activated">🎉 恭喜，高級版已解鎖！</string>
     <string name="purchase_activation_code_label">你的啟用碼</string>
-    <string name="purchase_activation_code_keep">換機或重新安裝時需要此啟用碼，請妥善保存。</string>
+    <string name="purchase_activation_code_keep_title">請立即複製或截圖保存啟用碼</string>
+    <string name="purchase_activation_code_keep">重新安裝 App 或換機時需要輸入此啟用碼，後續也可點擊「換機」按鈕隨時查看。</string>
     <string name="settings_view_code">換機</string>
     <string name="settings_code_hint">在新裝置輸入此啟用碼即可換機，本機會恢復成免費版。請勿濫用，濫用會導致啟用碼失效。</string>
     <string name="copy_code">複製</string>
@@ -529,6 +531,7 @@
     <string name="purchase_paid_not_active">已收到付款但自動啟用未成功，請複製上方啟用碼，用「輸入啟用碼」完成啟用。</string>
     <string name="purchase_code_copied">已複製啟用碼</string>
     <string name="purchase_done">完成</string>
+    <string name="purchase_saved_and_done">我已保存，開始使用</string>
     <string name="err_purchase_no_network">請檢查網路後重試，仍失敗可改用其他手機熱點或 Wi-Fi。</string>
     <string name="err_purchase_unreachable">請檢查網路後重試，仍失敗可改用其他手機熱點或 Wi-Fi。</string>
     <string name="err_purchase_failed">下單失敗，請稍後重試或聯絡客服。</string>

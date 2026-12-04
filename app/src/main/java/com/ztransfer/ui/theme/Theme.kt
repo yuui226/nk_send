@@ -69,9 +69,8 @@ fun ZTransferTheme(
     if (!view.isInEditMode) {
         SideEffect {
             val window = (view.context as Activity).window
-            // 状态栏/导航栏透明，内容延伸到系统栏后面（edge-to-edge）
+            // 透明系统栏的图标颜色跟随应用主题。
             window.statusBarColor = android.graphics.Color.TRANSPARENT
-            window.navigationBarColor = android.graphics.Color.TRANSPARENT
             WindowCompat.getInsetsController(window, view).apply {
                 // 深色主题用浅色系统栏图标，浅色主题用深色图标。
                 isAppearanceLightStatusBars = !darkTheme

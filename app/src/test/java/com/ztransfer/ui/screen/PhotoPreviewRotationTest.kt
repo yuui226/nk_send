@@ -13,6 +13,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
+import com.ztransfer.protocol.NikonCamera
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -108,5 +109,47 @@ class PhotoPreviewRotationTest {
             thumbnailAngle = { 0f },
             thumbnailTarget = { 360f },
         )
+    }
+
+    @Test
+    fun rotationUsesTargetPageFileWithoutWaitingForSettling() {
+        val first = NikonCamera.FileInfo(1, 1024, "DSC_0001.JPG", "20261201T120001")
+        val second = NikonCamera.FileInfo(2, 1024, "DSC_0002.JPG", "20261201T120002")
+        val video = NikonCamera.FileInfo(3, 1024, "DSC_0003.MOV", "20261201T120003")
+        val burst = PhotoPreviewItem.BurstCollection("burst-1", listOf(first, second))
+        val items = listOf(
+            PhotoPreviewItem.Photo(first),
+            PhotoPreviewItem.Photo(second),
+            PhotoPreviewItem.Photo(video),
+            burst,
+        )
+
+        assertEquals(second, resolvePreviewRotationFile(items, targetPage = 1, currentFile = first))
+        assertEquals(video, resolvePreviewRotationFile(items, targetPage = 2, currentFile = second))
+        assertEquals(first, resolvePreviewRotationFile(items, targetPage = 3, currentFile = first))
+        assertEquals(first, resolvePreviewRotationFile(items, targetPage = 9, currentFile = first))
+    }
+
+    @Test
+    fun manualRotationDisablesAutoOrientationAndNormalizesGlobalQuarterTurns() {
+        val fromManual = computeManualPreviewRotation(displayedDegrees = -270f, autoOrientationEnabled = false)
+        assertEquals(-360f, fromManual.nextDegrees, .001f)
+        assertEquals(0, fromManual.quarterTurns)
+        assertFalse(fromManual.disableAutoOrientation)
+
+        val fromAutoPortrait = computeManualPreviewRotation(displayedDegrees = 90f, autoOrientationEnabled = true)
+        assertEquals(0f, fromAutoPortrait.nextDegrees, .001f)
+        assertEquals(0, fromAutoPortrait.quarterTurns)
+        assertTrue(fromAutoPortrait.disableAutoOrientation)
+
+        val fromAutoUpsideDown = computeManualPreviewRotation(displayedDegrees = 180f, autoOrientationEnabled = true)
+        assertEquals(90f, fromAutoUpsideDown.nextDegrees, .001f)
+        assertEquals(3, fromAutoUpsideDown.quarterTurns)
+        assertTrue(fromAutoUpsideDown.disableAutoOrientation)
+
+        val fromAutoLandscape = computeManualPreviewRotation(displayedDegrees = 0f, autoOrientationEnabled = true)
+        assertEquals(-90f, fromAutoLandscape.nextDegrees, .001f)
+        assertEquals(1, fromAutoLandscape.quarterTurns)
+        assertTrue(fromAutoLandscape.disableAutoOrientation)
     }
 }

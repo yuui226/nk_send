@@ -48,6 +48,8 @@ import com.ztransfer.ui.theme.AppTheme
 import com.ztransfer.ui.theme.Motion
 import com.ztransfer.ui.theme.LocalButtonTexturePalette
 import com.ztransfer.ui.theme.SkinPreset
+import com.ztransfer.ui.util.navigationControls
+import com.ztransfer.ui.util.navigationControlsPadding
 import com.ztransfer.viewmodel.CameraViewModel
 import com.ztransfer.viewmodel.RemoteReviewCatalog
 import com.ztransfer.viewmodel.TransferViewModel
@@ -79,19 +81,24 @@ internal fun BoxScope.RemoteReviewCloseButton(landscape: Boolean, onClick: () ->
         .padding(top = 8.dp, end = if (landscape) 4.dp else 12.dp))
 }
 
-/** Full-screen backdrop; only content avoids system bars, mapped into the monitor's rotation. */
+/** The native review uses the full bottom edge. Software rotation maps system bars to the new axes. */
 @Composable
 internal fun RemoteReviewSurface(rotation: Int, modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
-    val density = LocalDensity.current
-    val safe = WindowInsets.safeDrawing
-    val left = with(density) { safe.getLeft(this, LayoutDirection.Ltr).toDp() }
-    val top = with(density) { safe.getTop(this).toDp() }
-    val right = with(density) { safe.getRight(this, LayoutDirection.Ltr).toDp() }
-    val bottom = with(density) { safe.getBottom(this).toDp() }
-    val padding = when (rotation) {
-        1 -> PaddingValues.Absolute(left = top, top = right, right = bottom, bottom = left)
-        2 -> PaddingValues.Absolute(left = bottom, top = left, right = top, bottom = right)
-        else -> PaddingValues.Absolute(left, top, right, bottom)
+    val safe = WindowInsets.safeDrawing.union(WindowInsets.navigationControls)
+    val contentInsets = if (rotation == 0) {
+        Modifier.windowInsetsPadding(safe.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+    } else {
+        val density = LocalDensity.current
+        val left = with(density) { safe.getLeft(this, LayoutDirection.Ltr).toDp() }
+        val top = with(density) { safe.getTop(this).toDp() }
+        val right = with(density) { safe.getRight(this, LayoutDirection.Ltr).toDp() }
+        val bottom = with(density) { safe.getBottom(this).toDp() }
+        val rotatedInsets = if (rotation == 1) {
+            PaddingValues.Absolute(left = top, top = right, right = bottom, bottom = left)
+        } else {
+            PaddingValues.Absolute(left = bottom, top = left, right = top, bottom = right)
+        }
+        Modifier.padding(rotatedInsets).consumeWindowInsets(safe)
     }
     val view = LocalView.current
     DisposableEffect(view) {
@@ -111,7 +118,7 @@ internal fun RemoteReviewSurface(rotation: Int, modifier: Modifier = Modifier, c
         Box(Modifier.fillMaxSize().clickable(
             interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {},
         ))
-        Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(safe), content = content)
+        Box(Modifier.fillMaxSize().then(contentInsets), content = content)
     }
 }
 
@@ -208,6 +215,7 @@ internal fun RemotePhotoReview(
     transferViewModel: TransferViewModel,
     rotation: Int,
     onClose: () -> Unit,
+    landscapeLayout: Boolean = rotation != 0,
 ) {
     val camera = state.camera ?: return
     key(camera) {
@@ -363,7 +371,7 @@ internal fun RemotePhotoReview(
                             image
                         },
                         loadMore = loadMore, loadMoreFailed = failed,
-                        landscape = rotation != 0,
+                        landscape = landscapeLayout,
                         followLatest = followLatest, followRevision = followRevision,
                         onFollowLatestChanged = { enabled ->
                             followLatest = enabled
@@ -375,16 +383,20 @@ internal fun RemotePhotoReview(
                         followPhotoOrientation = followPhotoOrientation,
                         onFollowPhotoOrientationChanged = { enabled ->
                             followPhotoOrientation = enabled
-                            hintMessage = R.string.remote_review_match_orientation_on
-                            hintVisible = enabled
-                            hintRevision++
+                            if (enabled) {
+                                hintMessage = R.string.remote_review_match_orientation_on
+                                hintVisible = true
+                                hintRevision++
+                            } else if (hintMessage == R.string.remote_review_match_orientation_on) {
+                                hintVisible = false
+                            }
                             preferences.edit().putBoolean("remote_review_match_orientation", enabled).apply()
                         },
                     ),
                     onDismiss = { requestClose() },
                 )
             } else {
-                RemoteReviewCloseButton(landscape = rotation != 0, onClick = requestClose)
+                RemoteReviewCloseButton(landscape = landscapeLayout, onClick = requestClose)
                 if (loading) CircularProgressIndicator(Modifier.align(Alignment.Center).size(28.dp),
                     color = Color.White, strokeWidth = 2.dp)
                 else if (failed) TextButton(onClick = { retry++ }, modifier = Modifier.align(Alignment.Center)) {
@@ -397,7 +409,8 @@ internal fun RemotePhotoReview(
                 visible = hintVisible,
                 message = hintMessage,
                 modifier = Modifier.align(Alignment.BottomCenter)
-                    .padding(horizontal = 16.dp).padding(bottom = if (rotation != 0) 64.dp else 88.dp),
+                    .then(if (rotation == 0) Modifier.navigationControlsPadding() else Modifier)
+                    .padding(horizontal = 16.dp).padding(bottom = if (landscapeLayout) 64.dp else 88.dp),
             )
         }
     }

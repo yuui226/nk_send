@@ -2,6 +2,8 @@ package com.ztransfer.ui.screen
 
 import com.ztransfer.protocol.probeMovieFormat
 import com.ztransfer.protocol.probeLegacyVideoTime
+import com.ztransfer.ui.util.navigationControls
+import com.ztransfer.ui.util.navigationControlsPadding
 import com.ztransfer.util.HistogramMode
 import com.ztransfer.lut.LutFolderRepository
 import com.ztransfer.lut.LutMonitorState
@@ -211,7 +213,9 @@ import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -386,33 +390,66 @@ fun RemoteScreen(
     val backgroundBrush = rememberAppBackgroundBrush()
     val context = LocalContext.current
     val activity = context.findActivity()
-    val originalOrientation = remember(activity) {
-        activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-    }
+    val metrics = LocalAdaptiveLayoutMetrics.current
+    val nativeLandscape = metrics.isLandscape
+    val allowLandscape by remember(transferViewModel) {
+        transferViewModel.state.map { it.allowLandscape }.distinctUntilChanged()
+    }.collectAsState(initial = transferViewModel.state.value.allowLandscape)
+    val currentAllowLandscape by rememberUpdatedState(allowLandscape)
     val lifecycleOwner = LocalLifecycleOwner.current
     val screenScope = rememberCoroutineScope()
     val tools = remember(context) { RemoteToolPreferences(context.getSharedPreferences("ztransfer", Context.MODE_PRIVATE)) }
     var rotation by remember { mutableIntStateOf(if (tools.locked.value) tools.lockedRotation.value else 0) }
+    val effectiveSoftwareRotation = if (nativeLandscape) 0 else rotation
+    val isLandscape = nativeLandscape || effectiveSoftwareRotation != 0
     val orientationLocked by tools.locked
     var editingTools by remember { mutableStateOf(false) }
     val photoReview = remember { RemotePhotoReviewState() }
     DisposableEffect(photoReview) { onDispose { photoReview.dispose() } }
     // Freeze from the initial review load until close, including empty/error states.
-    val orientationFrozen = orientationLocked || editingTools || photoReview.active
+    // Also freeze software rotation whenever the Activity is already in native landscape to prevent double rotation.
+    val orientationFrozen = nativeLandscape || orientationLocked || editingTools || photoReview.active
     val currentOrientationLocked by rememberUpdatedState(orientationFrozen)
+    val currentNativeLandscape by rememberUpdatedState(nativeLandscape)
     var switchingRotation by remember { mutableStateOf(false) }
     val rotationFade = remember { Animatable(1f) }
     val rotationRequests = remember { Channel<RemoteRotationRequest>(Channel.CONFLATED) }
     val orientationSession = remember { RemoteOrientationSession() }
-    // Activity 始终保持竖屏。内部顺时针旋转后，系统顶部/底部 inset 分别映射为
-    // 横屏内容的左/右安全边；背景不避让，继续铺到系统控制条后面。
+    // 竖屏下软件旋转时，系统顶部/底部 inset 映射为横屏内容的左/右安全边；
+    // 原生横屏在监看内容层处理左右安全区，背景仍铺满屏幕。
     val rotationStatusInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val rotationCutoutInset = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
     val rotationLeftInset = maxOf(rotationStatusInset, rotationCutoutInset, 6.dp)
-    val rotationRightInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val rotationRightInset = WindowInsets.navigationControls.asPaddingValues().calculateBottomPadding()
+    val nativeSafeInsets = WindowInsets.safeDrawing.asPaddingValues()
+    val nativeLandscapeLeftInset = maxOf(
+        nativeSafeInsets.calculateLeftPadding(androidx.compose.ui.unit.LayoutDirection.Ltr),
+        6.dp,
+    )
+    val nativeLandscapeRightInset = maxOf(
+        nativeSafeInsets.calculateRightPadding(androidx.compose.ui.unit.LayoutDirection.Ltr),
+        6.dp,
+    )
+    LaunchedEffect(nativeLandscape) {
+        if (nativeLandscape) {
+            rotation = 0
+            orientationSession.pause()
+            while (rotationRequests.tryReceive().isSuccess) { /* discard queued software rotations */ }
+            rotationFade.snapTo(1f)
+            switchingRotation = false
+        }
+    }
     DisposableEffect(activity) {
-        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-        onDispose { activity?.requestedOrientation = originalOrientation }
+        onDispose {
+            // 若在原生横屏下点击手动旋转按钮临时切回竖屏，离开监看页时恢复全局横屏设置。
+            if (activity != null) {
+                activity.requestedOrientation = if (currentAllowLandscape) {
+                    ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+                } else {
+                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                }
+            }
+        }
     }
 
     LaunchedEffect(rotationRequests) {
@@ -490,7 +527,13 @@ fun RemoteScreen(
     }
 
     fun cycleRotation() {
-        if (switchingRotation || currentOrientationLocked || photoReview.active) return
+        if (switchingRotation || orientationLocked || editingTools || photoReview.active) return
+        if (currentNativeLandscape) {
+            orientationSession.suppressCurrentDirection()
+            rotation = 0
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            return
+        }
         orientationSession.suppressCurrentDirection()
         rotationRequests.trySend(
             RemoteRotationRequest(rotation = (rotation + 1) % 3)
@@ -523,12 +566,12 @@ fun RemoteScreen(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
         ) {
-            val rotationZ = when (rotation) {
+            val rotationZ = when (effectiveSoftwareRotation) {
                 1 -> 90f
                 2 -> 270f
                 else -> 0f
             }
-            val hostModifier = if (rotation == 0) {
+            val hostModifier = if (effectiveSoftwareRotation == 0) {
                 Modifier.fillMaxSize().graphicsLayer { alpha = rotationFade.value }
             } else {
                 Modifier
@@ -538,9 +581,10 @@ fun RemoteScreen(
                         alpha = rotationFade.value
                     }
             }
-            val contentInsets = when (rotation) {
-                1 -> rotationLeftInset to rotationRightInset
-                2 -> rotationRightInset to rotationLeftInset
+            val contentInsets = when {
+                effectiveSoftwareRotation == 1 -> rotationLeftInset to rotationRightInset
+                effectiveSoftwareRotation == 2 -> rotationRightInset to rotationLeftInset
+                nativeLandscape -> nativeLandscapeLeftInset to nativeLandscapeRightInset
                 else -> 0.dp to 0.dp
             }
             Box(hostModifier.background(backgroundBrush)) {
@@ -548,7 +592,8 @@ fun RemoteScreen(
                         cameraViewModel = cameraViewModel,
                         transferViewModel = transferViewModel,
                         onNavigateBack = { if (editingTools) editingTools = false else onNavigateBack() },
-                        rotation = rotation,
+                        rotation = effectiveSoftwareRotation,
+                        landscapeLayout = isLandscape,
                         monitorPadding = PaddingValues.Absolute(left = contentInsets.first, right = contentInsets.second),
                         tools = tools,
                         editingTools = editingTools,
@@ -565,12 +610,12 @@ fun RemoteScreen(
                         onEditingTools = { editing ->
                             orientationSession.pause()
                             while (rotationRequests.tryReceive().isSuccess) { }
-                            editingTools = editing && rotation == 0
+                            editingTools = editing && !isLandscape
                         },
                         onLockRotation = { lock ->
                             orientationSession.pause()
                             while (rotationRequests.tryReceive().isSuccess) { }
-                            if (lock) tools.lockedRotation.value = rotation
+                            if (lock) tools.lockedRotation.value = effectiveSoftwareRotation
                             tools.locked.value = lock
                         },
                         onCycleRotation = ::cycleRotation,
@@ -606,6 +651,7 @@ private fun RemoteContent(
     transferViewModel: TransferViewModel,
     onNavigateBack: () -> Unit,
     rotation: Int,
+    landscapeLayout: Boolean,
     monitorPadding: PaddingValues,
     tools: RemoteToolPreferences,
     editingTools: Boolean,
@@ -779,8 +825,7 @@ private fun RemoteContent(
     var levelRoll by remember { mutableStateOf<Float?>(null) }
     var levelPitch by remember { mutableStateOf<Float?>(null) }
 
-    val landscapeLayout = rotation != 0
-    LaunchedEffect(rotation, editingTools) {
+    LaunchedEffect(rotation, landscapeLayout, editingTools) {
         selfTimerPanelOpen = false
         showMonitorHelp = false
         gridPanelOpen = false
@@ -3177,6 +3222,14 @@ private fun RemoteContent(
             )
     }
 
+    // 软件横屏的系统导航栏已映射到侧边；原生布局的底部可继续显示取景内容。
+    val navigationBottomInsets = WindowInsets.navigationControls.only(WindowInsetsSides.Bottom)
+    val landscapeControlsBottomInset = if (rotation == 0) {
+        navigationBottomInsets.asPaddingValues().calculateBottomPadding()
+    } else {
+        0.dp
+    }
+
     // ---------- 布局 ----------
     Box(Modifier.fillMaxSize()) {
     Box(modifier = Modifier.fillMaxSize().padding(monitorPadding).background(rememberAppBackgroundBrush())
@@ -3185,7 +3238,7 @@ private fun RemoteContent(
         // the first frame is requested so entering from the file list never shows a blank page;
         // mode-dependent controls are already gated by initialLoaded below.
         AnimatedContent(
-            targetState = rotation,
+            targetState = landscapeLayout,
             transitionSpec = {
                 // The host is fully transparent while this layout switches. Keep the child swap
                 // effectively immediate so rotation has one animation only: fade out, then in.
@@ -3194,14 +3247,15 @@ private fun RemoteContent(
             contentAlignment = Alignment.Center,
             label = "remoteLayoutOrientation",
             modifier = Modifier.fillMaxSize()
-        ) { renderedRotation ->
-        val landscape = renderedRotation != 0
+        ) { landscape ->
         if (!landscape) {
         PortraitMonitorLayout(
             aspectRatio = viewfinderAspect * desqueezeMultiplier,
             modifier = Modifier
                 .fillMaxSize()
-                .systemBarsPadding()
+                .windowInsetsPadding(
+                    WindowInsets.systemBars.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                )
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             header = {
             // 顶栏返回常驻；信号随其他工具淡变，监看工具统一放到取景器下方。
@@ -3222,7 +3276,7 @@ private fun RemoteContent(
                     // the help button naturally to the right, while Back stays at the edge.
                     TipLightbulbButton(
                         onClick = {
-                            if (rotation == 0) {
+                            if (!landscapeLayout) {
                                 transferViewModel.markMonitorHelpViewed()
                                 showMonitorHelp = true
                             }
@@ -3326,6 +3380,7 @@ private fun RemoteContent(
             // 拍摄中转圈=正在等相机确认拍好。（不再显示拍摄缩略图）
             Row(
                 modifier = Modifier.fillMaxWidth()
+                    .windowInsetsPadding(navigationBottomInsets)
                     .padding(top = 16.dp, bottom = 20.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -3356,7 +3411,10 @@ private fun RemoteContent(
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val monitorLayout = landscapeMonitorLayout(maxWidth.value,
                     (maxHeight.value - if (reviewVisible && trialLeftSeconds != null) 28f else 0f).coerceAtLeast(0f),
-                    viewfinderAspect * desqueezeMultiplier, photoReview = reviewVisible)
+                    viewfinderAspect * desqueezeMultiplier,
+                    photoReview = reviewVisible,
+                    controlsBottomInset = landscapeControlsBottomInset.value,
+                )
                 val imageX = monitorLayout.image.x.dp
                 val imageY = monitorLayout.image.y.dp
                 val imageWidth = monitorLayout.image.width.dp
@@ -3518,8 +3576,7 @@ private fun RemoteContent(
         }
         }
 
-        // 免费监看余量属于整页状态，不跟随 Dock 内容切换。竖屏避开系统
-        // 导航栏；横屏安全区已由外层旋转容器换算成左右 inset，无需重复留白。
+        // 免费监看余量属于整页状态，不跟随 Dock 内容切换。原生布局避开底部导航栏。
         if (trialLeftSeconds != null) {
             RemoteTrialTimeBadge(
                 seconds = trialLeftSeconds,
@@ -3527,7 +3584,7 @@ private fun RemoteContent(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .then(
-                        if (rotation == 0) Modifier.navigationBarsPadding() else Modifier
+                        if (rotation == 0) Modifier.windowInsetsPadding(navigationBottomInsets) else Modifier
                     )
                     .padding(
                         end = if (landscapeLayout) 6.dp else 16.dp,
@@ -3544,7 +3601,7 @@ private fun RemoteContent(
                 }
             }
             if (listParam != null) key(prop) {
-                RemoteParameterPanel(listParam, localAnchor, rotation != 0,
+                RemoteParameterPanel(listParam, localAnchor, landscapeLayout,
                     onSelect = { sendValue(prop, it, immediate = true) },
                     onDismiss = { listProp = null })
             }
@@ -3588,7 +3645,7 @@ private fun RemoteContent(
                         .background(
                             Brush.verticalGradient(listOf(colors.glassSheen, Color.Transparent))
                         )
-                        .navigationBarsPadding()
+                        .navigationControlsPadding()
                         .padding(14.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3726,7 +3783,7 @@ private fun RemoteContent(
             onDismiss = { selfTimerPanelOpen = false; selfTimerPanelCloseRequested = false },
             hapticsEnabled = transferState.hapticsEnabled,
             onDetent = { services.haptics.tick() },
-            landscape = rotation != 0,
+            landscape = landscapeLayout,
             closeRequested = selfTimerPanelCloseRequested,
         )
     }
@@ -3734,7 +3791,7 @@ private fun RemoteContent(
         val localAnchor = toolOverlayCoordinates?.takeIf { it.isAttached }?.let { root ->
             lutAnchor?.takeIf { it.isAttached }?.let { root.localBoundingBoxOf(it, clipBounds = false) }
         }
-        RemoteLutPanel(lutState, localAnchor, rotation != 0,
+        RemoteLutPanel(lutState, localAnchor, landscapeLayout,
             onFolder = {
                 lutState.prepareFolderPicker()
                 lutPickerActive = true
@@ -3753,7 +3810,7 @@ private fun RemoteContent(
         val localAnchor=toolOverlayCoordinates?.takeIf { it.isAttached }?.let { root ->
             gridAnchor?.takeIf { it.isAttached }?.let { root.localBoundingBoxOf(it,clipBounds=false) }
         }
-        RemoteGridPanel(framingGrid,localAnchor,rotation!=0,gridPanelCloseRequested,
+        RemoteGridPanel(framingGrid,localAnchor,landscapeLayout,gridPanelCloseRequested,
             onSelect={ framingGrid=it },onDismiss={gridPanelOpen=false;gridPanelCloseRequested=false})
     }
     if (pictureControl.panel) {
@@ -3763,7 +3820,7 @@ private fun RemoteContent(
             pictureControl.anchor?.takeIf { it.isAttached }?.let { root.localBoundingBoxOf(it, clipBounds = false) }
         }
         key(panelCamera, panelMovie) {
-            RemotePictureControlPanel(panelCamera, localAnchor, rotation != 0, pictureControl.closeRequested,
+            RemotePictureControlPanel(panelCamera, localAnchor, landscapeLayout, pictureControl.closeRequested,
                 canWrite = connected && initialLoaded && !selfTimer.active && !capturing && !recording && !recBusy &&
                     !cameraToolWriting && !afHeld && !tapFocusBusy && afJob?.isActive != true && !computerControl.busy &&
                     lutResumed && !pictureControl.pickerActive,
@@ -3804,7 +3861,7 @@ private fun RemoteContent(
                 else { cameraToolWriting = busy; true }
             },
             onUnavailable = { showHint(cameraToolUnavailableHint) },
-            landscape = rotation != 0,
+            landscape = landscapeLayout,
             anchor = localAnchor,
             canWrite = connected && initialLoaded && !selfTimer.active && !capturing && !recBusy && !afHeld && !tapFocusBusy && afJob?.isActive != true,
             isCurrentCamera = { panelCamera != null && cameraViewModel.getCamera() === panelCamera && movieMode == panelMovie },
@@ -3839,12 +3896,12 @@ private fun RemoteContent(
                     .height(with(hintDensity) { anchor.height.toDp() }),
                 contentAlignment = Alignment.Center,
             ) {
-                MonitorHintBubble(hintVisible, hintText, compact = rotation == 0)
+                MonitorHintBubble(hintVisible, hintText, compact = !landscapeLayout)
             }
         }
     BackHandler(enabled = editingTools) { onEditingTools(false) }
         }
-    if (showMonitorHelp && rotation == 0 && !photoReview.active) {
+    if (showMonitorHelp && !landscapeLayout && !photoReview.active) {
         RemoteMonitorHelpBubble(
             anchorBounds = monitorHelpAnchor,
             tools = tools,
@@ -3853,7 +3910,14 @@ private fun RemoteContent(
     }
     // The review backdrop must also cover the monitor's cutout/navigation safe areas.
     if (photoReview.active) {
-        RemotePhotoReview(photoReview, cameraViewModel, transferViewModel, rotation, ::closePhotoReview)
+        RemotePhotoReview(
+            state = photoReview,
+            cameraViewModel = cameraViewModel,
+            transferViewModel = transferViewModel,
+            rotation = rotation,
+            onClose = ::closePhotoReview,
+            landscapeLayout = landscapeLayout,
+        )
     }
         }
     }

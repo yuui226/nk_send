@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import com.ztransfer.R
 import com.ztransfer.effects.*
 import com.ztransfer.ui.theme.AppTheme
+import com.ztransfer.ui.util.landscapeCutoutInsets
 import com.ztransfer.ui.util.rememberHaptics
 
 @Composable
@@ -45,7 +46,8 @@ internal fun PhotoEffectModuleMenu(
     AnchorPopup(anchorBounds = anchor, onDismiss = onDismiss, dim = false,
         panelAlignment = Alignment.TopEnd,
         shape = RoundedCornerShape(18.dp),
-        panelModifier = Modifier.padding(start = 18.dp, end = 18.dp, top = top)
+        panelModifier = Modifier.windowInsetsPadding(landscapeCutoutInsets())
+            .padding(start = 18.dp, end = 18.dp, top = top)
             .widthIn(max = 156.dp),
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

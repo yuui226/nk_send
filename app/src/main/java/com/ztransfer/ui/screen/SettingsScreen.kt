@@ -1,5 +1,9 @@
 package com.ztransfer.ui.screen
 
+import com.ztransfer.ui.util.navigationControls
+import com.ztransfer.ui.util.landscapeCutoutInsets
+import com.ztransfer.ui.util.navigationControlsPadding
+import com.ztransfer.ui.util.AppDialog
 import com.ztransfer.effects.effectivePhotoEffectModules
 import com.ztransfer.effects.PhotoEffectModule
 import com.ztransfer.effects.showsPhotoEffect
@@ -54,6 +58,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -107,7 +112,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import androidx.core.content.ContextCompat
@@ -255,6 +259,8 @@ fun SettingsOverlay(
     onDismiss: () -> Unit,
     // 已解锁时右上角徽标点击的回调（放烟花彩蛋）；由承载页提供其页面级 FireworksState。
     onPlayFireworks: () -> Unit = {},
+    // 高级版解锁/续费成功时的连放庆祝烟花回调。
+    onCelebrateFireworks: () -> Unit = onPlayFireworks,
     // 购买或续费成功后通知承载页刷新授权派生信息（例如连接页的临期标签）。
     onLicenseUpdated: () -> Unit = {},
     // 购买期间临时松开对相机 Wi-Fi 的占用（相机热点没外网，付款联不上）；由承载页接到 CameraViewModel。
@@ -336,6 +342,8 @@ fun SettingsOverlay(
 
     // 设置页顶部的"解锁高级版"徽标打开介绍对话框（免费/高级版对比 + 解锁按钮复制 QQ 号）。
     var showPro by remember { mutableStateOf(false) }
+    // Debug 专用：长按"解锁高级版"（或已解锁时的"高级版"徽标）仅预览成功弹窗与庆祝动画，不改动授权状态。
+    var showDebugPurchasePreview by remember { mutableStateOf(false) }
     // 订阅制高级版的续费入口与高级版徽标统一放在设置页顶部；永久版没有到期日，不显示。
     var showRenewInfo by remember { mutableStateOf(false) }
     val subscriptionExpiresAt = remember(isPro, showRenewInfo) {
@@ -564,9 +572,34 @@ fun SettingsOverlay(
 
     // 面板顶边贴按钮下缘 + 8dp；按钮尚未测量时按顶栏下方近似定位。
     val density = LocalDensity.current
+    val metrics = LocalAdaptiveLayoutMetrics.current
+    val sideBySideEffects = settingsPage == SettingsPage.EFFECTS && metrics.usesSideBySideEffectsLayout
+    val settingsPanelMaxWidth = if (sideBySideEffects) {
+        metrics.settingsEffectsSideBySideMaxWidth
+    } else {
+        metrics.settingsMainMaxWidth
+    }
     val panelTop = if (openingAnchorBounds != null) {
         with(density) { openingAnchorBounds.bottom.toDp() } + 8.dp
-    } else 76.dp
+    } else 76.dp + metrics.landscapeTopMargin
+    val navigationBottomInsets = WindowInsets.navigationControls.only(WindowInsetsSides.Bottom)
+    val navigationSideInsets = WindowInsets.navigationControls.only(WindowInsetsSides.Horizontal)
+    val landscapeEffectsWindow = effectsOnly && metrics.isLandscape
+    val effectsTopPadding = metrics.topBarTopPadding(8.dp)
+    val contentTopPadding = if (landscapeEffectsWindow) effectsTopPadding else 0.dp
+    val contentTopInset = if (landscapeEffectsWindow) {
+        WindowInsets.displayCutout.only(WindowInsetsSides.Top)
+    } else {
+        WindowInsets(0, 0, 0, 0)
+    }
+    val scrollInsets = contentTopInset.union(navigationBottomInsets)
+    val panelInsets = when {
+        landscapeEffectsWindow -> navigationSideInsets.union(
+            WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
+        )
+        sideBySideEffects -> navigationSideInsets.union(WindowInsets.displayCutout)
+        else -> navigationSideInsets.union(landscapeCutoutInsets())
+    }
 
     AnchorPopup(
         anchorBounds = openingAnchorBounds,
@@ -576,16 +609,25 @@ fun SettingsOverlay(
             onDismiss()
         },
         gentleMotion = effectsOnly,
-        panelAlignment = if (effectsOnly) Alignment.Center else Alignment.TopStart,
+        panelAlignment = when {
+            effectsOnly -> Alignment.Center
+            metrics.width > settingsPanelMaxWidth || sideBySideEffects -> Alignment.TopCenter
+            else -> Alignment.TopStart
+        },
         panelModifier = if (effectsOnly) Modifier
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .windowInsetsPadding(panelInsets)
+            .padding(
+                start = 12.dp, end = 12.dp, bottom = 8.dp,
+                top = if (landscapeEffectsWindow) 0.dp else effectsTopPadding,
+            )
+            .widthIn(max = settingsPanelMaxWidth)
             .fillMaxSize()
         else Modifier
-            .padding(start = 12.dp, end = 12.dp, top = panelTop)
-            .navigationBarsPadding()   // 小屏时面板底部不顶进导航栏
-            .fillMaxWidth(),
+            .windowInsetsPadding(panelInsets)
+            .padding(start = 12.dp, end = 12.dp, top = panelTop, bottom = if (sideBySideEffects) 8.dp else 0.dp)
+            .widthIn(max = settingsPanelMaxWidth)
+            .fillMaxWidth()
+            .then(if (sideBySideEffects) Modifier.fillMaxHeight() else Modifier),
         overlayContent = {
             if (showMainSettingsInfo) {
                 MainSettingsInfoBubble(
@@ -623,7 +665,7 @@ fun SettingsOverlay(
                 exit = fadeOut() + slideOutVertically { it / 2 },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
+                    .navigationControlsPadding()
                     .padding(bottom = 28.dp)
             ) {
                 GlassHintSurface(
@@ -675,18 +717,25 @@ fun SettingsOverlay(
             },
             contentAlignment = Alignment.TopCenter,
             label = "settingsDetailPage",
-            modifier = if (effectsOnly) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
+            modifier = if (effectsOnly || sideBySideEffects) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
         ) { page ->
+            val pageSideBySide = page == SettingsPage.EFFECTS && metrics.usesSideBySideEffectsLayout
+            val contentPadding = if (pageSideBySide) 12.dp else 16.dp
             Column(
                 modifier = Modifier
+                    .then(if (pageSideBySide) Modifier.fillMaxSize() else Modifier)
                     .clearFocusOnBackgroundTap(page != SettingsPage.MAIN) {
                         focusManager.clearFocus()
                     }
-                    .verticalScroll(
-                        when (page) {
-                            SettingsPage.MAIN -> mainSettingsScroll
-                            SettingsPage.EFFECTS -> photoEffectsEditorScroll
-                        }
+                    .then(
+                        if (pageSideBySide) Modifier
+                        else Modifier.verticalScroll(
+                            when (page) {
+                                SettingsPage.MAIN -> mainSettingsScroll
+                                SettingsPage.EFFECTS -> photoEffectsEditorScroll
+                            }
+                        ).windowInsetsPadding(scrollInsets)
+                            .padding(top = contentTopPadding)
                     )
                     // 照片效果页整体压一层轻遮罩，让成片边缘与玻璃弹窗背景分离；
                     // 遮罩位于所有内容下方，不给预览图增加舞台、外框或内边距。
@@ -698,36 +747,64 @@ fun SettingsOverlay(
                             else -> Color.Black.copy(alpha = 0.13f)
                         }
                     )
-                    .padding(16.dp)
+                    .padding(
+                        start = contentPadding, end = contentPadding, bottom = contentPadding,
+                        top = if (pageSideBySide) 0.dp else contentPadding,
+                    )
             ) {
-            // ---------- 标题栏：二级页复用全局 GlassButton 返回；主设置保留原关闭入口 ----------
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (page != SettingsPage.MAIN) {
+            val effectsHeaderRow: @Composable () -> Unit = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     GlassBackButton(
                         onClick = {
                             focusManager.clearFocus()
                             photoNp3Draft.cancelPending()
                             if (effectsOnly) close()
                             else {
-                                if (page == SettingsPage.EFFECTS) commitPhotoEffectsDraft()
+                                commitPhotoEffectsDraft()
                                 settingsPage = SettingsPage.MAIN
                             }
                         },
                     )
                     Spacer(Modifier.width(10.dp))
+                    Text(
+                        stringResource(R.string.photo_effects_editor_title),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    PhotoEffectModuleButton(
+                        onClick = { showModuleMenu = true },
+                        modifier = Modifier.size(28.dp).onGloballyPositioned { moduleMenuAnchor = it.boundsInRoot() },
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    TipLightbulbButton(
+                        onClick = {
+                            viewModel.markPhotoEffectsHelpViewed()
+                            showPhotoEffectsInfo = true
+                        },
+                        contentDescription = stringResource(R.string.photo_effects_info_title),
+                        attention = !state.photoEffectsHelpViewed,
+                        modifier = Modifier
+                            .size(28.dp)
+                            .onGloballyPositioned {
+                                photoEffectsInfoAnchorBounds = it.boundsInRoot()
+                            },
+                    )
                 }
-                Text(
-                    stringResource(
-                        when (page) {
-                            SettingsPage.MAIN -> R.string.settings
-                            SettingsPage.EFFECTS -> R.string.photo_effects_editor_title
-                        }
-                    ),
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.onBackground
-                )
-                if (page == SettingsPage.MAIN) {
+            }
+            // ---------- 标题栏：主设置与竖屏效果页在顶部展示；横屏效果页挪进右侧滚动列 ----------
+            if (page == SettingsPage.MAIN) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        stringResource(R.string.settings),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.onBackground
+                    )
                     Spacer(Modifier.width(8.dp))
                     TipLightbulbButton(
                         onClick = {
@@ -742,9 +819,7 @@ fun SettingsOverlay(
                                 mainSettingsInfoAnchorBounds = it.boundsInRoot()
                             },
                     )
-                }
-                Spacer(Modifier.weight(1f))
-                if (page == SettingsPage.MAIN) {
+                    Spacer(Modifier.weight(1f))
                     // 未解锁：金徽标"解锁高级版"，点击开介绍弹窗。
                     // 已解锁：金徽标改显"高级版"，点击不弹窗，放烟花彩蛋。
                     if (isPro) {
@@ -769,42 +844,37 @@ fun SettingsOverlay(
                         }
                         ProBadgeButton(
                             label = stringResource(R.string.pro_label),
-                            onClick = onPlayFireworks
+                            onClick = onPlayFireworks,
+                            onLongClick = if (BuildConfig.DEBUG) {
+                                { showDebugPurchasePreview = true }
+                            } else {
+                                null
+                            },
                         )
                     } else {
                         ProBadgeButton(
                             label = stringResource(R.string.unlock_pro),
-                            onClick = { showPro = true }
+                            onClick = { showPro = true },
+                            onLongClick = if (BuildConfig.DEBUG) {
+                                { showDebugPurchasePreview = true }
+                            } else {
+                                null
+                            },
                         )
                     }
                     Spacer(Modifier.width(8.dp))
                     IconButton(onClick = close, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Default.Close, contentDescription = stringResource(R.string.cd_close), tint = colors.onSurfaceVariant)
                     }
-                } else {
-                    PhotoEffectModuleButton(
-                        onClick = { showModuleMenu = true },
-                        modifier = Modifier.size(28.dp).onGloballyPositioned { moduleMenuAnchor = it.boundsInRoot() },
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    TipLightbulbButton(
-                        onClick = {
-                            viewModel.markPhotoEffectsHelpViewed()
-                            showPhotoEffectsInfo = true
-                        },
-                        contentDescription = stringResource(R.string.photo_effects_info_title),
-                        attention = !state.photoEffectsHelpViewed,
-                        modifier = Modifier
-                            .size(28.dp)
-                            .onGloballyPositioned {
-                                photoEffectsInfoAnchorBounds = it.boundsInRoot()
-                            },
-                    )
                 }
+            } else if (!pageSideBySide) {
+                effectsHeaderRow()
             }
 
             if (page == SettingsPage.EFFECTS) {
-                Spacer(Modifier.height(14.dp))
+                if (!pageSideBySide) {
+                    Spacer(Modifier.height(14.dp))
+                }
                 val previewFilter = photoLutDraft.selection ?: state.photoFilters
                     .firstOrNull { it.id == filterDraftId }
                     ?.takeIf { filterDraftEnabled }
@@ -854,208 +924,269 @@ fun SettingsOverlay(
                     if (changesTextOnly) delay(PHOTO_EFFECTS_TEXT_PREVIEW_DELAY_MS)
                     renderWatermark = requestedRenderWatermark
                 }
-                val rotatedPreview = rotatedEffectPreviewSource
-                AnimatedContent(
-                    // 只为“等待图片 → 有图片”做进场动画。旋转、缩略图升级 FHD、
-                    // 兜底切真实图都必须复用同一个渲染组件，让旧成片保持到新成片就绪。
-                    targetState = rotatedPreview != null,
-                    transitionSpec = {
-                        (fadeIn(tween(220, easing = FastOutSlowInEasing)) togetherWith
-                            fadeOut(tween(140, easing = LinearEasing))).using(
-                            SizeTransform(
-                                clip = false,
-                                sizeAnimationSpec = { _, _ ->
-                                    tween(240, easing = FastOutSlowInEasing)
-                                },
-                            )
-                        )
-                    },
-                    contentAlignment = Alignment.TopCenter,
-                    label = "photoEffectsPreviewSource",
-                    modifier = Modifier.fillMaxWidth(),
-                ) { hasPreview ->
-                    if (hasPreview) {
-                        val previewSource = rotatedEffectPreviewSource
-                        if (previewSource != null) {
-                            PhotoEffectsRenderedPreview(
-                                source = previewSource.bitmap,
-                                sourceName = effectPreviewSourceName,
-                                grain = grainDraft,
-                                metadata = effectPreviewMetadata,
-                                sourceRotationQuarterTurns = previewSource.quarterTurns,
-                                requestedRotationQuarterTurns = effectPreviewRotationQuarterTurns,
-                                // previewSource 已经完成物理旋转，直接看当前宽高；不能再按
-                                // quarterTurns 交换一次，否则 90°/270° 会把横竖方向算反。
-                                requestedPortrait = previewSource.bitmap.height >
-                                    previewSource.bitmap.width,
-                                onRotate = rotateEffectPreview,
-                                borderEnabled = frameDraftDecorationEnabled && frameDraftBorderEnabled,
-                                preset = frameDraftPreset,
-                                metadataSettings = resolvedPhotoFrameMetadataSettings(
-                                    state.photoFrameMetadataSettings,
-                                    frameDraftPreset,
-                                ),
-                                watermark = renderWatermark,
-                                filter = previewFilter,
-                                prefetchFilters = previewFilterPrefetch,
-                                onOpen = { bitmap, anchorRect, comparison ->
-                                    focusManager.clearFocus()
-                                    keyboardController?.hide()
-                                    expandedEffectsPreview =
-                                        ExpandedEffectsPreview(bitmap, anchorRect, comparison)
-                                },
-                            )
-                        } else {
-                            PhotoEffectsPreviewLoadingPlaceholder()
+                val currentRotatedPreview by rememberUpdatedState(rotatedEffectPreviewSource)
+                val currentPreviewSourceName by rememberUpdatedState(effectPreviewSourceName)
+                val currentPreviewMetadata by rememberUpdatedState(effectPreviewMetadata)
+                val currentPreviewFilter by rememberUpdatedState(previewFilter)
+                val currentPreviewFilterPrefetch by rememberUpdatedState(previewFilterPrefetch)
+                val currentVisibleModules by rememberUpdatedState(visibleModules)
+                val currentEditorWatermark by rememberUpdatedState(editorWatermark)
+                val effectsPreviewSlot = remember {
+                    movableContentOf<Boolean> { constrainHeight ->
+                        AnimatedContent(
+                            // 只为“等待图片 → 有图片”做进场动画。旋转、缩略图升级 FHD、
+                            // 兜底切真实图都必须复用同一个渲染组件，让旧成片保持到新成片就绪。
+                            targetState = currentRotatedPreview != null,
+                            transitionSpec = {
+                                (fadeIn(tween(220, easing = FastOutSlowInEasing)) togetherWith
+                                    fadeOut(tween(140, easing = LinearEasing))).using(
+                                    SizeTransform(
+                                        clip = false,
+                                        sizeAnimationSpec = { _, _ ->
+                                            tween(240, easing = FastOutSlowInEasing)
+                                        },
+                                    )
+                                )
+                            },
+                            contentAlignment = Alignment.Center,
+                            label = "photoEffectsPreviewSource",
+                            modifier = if (constrainHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
+                        ) { hasPreview ->
+                            if (hasPreview) {
+                                val previewSource = currentRotatedPreview
+                                if (previewSource != null) {
+                                    PhotoEffectsRenderedPreview(
+                                        source = previewSource.bitmap,
+                                        sourceName = currentPreviewSourceName,
+                                        grain = grainDraft,
+                                        metadata = currentPreviewMetadata,
+                                        sourceRotationQuarterTurns = previewSource.quarterTurns,
+                                        requestedRotationQuarterTurns = effectPreviewRotationQuarterTurns,
+                                        // previewSource 已经完成物理旋转，直接看当前宽高；不能再按
+                                        // quarterTurns 交换一次，否则 90°/270° 会把横竖方向算反。
+                                        requestedPortrait = previewSource.bitmap.height >
+                                            previewSource.bitmap.width,
+                                        onRotate = rotateEffectPreview,
+                                        borderEnabled = frameDraftDecorationEnabled && frameDraftBorderEnabled,
+                                        preset = frameDraftPreset,
+                                        metadataSettings = resolvedPhotoFrameMetadataSettings(
+                                            state.photoFrameMetadataSettings,
+                                            frameDraftPreset,
+                                        ),
+                                        watermark = renderWatermark,
+                                        filter = currentPreviewFilter,
+                                        prefetchFilters = currentPreviewFilterPrefetch,
+                                        onOpen = { bitmap, anchorRect, comparison ->
+                                            focusManager.clearFocus()
+                                            keyboardController?.hide()
+                                            expandedEffectsPreview =
+                                                ExpandedEffectsPreview(bitmap, anchorRect, comparison)
+                                        },
+                                        constrainToAvailableHeight = constrainHeight,
+                                    )
+                                } else {
+                                    PhotoEffectsPreviewLoadingPlaceholder()
+                                }
+                            } else {
+                                PhotoEffectsPreviewLoadingPlaceholder()
+                            }
                         }
-                    } else {
-                        PhotoEffectsPreviewLoadingPlaceholder()
                     }
                 }
-                Spacer(Modifier.height(10.dp))
-                PhotoColorEffectGroup(visible = visibleModules.showsPhotoEffect(PhotoEffectModule.FILTER) && photoLutDraft.selection == null) {
-                    PhotoFilterEditor(
-                        np3 = photoNp3Draft,
-                        active = settingsPage == SettingsPage.EFFECTS &&
-                            visibleModules.showsPhotoEffect(PhotoEffectModule.FILTER) && photoLutDraft.selection == null,
-                        filters = state.photoFilters,
-                        favoriteFilters = state.favoritePhotoFilters,
-                        rememberedIntensities = state.transferPhotoFilterIntensities,
-                        selectedId = filterDraftId,
-                        enabled = filterDraftEnabled && photoLutDraft.selection == null,
-                        intensityPercent = filterDraftIntensity,
-                        adjustments = filterDraftAdjustments,
-                        onDisabled = { filterDraftEnabled = false },
-                        onSelected = {
-                            photoLutDraft.off()
-                            filterDraftId = it
-                            filterDraftIntensity = photoFilterCatalogKey(it)
-                                ?.let(viewModel.state.value.transferPhotoFilterIntensities::get)
-                                ?: DEFAULT_PHOTO_FILTER_INTENSITY_PERCENT
-                            filterDraftAdjustments = photoFilterAdjustmentsFor(
-                                it, viewModel.state.value.transferPhotoFilterAdjustments,
+                val effectsControlsSlot = remember {
+                    movableContentOf {
+                        PhotoColorEffectGroup(visible = currentVisibleModules.showsPhotoEffect(PhotoEffectModule.FILTER) && photoLutDraft.selection == null) {
+                            PhotoFilterEditor(
+                                np3 = photoNp3Draft,
+                                active = settingsPage == SettingsPage.EFFECTS &&
+                                    currentVisibleModules.showsPhotoEffect(PhotoEffectModule.FILTER) && photoLutDraft.selection == null,
+                                filters = state.photoFilters,
+                                favoriteFilters = state.favoritePhotoFilters,
+                                rememberedIntensities = state.transferPhotoFilterIntensities,
+                                selectedId = filterDraftId,
+                                enabled = filterDraftEnabled && photoLutDraft.selection == null,
+                                intensityPercent = filterDraftIntensity,
+                                adjustments = filterDraftAdjustments,
+                                onDisabled = { filterDraftEnabled = false },
+                                onSelected = {
+                                    photoLutDraft.off()
+                                    filterDraftId = it
+                                    filterDraftIntensity = photoFilterCatalogKey(it)
+                                        ?.let(viewModel.state.value.transferPhotoFilterIntensities::get)
+                                        ?: DEFAULT_PHOTO_FILTER_INTENSITY_PERCENT
+                                    filterDraftAdjustments = photoFilterAdjustmentsFor(
+                                        it, viewModel.state.value.transferPhotoFilterAdjustments,
+                                    )
+                                    filterDraftEnabled = true
+                                },
+                                onIntensityChanged = { filterId, intensity ->
+                                    filterDraftIntensity = intensity
+                                    viewModel.rememberTransferPhotoFilterIntensity(filterId, intensity)
+                                },
+                                onAdjustmentsChanged = { filterId, adjustments ->
+                                    if (filterId == filterDraftId) filterDraftAdjustments = adjustments
+                                    viewModel.rememberTransferPhotoFilterAdjustments(filterId, adjustments)
+                                },
+                                onFavoriteToggled = viewModel::toggleFavoritePhotoFilter,
+                                hapticsEnabled = state.hapticsEnabled,
                             )
-                            filterDraftEnabled = true
-                        },
-                        onIntensityChanged = { filterId, intensity ->
-                            filterDraftIntensity = intensity
-                            viewModel.rememberTransferPhotoFilterIntensity(filterId, intensity)
-                        },
-                        onAdjustmentsChanged = { filterId, adjustments ->
-                            if (filterId == filterDraftId) filterDraftAdjustments = adjustments
-                            viewModel.rememberTransferPhotoFilterAdjustments(filterId, adjustments)
-                        },
-                        onFavoriteToggled = viewModel::toggleFavoritePhotoFilter,
-                        hapticsEnabled = state.hapticsEnabled,
-                    )
-                }
-                PhotoColorEffectGroup(
-                    visible = visibleModules.showsPhotoEffect(PhotoEffectModule.LUT) && (!(filterDraftEnabled && state.photoFilters.any { it.id == filterDraftId }) || photoLutDraft.selection != null),
-                ) {
-                    PhotoLutEditor(photoLutDraft, state.hapticsEnabled)
-                }
-                PhotoColorEffectGroup(visible = visibleModules.showsPhotoEffect(PhotoEffectModule.GRAIN)) {
-                    PhotoGrainEditor(
-                        settings = grainDraft,
-                        onStyleSelected = { style ->
-                            grainDraft = grainDraft.selectStyle(style, viewModel.state.value.photoGrainIntensities)
-                        },
-                        onIntensityChanged = { style, intensity ->
-                            val next = grainDraft.changeIntensity(style, intensity)
-                            if (next != grainDraft) {
-                                grainDraft = next
-                                viewModel.rememberPhotoGrainIntensity(next.style, next.intensityPercent)
-                            }
-                        },
-                        hapticsEnabled = state.hapticsEnabled,
-                    )
-                }
-                PhotoFrameWatermarkEditor(
-                    showFrame = visibleModules.showsPhotoEffect(PhotoEffectModule.FRAME),
-                    showWatermark = visibleModules.showsPhotoEffect(PhotoEffectModule.WATERMARK),
-                    favoriteEffects = state.favoriteFrameEffects,
-                    borderEnabled = frameDraftDecorationEnabled && frameDraftBorderEnabled,
-                    preset = frameDraftPreset,
-                    metadataSettings = resolvedPhotoFrameMetadataSettings(
-                        state.photoFrameMetadataSettings,
-                        frameDraftPreset,
-                    ),
-                    // 高级版编辑器必须保留正在输入的原始草稿（包括暂时为空）；若在这里
-                    // 经过 effectivePhotoFrameWatermark，空值会在每次重组时立刻变回默认值，
-                    // 用户就无法真正清空后重新输入。预览渲染自身仍会使用 displayText。
-                    watermark = editorWatermark,
-                    watermarkContentSource = watermarkDraft,
-                    isPro = isPro,
-                    hapticsEnabled = state.hapticsEnabled,
-                    onBorderEnabledChanged = { enabled ->
-                        frameDraftBorderEnabled = enabled
-                        frameDraftDecorationEnabled = enabled || (isPro && watermarkDraft.enabled)
-                    },
-                    onPresetChanged = { selected ->
-                        frameDraftPreset = selected
-                        state.favoriteFrameEffects.firstOrNull { it.framePreset == selected }?.let { favorite ->
-                            viewModel.setPhotoFrameMetadataSettings(selected,
-                                resolvedPhotoFrameMetadataSettings(state.photoFrameMetadataSettings, selected)
-                                    .copy(widthPercent = favorite.frameWidthPercent, backgroundBlurPercent = favorite.backgroundBlurPercent, backgroundMaskPercent = favorite.backgroundMaskPercent))
                         }
-                    },
-                    onMetadataSettingsChanged = { updated ->
-                        viewModel.setPhotoFrameMetadataSettings(frameDraftPreset, updated)
-                    },
-                    onWatermarkChanged = { updated ->
-                        if (isPro) {
-                            watermarkDraft = mergeWatermarkEditKeepingPreferredPosition(
-                                preferred = watermarkDraft,
-                                edited = updated,
+                        PhotoColorEffectGroup(
+                            visible = currentVisibleModules.showsPhotoEffect(PhotoEffectModule.LUT) && (!(filterDraftEnabled && state.photoFilters.any { it.id == filterDraftId }) || photoLutDraft.selection != null),
+                        ) {
+                            PhotoLutEditor(photoLutDraft, state.hapticsEnabled)
+                        }
+                        PhotoColorEffectGroup(visible = currentVisibleModules.showsPhotoEffect(PhotoEffectModule.GRAIN)) {
+                            PhotoGrainEditor(
+                                settings = grainDraft,
+                                onStyleSelected = { style ->
+                                    grainDraft = grainDraft.selectStyle(style, viewModel.state.value.photoGrainIntensities)
+                                },
+                                onIntensityChanged = { style, intensity ->
+                                    val next = grainDraft.changeIntensity(style, intensity)
+                                    if (next != grainDraft) {
+                                        grainDraft = next
+                                        viewModel.rememberPhotoGrainIntensity(next.style, next.intensityPercent)
+                                    }
+                                },
+                                hapticsEnabled = state.hapticsEnabled,
                             )
-                            frameDraftDecorationEnabled = frameDraftBorderEnabled || updated.enabled
                         }
-                    },
-                    onFavoriteWatermarkApplied = { favoriteWatermark ->
-                        if (isPro) {
-                            watermarkDraft = favoriteWatermark.copy(enabled = favoriteWatermark.enabled && visibleModules.showsPhotoEffect(PhotoEffectModule.WATERMARK))
-                            frameDraftDecorationEnabled =
-                                frameDraftBorderEnabled || watermarkDraft.enabled
-                        }
-                    },
-                    onWatermarkPositionChanged = { position ->
-                        if (isPro) watermarkDraft = watermarkDraft.copy(position = position)
-                    },
-                    onWatermarkTextCommitted = { text ->
-                        if (isPro) {
-                            val updated = watermarkDraft.copy(text = text)
-                            watermarkDraft = updated
-                            viewModel.setPhotoFrameConfiguration(
-                                frameDraftDecorationEnabled && frameDraftBorderEnabled,
+                        PhotoFrameWatermarkEditor(
+                            showFrame = currentVisibleModules.showsPhotoEffect(PhotoEffectModule.FRAME),
+                            showWatermark = currentVisibleModules.showsPhotoEffect(PhotoEffectModule.WATERMARK),
+                            favoriteEffects = state.favoriteFrameEffects,
+                            borderEnabled = frameDraftDecorationEnabled && frameDraftBorderEnabled,
+                            preset = frameDraftPreset,
+                            metadataSettings = resolvedPhotoFrameMetadataSettings(
+                                state.photoFrameMetadataSettings,
                                 frameDraftPreset,
-                                updated,
-                            )
+                            ),
+                            // 高级版编辑器必须保留正在输入的原始草稿（包括暂时为空）；若在这里
+                            // 经过 effectivePhotoFrameWatermark，空值会在每次重组时立刻变回默认值，
+                            // 用户就无法真正清空后重新输入。预览渲染自身仍会使用 displayText。
+                            watermark = currentEditorWatermark,
+                            watermarkContentSource = watermarkDraft,
+                            isPro = isPro,
+                            hapticsEnabled = state.hapticsEnabled,
+                            onBorderEnabledChanged = { enabled ->
+                                frameDraftBorderEnabled = enabled
+                                frameDraftDecorationEnabled = enabled || (isPro && watermarkDraft.enabled)
+                            },
+                            onPresetChanged = { selected ->
+                                frameDraftPreset = selected
+                                state.favoriteFrameEffects.firstOrNull { it.framePreset == selected }?.let { favorite ->
+                                    viewModel.setPhotoFrameMetadataSettings(selected,
+                                        resolvedPhotoFrameMetadataSettings(state.photoFrameMetadataSettings, selected)
+                                            .copy(widthPercent = favorite.frameWidthPercent, backgroundBlurPercent = favorite.backgroundBlurPercent, backgroundMaskPercent = favorite.backgroundMaskPercent))
+                                }
+                            },
+                            onMetadataSettingsChanged = { updated ->
+                                viewModel.setPhotoFrameMetadataSettings(frameDraftPreset, updated)
+                            },
+                            onWatermarkChanged = { updated ->
+                                if (isPro) {
+                                    watermarkDraft = mergeWatermarkEditKeepingPreferredPosition(
+                                        preferred = watermarkDraft,
+                                        edited = updated,
+                                    )
+                                    frameDraftDecorationEnabled = frameDraftBorderEnabled || updated.enabled
+                                }
+                            },
+                            onFavoriteWatermarkApplied = { favoriteWatermark ->
+                                if (isPro) {
+                                    watermarkDraft = favoriteWatermark.copy(enabled = favoriteWatermark.enabled && currentVisibleModules.showsPhotoEffect(PhotoEffectModule.WATERMARK))
+                                    frameDraftDecorationEnabled =
+                                        frameDraftBorderEnabled || watermarkDraft.enabled
+                                }
+                            },
+                            onWatermarkPositionChanged = { position ->
+                                if (isPro) watermarkDraft = watermarkDraft.copy(position = position)
+                            },
+                            onWatermarkTextCommitted = { text ->
+                                if (isPro) {
+                                    val updated = watermarkDraft.copy(text = text)
+                                    watermarkDraft = updated
+                                    viewModel.setPhotoFrameConfiguration(
+                                        frameDraftDecorationEnabled && frameDraftBorderEnabled,
+                                        frameDraftPreset,
+                                        updated,
+                                    )
+                                }
+                            },
+                            imageImporting = watermarkImageImporting,
+                            onFavoriteToggled = viewModel::toggleFavoriteFrameEffect,
+                            onFavoriteUpdated = viewModel::updateFavoriteFrameEffect,
+                            onFavoriteImageMissing = {
+                                showFooterHint(watermarkFavoriteImageMissing)
+                            },
+                            onProRequired = { showFooterHint(watermarkProOnlyHint) },
+                            onImageRequested = {
+                                if (!watermarkImageImporting && isPro) {
+                                    watermarkImagePicker.launch(
+                                        PickVisualMediaRequest(
+                                            ActivityResultContracts.PickVisualMedia.ImageOnly
+                                        )
+                                    )
+                                }
+                            },
+                        )
+                    }
+                }
+                if (pageSideBySide) {
+                    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                        val gap = 12.dp
+                        val minRightWidth = 272.dp
+                        val maxLeftForRight = (maxWidth - gap - minRightWidth).coerceAtLeast(240.dp)
+                        val leftWidth = (maxWidth * 0.56f).coerceAtMost(maxLeftForRight).coerceAtMost(600.dp)
+                        Row(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalArrangement = Arrangement.spacedBy(gap),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(leftWidth)
+                                    .fillMaxHeight()
+                                    .windowInsetsPadding(contentTopInset)
+                                    .padding(top = contentTopPadding + contentPadding),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                effectsPreviewSlot(true)
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .verticalScroll(photoEffectsEditorScroll)
+                                    .windowInsetsPadding(scrollInsets)
+                                    .padding(top = contentTopPadding + contentPadding),
+                            ) {
+                                effectsHeaderRow()
+                                Spacer(Modifier.height(10.dp))
+                                effectsControlsSlot()
+                            }
                         }
-                    },
-                    imageImporting = watermarkImageImporting,
-                    onFavoriteToggled = viewModel::toggleFavoriteFrameEffect,
-                    onFavoriteUpdated = viewModel::updateFavoriteFrameEffect,
-                    onFavoriteImageMissing = {
-                        showFooterHint(watermarkFavoriteImageMissing)
-                    },
-                    onProRequired = { showFooterHint(watermarkProOnlyHint) },
-                    onImageRequested = {
-                        if (!watermarkImageImporting && isPro) {
-                            watermarkImagePicker.launch(
-                                PickVisualMediaRequest(
-                                    ActivityResultContracts.PickVisualMedia.ImageOnly
-                                )
-                            )
-                        }
+                    }
+                } else {
+                    effectsPreviewSlot(false)
+                    Spacer(Modifier.height(10.dp))
+                    effectsControlsSlot()
+                }
+            } else {
+            if (BuildConfig.DEBUG && showDebugPurchasePreview) {
+                PurchaseSuccessPreviewDialog(
+                    onCelebrate = {
+                        showDebugPurchasePreview = false
+                        onCelebrateFireworks()
                     },
                 )
-            } else {
+            }
             if (showPro) {
                 ProDialog(
                     onDismiss = { showPro = false },
                     onCelebrate = {
                         onLicenseUpdated()
-                        onPlayFireworks()
+                        onCelebrateFireworks()
                     },
                     onHoldCameraWifi = onHoldCameraWifi,
                     connectionType = cameraConnectionType,
@@ -1069,7 +1200,7 @@ fun SettingsOverlay(
                     onDismiss = { showRenewInfo = false },
                     onCelebrate = {
                         onLicenseUpdated()
-                        onPlayFireworks()
+                        onCelebrateFireworks()
                     },
                     onHoldCameraWifi = onHoldCameraWifi,
                 )
@@ -1480,6 +1611,14 @@ fun SettingsOverlay(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     BooleanSettingsWheel(
+                        label = stringResource(R.string.allow_landscape),
+                        checked = state.allowLandscape,
+                        onCheckedChange = viewModel::setAllowLandscape,
+                        hapticsEnabled = state.hapticsEnabled,
+                        compact = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    BooleanSettingsWheel(
                         label = stringResource(R.string.haptic_feedback),
                         checked = state.hapticsEnabled,
                         onCheckedChange = viewModel::setHapticsEnabled,
@@ -1691,6 +1830,7 @@ private fun MainSettingsInfoBubble(
             settingsHelpItem(R.string.light_dark_mode, R.string.settings_help_theme),
             settingsHelpItem(R.string.language, R.string.settings_help_language),
             settingsHelpItem(R.string.button_style, R.string.settings_help_skin),
+            settingsHelpItem(R.string.allow_landscape, R.string.settings_help_allow_landscape),
             settingsHelpItem(R.string.haptic_feedback, R.string.settings_help_haptics),
             settingsHelpItem(R.string.keep_screen_on, R.string.settings_help_screen),
         )))
@@ -2929,6 +3069,7 @@ internal fun PhotoEffectsRenderedPreview(
     filter: PhotoFilterSelection? = null,
     prefetchFilters: List<PhotoFilterSelection> = emptyList(),
     onOpen: ((Bitmap, Rect, () -> Bitmap?) -> Unit)?,
+    constrainToAvailableHeight: Boolean = false,
 ) {
     val comparisonHaptics = rememberHaptics(LocalHapticsEnabled.current)
     val colors = AppTheme.colors
@@ -3257,14 +3398,10 @@ internal fun PhotoEffectsRenderedPreview(
             }
         }
     }
-    Column {
+    val previewBoxContent: @Composable (Modifier) -> Unit = { aspectModifier ->
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .fillMaxWidth()
-                // 不包设置卡片：省下描边和 12dp 内边距，把整块可用宽高留给真实成片预览。
-                // 横图和竖图各用稳定视口；边框成片在内部 Fit，完整呈现对应方向的留白与铭牌。
-                .aspectRatio(viewportAspectRatio)
+            modifier = aspectModifier
                 .onGloballyPositioned { previewBounds = it.boundsInRoot() }
                 .pointerInput(previewForGesture, boundsForGesture, onRotate != null, comparisonHaptics) {
                     if (previewForGesture == null || boundsForGesture == null) return@pointerInput
@@ -3339,6 +3476,25 @@ internal fun PhotoEffectsRenderedPreview(
                     )
                 }
             }
+        }
+    }
+    if (constrainToAvailableHeight) {
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+        ) {
+            val aspectModifier = if (maxHeight > 0.dp && maxWidth / maxHeight > viewportAspectRatio) {
+                Modifier.fillMaxHeight().aspectRatio(viewportAspectRatio, matchHeightConstraintsFirst = true)
+            } else {
+                Modifier.fillMaxWidth().aspectRatio(viewportAspectRatio)
+            }
+            previewBoxContent(aspectModifier)
+        }
+    } else {
+        Column {
+            // 不包设置卡片：省下描边和 12dp 内边距，把整块可用宽高留给真实成片预览。
+            // 横图和竖图各用稳定视口；边框成片在内部 Fit，完整呈现对应方向的留白与铭牌。
+            previewBoxContent(Modifier.fillMaxWidth().aspectRatio(viewportAspectRatio))
         }
     }
 }
@@ -3897,7 +4053,7 @@ private fun GpsResetPairingDialog(
     onDismiss: () -> Unit,
 ) {
     val colors = AppTheme.colors
-    Dialog(onDismissRequest = onDismiss) {
+    AppDialog(onDismissRequest = onDismiss) {
         Surface(
             shape = GPS_PANEL_SHAPE,
             color = colors.glassSurfaceHeavy,
@@ -3969,6 +4125,8 @@ private fun GpsResetPairingDialog(
  */
 @Composable
 private fun GpsDetailOverflowLayer(
+    opensAbove: Boolean = false,
+    anchorHeightPx: Int = 0,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
@@ -3981,7 +4139,10 @@ private fun GpsDetailOverflowLayer(
         )
         val placeable = measurables.firstOrNull()?.measure(childConstraints)
         layout(constraints.maxWidth, constraints.minHeight) {
-            placeable?.placeRelative(0, 0)
+            if (placeable != null) {
+                val y = if (opensAbove) -(anchorHeightPx + placeable.height) else 0
+                placeable.placeRelative(0, y)
+            }
         }
     }
 }
@@ -4007,6 +4168,15 @@ internal fun GpsConnectionControl(
     var placeBubbleCoordinates by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     var placeBubbleRequestId by remember { mutableIntStateOf(0) }
     var expanded by rememberSaveable { mutableStateOf(false) }
+    val metrics = LocalAdaptiveLayoutMetrics.current
+    val opensAbove = metrics.isCompactHeightLandscape
+    var lastOpensAbove by remember { mutableStateOf(opensAbove) }
+    LaunchedEffect(opensAbove) {
+        if (opensAbove != lastOpensAbove) {
+            lastOpensAbove = opensAbove
+            if (expanded) expanded = false
+        }
+    }
     val detailVisibility = rememberGenieVisibility(expanded)
     val detailLayoutActive = detailVisibility.mounted.value
     var detailAnchor by remember { mutableStateOf<Rect?>(null) }
@@ -4219,24 +4389,39 @@ internal fun GpsConnectionControl(
                 showHint(logCopiedHint)
             },
         )
-        GpsDetailOverflowLayer(modifier = Modifier.fillMaxWidth()) {
+        val density = LocalDensity.current
+        val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        val maxAboveHeight = detailAnchor?.let { anchor ->
+            val anchorTopDp = with(density) { anchor.top.toDp() }
+            (anchorTopDp - statusBarTopDp - metrics.landscapeTopMargin - 14.dp).coerceAtLeast(120.dp)
+        } ?: (metrics.height * 0.55f).coerceAtLeast(120.dp)
+        GpsDetailOverflowLayer(
+            opensAbove = opensAbove,
+            anchorHeightPx = detailAnchor?.height?.roundToInt() ?: 0,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
             GenieInlinePanel(
                 detailVisibility,
                 anchor = { detailAnchor },
-                modifier = Modifier.requiredWidth(GPS_DETAIL_PANEL_WIDTH).padding(top = 6.dp),
+                modifier = Modifier
+                    .requiredWidth(GPS_DETAIL_PANEL_WIDTH)
+                    .padding(top = if (opensAbove) 0.dp else 6.dp, bottom = if (opensAbove) 6.dp else 0.dp),
                 mouthWidth = GPS_DETAIL_ANIMATION_MOUTH_WIDTH,
                 tiltEnabled = false,
             ) {
             Surface(
                 modifier = Modifier
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .then(if (opensAbove) Modifier.heightIn(max = maxAboveHeight) else Modifier),
                 shape = GPS_PANEL_SHAPE,
-                color = colors.glassSurface,
+                color = if (opensAbove) colors.surface else colors.glassSurface,
                 border = BorderStroke(1.dp, colors.glassPanelBorder),
+                shadowElevation = if (opensAbove) 10.dp else 0.dp,
             ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(if (opensAbove) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                     .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
             ) {
                 AnimatedContent(
@@ -5316,6 +5501,7 @@ private fun VersionPlaque(
  * ProDialog 内的购买主按钮用 [big]=true 的大号形态（配 fillMaxWidth 使用，内容居中）。
  * 金色在深浅两套主题下都成立，文字/图标用深棕保证对比度。
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ProBadgeButton(
     label: String,
@@ -5323,6 +5509,7 @@ internal fun ProBadgeButton(
     modifier: Modifier = Modifier,
     big: Boolean = false,
     enabled: Boolean = true,
+    onLongClick: (() -> Unit)? = null,
 ) {
     // 高光带相位：-1（完全在按钮左侧外）扫到 +2（完全出右侧），尾段停顿让闪光有呼吸感。
     val sheen = rememberInfiniteTransition(label = "proSheen")
@@ -5335,22 +5522,29 @@ internal fun ProBadgeButton(
         ),
         label = "proSheenX"
     )
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        shape = RoundedCornerShape(if (big) 16.dp else 14.dp),
-        color = Color.Transparent,
-        shadowElevation = 4.dp,
-        modifier = modifier
-            .then(if (big) Modifier.heightIn(min = 48.dp) else Modifier.height(28.dp))
-            .clip(RoundedCornerShape(if (big) 16.dp else 14.dp))
-            .graphicsLayer { alpha = if (enabled) 1f else 0.5f }
-    ) {
+    val badgeShape = RoundedCornerShape(if (big) 16.dp else 14.dp)
+    val surfaceModifier = modifier
+        .then(if (big) Modifier.heightIn(min = 48.dp) else Modifier.height(28.dp))
+        .clip(badgeShape)
+        .graphicsLayer { alpha = if (enabled) 1f else 0.5f }
+    val content: @Composable () -> Unit = {
         Box(
             // big（定宽定高）需铺满 Surface 让内容居中；小号保持包裹内容，别撑满屏宽。
-            modifier = (if (big) Modifier.fillMaxSize() else Modifier).background(
-                Brush.verticalGradient(listOf(Color(0xFFFFE082), Color(0xFFF0A93B)))
-            ),
+            modifier = (if (big) Modifier.fillMaxSize() else Modifier)
+                .then(
+                    if (onLongClick != null) {
+                        Modifier.combinedClickable(
+                            enabled = enabled,
+                            onClick = onClick,
+                            onLongClick = onLongClick,
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
+                .background(
+                    Brush.verticalGradient(listOf(Color(0xFFFFE082), Color(0xFFF0A93B)))
+                ),
             contentAlignment = Alignment.Center
         ) {
             Box(
@@ -5390,6 +5584,25 @@ internal fun ProBadgeButton(
                 )
             }
         }
+    }
+    if (onLongClick != null) {
+        Surface(
+            shape = badgeShape,
+            color = Color.Transparent,
+            shadowElevation = 4.dp,
+            modifier = surfaceModifier,
+            content = content,
+        )
+    } else {
+        Surface(
+            onClick = onClick,
+            enabled = enabled,
+            shape = badgeShape,
+            color = Color.Transparent,
+            shadowElevation = 4.dp,
+            modifier = surfaceModifier,
+            content = content,
+        )
     }
 }
 

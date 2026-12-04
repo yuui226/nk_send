@@ -1,5 +1,8 @@
 package com.ztransfer.ui.screen
 
+import com.ztransfer.ui.util.navigationControls
+import com.ztransfer.ui.util.landscapeListInsets
+import com.ztransfer.ui.util.navigationControlsPadding
 import com.ztransfer.viewmodel.canRetry
 
 import androidx.activity.compose.BackHandler
@@ -184,11 +187,11 @@ fun TransferTopControls(
             .map(CameraState::toTransferCameraUiState)
             .distinctUntilChanged()
     }.collectAsState(initial = cameraViewModel.state.value.toTransferCameraUiState())
+    val metrics = LocalAdaptiveLayoutMetrics.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(start = 12.dp, end = 12.dp, top = metrics.topBarTopPadding(6.dp), bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         GlassBackButton(onClick = onNavigateBack)
@@ -329,15 +332,20 @@ fun TransferScreen(
         }
     }
 
-    val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val metrics = LocalAdaptiveLayoutMetrics.current
+    val topInset = metrics.topBarTopPadding(0.dp)
+    val listInsets = landscapeListInsets()
+    val bottomInset = WindowInsets.navigationControls.asPaddingValues().calculateBottomPadding()
     // 内容 edge-to-edge（与 "Z传" 页一致，无顶部黑条）：顶部让出状态栏 + 悬浮控件；
     // 底部只需让出重试与清空；开始/暂停已经与顶部状态胶囊组成固定右缘的操作组。
     val fabCount = (if (hasClearable) 1 else 0) + (if (hasRetryable) 1 else 0)
 
     // 根需不透明底色：与"Z传"页左右滑动转场期间两页同屏层叠，透明根会让底层页面透出。
     // 与 Scaffold 共用全局背景刷（浅色纯色/深色微渐变）。
-    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(rememberAppBackgroundBrush())) {
+    BoxWithConstraints(
+        modifier = Modifier.fillMaxSize()
+            .background(rememberAppBackgroundBrush()),
+    ) {
         val compactLayout = maxHeight < 420.dp
         var summaryHeightPx by remember { mutableIntStateOf(0) }
         val summaryHeight = if (summaryHeightPx > 0) with(LocalDensity.current) { summaryHeightPx.toDp() }
@@ -365,7 +373,11 @@ fun TransferScreen(
             listPadding.calculateTopPadding() - listPadding.calculateBottomPadding()).coerceAtLeast(64.dp)
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(listInsets)
+                .widthIn(max = metrics.transferQueueMaxWidth)
+                .fillMaxSize()
                 .testTag("queue_history_list").semantics { testTagsAsResourceId = true },
             contentPadding = listPadding,
             // Each row owns its bottom spacing, including its removal animation.
@@ -487,7 +499,7 @@ fun TransferScreen(
             }
         }
 
-        // ---------- 顶部渐变 scrim：与"Z传"页同款，保证状态栏与悬浮控件在内容上可读 ----------
+        // 顶部渐变跨过左右留白，保证悬浮控件在滚动内容上可读。
         if (!listAtTop && transferState.tasks.isNotEmpty()) {
             Box(
                 modifier = Modifier
@@ -526,7 +538,8 @@ fun TransferScreen(
             compact = horizontalActions,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .navigationBarsPadding()
+                .windowInsetsPadding(listInsets)
+                .navigationControlsPadding()
                 .padding(end = 20.dp, bottom = 24.dp),
             retry = { actionModifier, triggerEndPadding ->
                 // 断开时重试置灰禁用而非消失（配合顶栏红色断连图标，用户能看懂"等重连"）。
