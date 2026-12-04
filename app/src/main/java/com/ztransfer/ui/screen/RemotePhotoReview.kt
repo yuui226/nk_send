@@ -1,5 +1,6 @@
 package com.ztransfer.ui.screen
 
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.clickable
@@ -53,6 +54,8 @@ import com.ztransfer.ui.util.navigationControlsPadding
 import com.ztransfer.viewmodel.CameraViewModel
 import com.ztransfer.viewmodel.RemoteReviewCatalog
 import com.ztransfer.viewmodel.TransferViewModel
+import com.ztransfer.viewmodel.awaitRemoteReviewCatalog
+import com.ztransfer.viewmodel.loadRemoteReviewOpening
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -125,6 +128,8 @@ internal fun RemoteReviewSurface(rotation: Int, modifier: Modifier = Modifier, c
 /** One captured state object keeps the monitor's already large Compose method small. */
 @Stable
 internal class RemotePhotoReviewState {
+    private data class RecentCapture(val camera: NikonCamera, val handle: Int, val receivedAt: Long)
+
     val frames = RemoteReviewFrameGate()
     var camera by mutableStateOf<NikonCamera?>(null)
         private set
@@ -133,11 +138,27 @@ internal class RemotePhotoReviewState {
     private var restartRequired = false
     var generation = 0L
         private set
+    private var recentCapture: RecentCapture? = null
+    var openingCaptureHandle: Int? = null
+        private set
+
+    fun recordCardCapture(camera: NikonCamera, handle: Int) {
+        if (handle == 0 || handle == -1) return
+        recentCapture = RecentCapture(camera, handle, SystemClock.elapsedRealtime())
+    }
+
+    fun confirmOpeningCapture(camera: NikonCamera, handle: Int) {
+        val capture = recentCapture ?: return
+        if (capture.camera === camera && capture.handle == handle) recentCapture = null
+    }
 
     fun open(camera: NikonCamera) {
         if (active) return
         frames.pause()
         generation++
+        openingCaptureHandle = recentCapture?.takeIf {
+            it.camera === camera && SystemClock.elapsedRealtime() - it.receivedAt <= 10_000L
+        }?.handle
         this.camera = camera
     }
 
@@ -252,6 +273,7 @@ internal fun RemotePhotoReview(
         val reviewFileCache = remember { mutableMapOf<Int, NikonCamera.FileInfo>() }
         var catalog by remember { mutableStateOf<RemoteReviewCatalog?>(null) }
         var items by remember { mutableStateOf<List<PhotoPreviewItem>>(emptyList()) }
+        var fastOpeningFile by remember { mutableStateOf<NikonCamera.FileInfo?>(null) }
         var loading by remember { mutableStateOf(true) }
         var failed by remember { mutableStateOf(false) }
         var retry by remember { mutableIntStateOf(0) }
@@ -266,54 +288,87 @@ internal fun RemotePhotoReview(
             val photosByHandle = files.associateBy { it.file.handle }
             return groupFilesByDate(files.map { it.file }).flatMap { group -> group.files }.map { file ->
                 val photo = photosByHandle.getValue(file.handle)
-                PhotoPreviewItem.Photo(photo.file, pairedRawExtension = photo.pairedRawExtension,
+                // The visible opening image is already loaded. Keep its handle when its paired
+                // RAW/JPEG or backup is discovered so the pager does not download it again.
+                val displayFile = fastOpeningFile?.let { opening ->
+                    photo.files.firstOrNull { it.handle == opening.handle }
+                } ?: photo.file
+                PhotoPreviewItem.Photo(displayFile,
+                    pairedRawExtension = photo.pairedRawExtension.takeIf {
+                        displayFile.extension == ".jpg" || displayFile.extension == ".jpeg"
+                    },
                     reviewKey = photo.files.firstNotNullOfOrNull { existingKeys[it.handle] } ?: photo.key)
             }
         }
 
         fun stillCurrent() = state.camera === camera && cameraViewModel.getCamera() === camera
+        suspend fun readCatalog(captureHandle: Int?): RemoteReviewCatalog {
+            if (closing || !stillCurrent()) throw CancellationException("Review closed")
+            return cameraViewModel.openRemoteReviewCatalog(camera, reviewFileCache, captureHandle)
+        }
 
         suspend fun loadFirst() {
             loading = true
             failed = false
             try {
                 state.frames.awaitIdle()
-                // Let the camera finish registering the just-created object before enumerating it.
-                delay(200)
-                suspend fun read() {
-                    val snapshot = cameraViewModel.openRemoteReviewCatalog(camera, reviewFileCache)
-                    val files = snapshot.loadNextPage()
-                    if (!stillCurrent()) return
-                    catalog = snapshot
+                val captureHandle = state.openingCaptureHandle
+                if (captureHandle == null) delay(200)
+                suspend fun read(): Boolean {
+                    val opening = loadRemoteReviewOpening(
+                        openingCaptureHandle = captureHandle,
+                        readCapture = { handle ->
+                            if (closing || !stillCurrent()) throw CancellationException("Review closed")
+                            camera.readReviewCaptureFile(handle)?.also { reviewFileCache[handle] = it }
+                        },
+                        readCatalog = { readCatalog(captureHandle) },
+                    ) ?: return false
+                    if (closing || !stillCurrent()) return false
+                    catalog = opening.catalog
+                    val files = opening.photos
+                    if (opening.catalog == null) fastOpeningFile = files.single().file
                     items = previewItems(files)
+                    if (captureHandle != null && opening.catalog != null) {
+                        state.confirmOpeningCapture(camera, captureHandle)
+                    }
+                    return true
                 }
-                try { read() }
-                catch (cancelled: CancellationException) { throw cancelled }
+                var ready = try { read() } catch (cancelled: CancellationException) { throw cancelled }
                 catch (error: Exception) {
                     if (!stillCurrent() || !state.stopLiveViewForCompatibility(camera)) throw error
                     delay(200)
                     read()
                 }
-                // Some bodies acknowledge enumeration while LV is active but expose no objects.
-                if (items.isEmpty() && stillCurrent() && state.stopLiveViewForCompatibility(camera)) {
+                // Some bodies return an empty or delayed catalog while Live View is active.
+                if ((!ready || items.isEmpty()) && !closing && stillCurrent() && state.stopLiveViewForCompatibility(camera)) {
                     delay(200)
-                    read()
+                    ready = read()
                 }
+                if (!ready && !closing && stillCurrent()) failed = true
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { failed = true }
             finally { loading = false }
         }
 
         val loadMore: () -> Unit = {
-            val snapshot = catalog
-            if (!loading && snapshot != null && snapshot.hasMore && stillCurrent()) {
+            val previous = catalog
+            if (!loading && !closing && items.isNotEmpty() && previous?.hasMore != false && stillCurrent()) {
                 loading = true
                 failed = false
                 scope.launch {
                     try {
-                        val files = snapshot.loadNextPage()
-                        if (stillCurrent() && catalog === snapshot) {
+                        val captureHandle = state.openingCaptureHandle
+                        val snapshot = previous ?: awaitRemoteReviewCatalog(captureHandle) { readCatalog(captureHandle) }
+                        if (snapshot == null) {
+                            failed = true
+                            return@launch
+                        }
+                        // Open paging as soon as a neighbor is known after the first FHD.
+                        val files = snapshot.loadNextPage(pageSize = if (items.size == 1) 2 else 12)
+                        if (stillCurrent() && !closing && catalog === previous) {
+                            catalog = snapshot
                             items = previewItems(files)
+                            if (captureHandle != null) state.confirmOpeningCapture(camera, captureHandle)
                         }
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) { failed = true }
@@ -336,7 +391,7 @@ internal fun RemotePhotoReview(
                     if (loading || closing || !stillCurrent() || catalog !== previous) continue
                     val next = previewItems(refreshed)
                     val newestHandle = (next.firstOrNull() as? PhotoPreviewItem.Photo)?.file?.handle
-                    val newest = refreshed.firstOrNull { it.file.handle == newestHandle }
+                    val newest = refreshed.firstOrNull { photo -> photo.files.any { it.handle == newestHandle } }
                     val newCapture = newest != null && newest.files.all { it.handle in added }
                     if (followLatest && newCapture && next.firstOrNull()?.key != items.firstOrNull()?.key) {
                         followRevision++

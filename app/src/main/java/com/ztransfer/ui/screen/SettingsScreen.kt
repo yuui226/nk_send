@@ -582,10 +582,11 @@ fun SettingsOverlay(
     val panelTop = if (openingAnchorBounds != null) {
         with(density) { openingAnchorBounds.bottom.toDp() } + 8.dp
     } else 76.dp + metrics.landscapeTopMargin
+    val safePanelTop = maxOf(panelTop, metrics.displayCutoutTop)
     val navigationBottomInsets = WindowInsets.navigationControls.only(WindowInsetsSides.Bottom)
     val navigationSideInsets = WindowInsets.navigationControls.only(WindowInsetsSides.Horizontal)
     val landscapeEffectsWindow = effectsOnly && metrics.isLandscape
-    val effectsTopPadding = metrics.topBarTopPadding(8.dp)
+    val effectsTopPadding = metrics.topBarTopPadding(8.dp, includeDisplayCutout = !landscapeEffectsWindow)
     val contentTopPadding = if (landscapeEffectsWindow) effectsTopPadding else 0.dp
     val contentTopInset = if (landscapeEffectsWindow) {
         WindowInsets.displayCutout.only(WindowInsetsSides.Top)
@@ -597,7 +598,12 @@ fun SettingsOverlay(
         landscapeEffectsWindow -> navigationSideInsets.union(
             WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
         )
-        sideBySideEffects -> navigationSideInsets.union(WindowInsets.displayCutout)
+        sideBySideEffects -> navigationSideInsets.union(
+            WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
+        )
+        // 设置首页的导航区放在面板外，只限制可用高度，避免把玻璃面板撑高。
+        settingsPage == SettingsPage.MAIN -> navigationSideInsets.union(landscapeCutoutInsets())
+            .union(navigationBottomInsets)
         else -> navigationSideInsets.union(landscapeCutoutInsets())
     }
 
@@ -624,7 +630,7 @@ fun SettingsOverlay(
             .fillMaxSize()
         else Modifier
             .windowInsetsPadding(panelInsets)
-            .padding(start = 12.dp, end = 12.dp, top = panelTop, bottom = if (sideBySideEffects) 8.dp else 0.dp)
+            .padding(start = 12.dp, end = 12.dp, top = safePanelTop, bottom = if (sideBySideEffects) 8.dp else 0.dp)
             .widthIn(max = settingsPanelMaxWidth)
             .fillMaxWidth()
             .then(if (sideBySideEffects) Modifier.fillMaxHeight() else Modifier),
@@ -734,8 +740,11 @@ fun SettingsOverlay(
                                 SettingsPage.MAIN -> mainSettingsScroll
                                 SettingsPage.EFFECTS -> photoEffectsEditorScroll
                             }
-                        ).windowInsetsPadding(scrollInsets)
-                            .padding(top = contentTopPadding)
+                        ).then(
+                            if (page == SettingsPage.MAIN) Modifier else Modifier
+                                .windowInsetsPadding(scrollInsets)
+                                .padding(top = contentTopPadding),
+                        )
                     )
                     // 照片效果页整体压一层轻遮罩，让成片边缘与玻璃弹窗背景分离；
                     // 遮罩位于所有内容下方，不给预览图增加舞台、外框或内边距。

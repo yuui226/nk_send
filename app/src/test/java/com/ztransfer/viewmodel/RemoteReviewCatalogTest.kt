@@ -75,6 +75,97 @@ class RemoteReviewCatalogTest {
         assertFalse(catalog.hasMore)
     }
 
+    @Test fun firstPageIncludesNewestPhotoEvenWhenTheCameraListsItsDirectoryFirst() = runBlocking {
+        val newest = file(0x2A8B8AB1, "DSC_1001.JPG", "59")
+        val history = (0 until 20).map { index ->
+            file(0x2AA705AC + index, "DSC_$index.JPG", "%02d".format(index))
+        }
+        val files = (listOf(newest) + history).associateBy { it.handle }
+        val reads = mutableListOf<Int>()
+        val catalog = RemoteReviewCatalog.fromStorageHandles(listOf(0x00020001 to files.keys.toList())) {
+            reads += it
+            files[it]
+        }
+
+        val firstPage = catalog.loadNextPage().map { it.file }
+        assertEquals(listOf(newest) + history.takeLast(11).asReversed(), firstPage)
+        assertTrue(catalog.hasMore)
+        assertTrue(reads.size < files.size)
+        assertEquals(listOf(newest) + history.asReversed(), catalog.loadNextPage().map { it.file })
+    }
+
+    @Test fun openingWaitsForTheCaptureInFreshCatalogWithoutLoadingHistory() = runBlocking {
+        val history = file(1, "DSC_0001.JPG")
+        val capture = file(2, "DSC_0002.JPG", "04")
+        var catalogReads = 0
+        val metadataReads = mutableListOf<Int>()
+        val catalog = awaitRemoteReviewCatalog(capture.handle, retryDelayMs = 0) {
+            catalogReads++
+            val handles = if (catalogReads == 1) listOf(history.handle) else listOf(history.handle, capture.handle)
+            RemoteReviewCatalog.fromStorageHandles(listOf(1 to handles), capture.handle) { handle ->
+                metadataReads += handle
+                if (handle == capture.handle) capture else history
+            }
+        }
+
+        assertEquals(2, catalogReads)
+        assertTrue(metadataReads.isEmpty())
+        assertEquals(capture, checkNotNull(catalog).loadNextPage().first().file)
+    }
+
+    @Test fun missingConfirmedCaptureDoesNotFallBackToHistory() = runBlocking {
+        var catalogReads = 0
+        val opening = awaitRemoteReviewCatalog(2, retryDelayMs = 0) {
+            catalogReads++
+            RemoteReviewCatalog(listOf(listOf(1))) { error("Historical metadata should not be requested") }
+        }
+        assertNull(opening)
+        assertTrue(catalogReads > 1)
+    }
+
+    @Test fun catalogWithoutRecentCaptureUsesFirstFreshSnapshot() = runBlocking {
+        var reads = 0
+        val snapshot = RemoteReviewCatalog(listOf(listOf(1))) { file(it, "DSC_0001.JPG") }
+        assertSame(snapshot, awaitRemoteReviewCatalog(null, retryDelayMs = 0) { reads++; snapshot })
+        assertEquals(1, reads)
+    }
+
+    @Test fun aConfirmedCaptureWinsATimestampTieAcrossCards() = runBlocking {
+        val history = file(1, "DSC_0001.JPG")
+        val capture = file(2, "DSC_0002.JPG")
+        val later = file(3, "DSC_0003.JPG", "04")
+        val files = listOf(history, capture, later).associateBy { it.handle }
+        val catalog = RemoteReviewCatalog.fromStorageHandles(listOf(1 to listOf(1), 2 to listOf(2, 3)), 2) { files[it] }
+        assertEquals(listOf(later, capture, history), catalog.loadNextPage().map { it.file })
+    }
+
+    @Test fun aReadableCaptureOpensWithoutEnumeratingStorage() = runBlocking {
+        val capture = file(2, "DSC_0002.JPG")
+        val opening = loadRemoteReviewOpening(capture.handle,
+            readCapture = { assertEquals(capture.handle, it); capture },
+            readCatalog = { error("A direct capture should open before fetching the catalog") })
+
+        assertNull(checkNotNull(opening).catalog)
+        assertEquals(capture, opening.photos.single().file)
+    }
+
+    @Test fun fallbackReadsOnlyTheNewestGroupBeforeShowingIt() = runBlocking {
+        val files = (1..15).map { file(it, "DSC_$it.JPG", "%02d".format(it)) }.associateBy { it.handle }
+        val reads = mutableListOf<Int>()
+        val opening = checkNotNull(loadRemoteReviewOpening(15,
+            readCapture = { null },
+            readCatalog = {
+                RemoteReviewCatalog.fromStorageHandles(listOf(1 to files.keys.toList()), 15) {
+                    reads += it
+                    files[it]
+                }
+            }))
+
+        assertEquals(listOf(15), opening.photos.map { it.file.handle })
+        assertEquals(listOf(15, 14), reads)
+        assertTrue(checkNotNull(opening.catalog).hasMore)
+    }
+
     @Test fun pagingDoesNotScanTheEntireCardAndKeepsItsPublishedPrefix() = runBlocking {
         val files = (1..30).map { file(it, "DSC_$it.JPG", "%02d".format(31-it)) }.associateBy { it.handle }
         val reads = mutableListOf<Int>()

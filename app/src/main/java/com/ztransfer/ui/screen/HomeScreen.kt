@@ -72,6 +72,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -79,11 +80,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ztransfer.ui.util.navigationControls
+import com.ztransfer.ui.util.landscapeListInsets
+import com.ztransfer.ui.util.LandscapeCutoutEdge
+import com.ztransfer.ui.util.landscapeSideCutout
 import com.ztransfer.ui.util.landscapeSideInsets
 import com.ztransfer.ui.util.navigationControlsPadding
 import com.ztransfer.ui.util.AppDialog
@@ -475,14 +480,29 @@ fun HomeScreen(
     val configuration = LocalConfiguration.current
     val landscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val systemSideInsets = landscapeSideInsets(configuration.orientation)
-    val homeSideInsets = if (landscape) {
-        // 每侧取圆角留白和系统安全区的较大值，避免在挖孔一侧重复留白。
-        systemSideInsets.union(WindowInsets(left = 24.dp, right = 16.dp))
+    val layoutDirection = LocalLayoutDirection.current
+    val cutout = WindowInsets.displayCutout
+    val rightCutout = landscapeSideCutout(LandscapeCutoutEdge.RIGHT)
+    val rightEdgePadding = if (rightCutout != null) {
+        WindowInsets.navigationControls.union(WindowInsets.waterfall)
+            .asPaddingValues().calculateRightPadding(layoutDirection)
+            .coerceAtLeast(16.dp)
     } else {
-        systemSideInsets
+        0.dp
     }
+    val homeSideInsets = when {
+        rightCutout != null -> landscapeListInsets().only(WindowInsetsSides.Left)
+            .union(WindowInsets(right = rightEdgePadding))
+        landscape -> systemSideInsets.union(WindowInsets(left = 24.dp, right = 16.dp))
+        else -> systemSideInsets
+    }
+    val extraRightCutout = ((rightCutout?.inset ?: 0.dp) - rightEdgePadding).coerceAtLeast(0.dp)
+    // 与照片列表顶栏相同：先避让系统区域，再向内留 12dp。
+    val leftCornerPadding = if (rightCutout != null) 12.dp else 0.dp
+    var topBarNeedsCutoutPadding by remember(rightCutout) { mutableStateOf(true) }
+    var workspaceEntryNeedsCutoutPadding by remember(rightCutout) { mutableStateOf(true) }
     val connectionInsets = if (landscape) {
-        homeSideInsets.union(WindowInsets.displayCutout.only(WindowInsetsSides.Top))
+        homeSideInsets.union(cutout.only(WindowInsetsSides.Top))
     } else {
         WindowInsets.systemBars.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
     }
@@ -491,7 +511,8 @@ fun HomeScreen(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(connectionInsets),
+                .windowInsetsPadding(connectionInsets)
+                .absolutePadding(left = leftCornerPadding),
         ) {
             val metrics = LocalAdaptiveLayoutMetrics.current
             val navigationBottom = WindowInsets.navigationControls.asPaddingValues().calculateBottomPadding()
@@ -516,7 +537,21 @@ fun HomeScreen(
             // 宽屏手机横屏下，居中卡片左右均不与左上设置按钮或右下照片效果按钮重叠，
             // 可彻底释放顶部与底部空间给连接卡片与 GPS。
             val cardsClearCornerControls = sideEffectsEntry &&
-                (maxWidth - landscapeCardsMaxWidth) / 2f >= sideEffectsButtonWidth + 32.dp
+                (maxWidth - extraRightCutout - landscapeCardsMaxWidth) / 2f >= sideEffectsButtonWidth + 32.dp
+            val sideEntrySpace = if (sideEffectsEntry && !cardsClearCornerControls) {
+                sideEffectsButtonWidth + sideEffectsButtonEndPadding + 12.dp
+            } else {
+                0.dp
+            }
+            val workspaceEntryRightPadding = if (
+                layoutDirection == LayoutDirection.Ltr && workspaceEntryNeedsCutoutPadding
+            ) extraRightCutout else 0.dp
+            // 卡片同时避让挖孔和工作台入口，两者落在同一侧时只取需要的宽度。
+            val cardsRightPadding = if (sideEntrySpace > 0.dp && layoutDirection == LayoutDirection.Ltr) {
+                maxOf(workspaceEntryRightPadding, extraRightCutout - sideEntrySpace)
+            } else {
+                extraRightCutout
+            }
             val toolbarHeight = when {
                 cardsClearCornerControls -> 10.dp
                 sideEffectsEntry -> 44.dp + metrics.landscapeTopMargin
@@ -558,6 +593,7 @@ fun HomeScreen(
             // The hint ends above the cards and takes no space in the connection layout.
             Box(
                 modifier = Modifier.fillMaxWidth().height(toolbarHeight + topSpacerHeight - connectionSceneLift)
+                    .absolutePadding(right = extraRightCutout)
                     .padding(horizontal = horizontalPadding, vertical = 8.dp),
                 contentAlignment = Alignment.BottomCenter,
             ) {
@@ -582,13 +618,10 @@ fun HomeScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .absolutePadding(right = cardsRightPadding)
                     .padding(
                         start = horizontalPadding,
-                        end = if (sideEffectsEntry && !cardsClearCornerControls) {
-                            sideEffectsButtonWidth + sideEffectsButtonEndPadding + 12.dp
-                        } else {
-                            horizontalPadding
-                        },
+                        end = if (sideEntrySpace > 0.dp) sideEntrySpace else horizontalPadding,
                     ),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -985,7 +1018,11 @@ fun HomeScreen(
                             end = sideEffectsButtonEndPadding,
                             bottom = sideEffectsButtonBottomPadding,
                         )
-                        .width(sideEffectsButtonWidth),
+                        .absolutePadding(right = workspaceEntryRightPadding)
+                        .width(sideEffectsButtonWidth)
+                        .then(if (rightCutout != null && extraRightCutout > 0.dp) Modifier.onGloballyPositioned {
+                            workspaceEntryNeedsCutoutPadding = rightCutout.overlapsHeight(it)
+                        } else Modifier),
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1028,6 +1065,13 @@ fun HomeScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .windowInsetsPadding(homeSideInsets)
+                .absolutePadding(
+                    left = leftCornerPadding,
+                    right = if (topBarNeedsCutoutPadding) extraRightCutout else 0.dp,
+                )
+                .then(if (rightCutout != null && extraRightCutout > 0.dp) Modifier.onGloballyPositioned {
+                    topBarNeedsCutoutPadding = rightCutout.overlapsHeight(it)
+                } else Modifier)
                 .padding(
                     start = topBarHorizontalPadding,
                     end = topBarHorizontalPadding,

@@ -6,6 +6,17 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class PreviewGestureGeometryTest {
+    @Test fun smallPhotoPreviewsCommitAtTwentyTwoPercent() {
+        assertEquals(.22f, photoPreviewSnapThreshold(pageStepPx = 0, maxDragPx = 80f), .001f)
+        assertEquals(.22f, photoPreviewSnapThreshold(pageStepPx = 240, maxDragPx = 80f), .001f)
+    }
+
+    @Test fun widePhotoPreviewsUseTheSameMaximumSwipeDistanceAcrossDensities() {
+        assertEquals(.10f, photoPreviewSnapThreshold(pageStepPx = 800, maxDragPx = 80f), .001f)
+        assertEquals(.10f, photoPreviewSnapThreshold(pageStepPx = 2400, maxDragPx = 240f), .001f)
+        assertEquals(80f, 1200 * photoPreviewSnapThreshold(pageStepPx = 1200, maxDragPx = 80f), .001f)
+    }
+
     @Test fun reviewTapRejectsPageDragsEvenWhenTheyReturnToTheStartingPoint() {
         val guard = PreviewReviewTapGuard()
         guard.begin(Offset(100f, 100f))

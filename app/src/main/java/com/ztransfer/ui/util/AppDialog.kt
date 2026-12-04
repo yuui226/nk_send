@@ -21,6 +21,18 @@ internal fun Window.applyNavigationBarLayout(edgeToEdge: Boolean) {
     // DecorView and WindowManager each decide whether system insets shrink the window.
     if (edgeToEdge) {
         WindowCompat.setDecorFitsSystemWindows(this, false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val params = attributes
+            val cutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+            if (params.layoutInDisplayCutoutMode != cutoutMode) {
+                params.layoutInDisplayCutoutMode = cutoutMode
+                attributes = params
+            }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val params = attributes
             val fitTypes = params.fitInsetsTypes and PlatformWindowInsets.Type.navigationBars().inv()

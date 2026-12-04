@@ -15,6 +15,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -23,6 +26,8 @@ import com.ztransfer.filter.PhotoFilterSelection
 import com.ztransfer.frame.PhotoFrameExporter
 import com.ztransfer.frame.PhotoFrameMetadata
 import com.ztransfer.ui.theme.AppTheme
+import com.ztransfer.ui.util.HorizontalPagerEdges
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -53,6 +58,8 @@ internal fun LocalPhotoPreviewPager(
     } else {
         Modifier.fillMaxWidth().then(viewportShape)
     }
+    val expandWhilePaging = constrainToAvailableHeight && photos.size > 1
+    var photoLeftInRoot by remember { mutableIntStateOf(0) }
     Box(
         modifier = if (constrainToAvailableHeight) modifier.fillMaxSize() else modifier.fillMaxWidth(),
         contentAlignment = Alignment.Center,
@@ -86,26 +93,42 @@ internal fun LocalPhotoPreviewPager(
             // A new selection starts on page one; no map of decoded images grows with the selection.
             key(photos) {
                 val pager = rememberPagerState { photos.size }
-                HorizontalPager(
-                    userScrollEnabled = photos.size > 1,
-                    state = pager,
-                    key = { photos[it].toString() },
-                    beyondViewportPageCount = 0,
-                    pageSpacing = 12.dp,
-                    modifier = viewport,
-                ) { index ->
-                    LocalPhotoPreviewPage(
-                        uri = photos[index],
-                        onOpen = onOpen,
-                        debugBrand = debugBrand,
-                        effects = effects,
-                        prefetchFilters = if (index == pager.settledPage && !generating) {
-                            prefetchFilters
-                        } else {
-                            emptyList()
-                        },
-                        constrainToAvailableHeight = constrainToAvailableHeight,
-                    )
+                val pagerEdges = HorizontalPagerEdges(left = if (expandWhilePaging) photoLeftInRoot else 0)
+                Box(
+                    modifier = if (expandWhilePaging) viewport.onGloballyPositioned {
+                        // Includes system insets, column margins and centering of the 4:3 frame.
+                        photoLeftInRoot = it.positionInRoot().x.roundToInt().coerceAtLeast(0)
+                    } else viewport,
+                    propagateMinConstraints = true,
+                ) {
+                    HorizontalPager(
+                        userScrollEnabled = photos.size > 1,
+                        state = pager,
+                        key = { photos[it].toString() },
+                        beyondViewportPageCount = 0,
+                        pageSpacing = 12.dp,
+                        contentPadding = pagerEdges.contentPadding(),
+                        flingBehavior = rememberPhotoPreviewFlingBehavior(pager),
+                        modifier = Modifier.fillMaxSize().then(pagerEdges.viewportExpansion()),
+                    ) { index ->
+                        LocalPhotoPreviewPage(
+                            uri = photos[index],
+                            onOpen = { bitmap, bounds, comparison ->
+                                if (index == pager.currentPage) onOpen(bitmap, bounds, comparison)
+                            },
+                            debugBrand = debugBrand,
+                            effects = effects,
+                            prefetchFilters = if (index == pager.settledPage && !generating) {
+                                prefetchFilters
+                            } else {
+                                emptyList()
+                            },
+                            constrainToAvailableHeight = constrainToAvailableHeight,
+                            modifier = if (pagerEdges.expanded) Modifier.graphicsLayer {
+                                alpha = if (index == pager.settledPage || pager.isScrollInProgress) 1f else 0f
+                            } else Modifier,
+                        )
+                    }
                 }
                 LaunchedEffect(pager.currentPage) { onPageChanged(pager.currentPage) }
             }
@@ -121,6 +144,7 @@ private fun LocalPhotoPreviewPage(
     effects: LocalPhotoBatchEffects,
     prefetchFilters: List<PhotoFilterSelection>,
     constrainToAvailableHeight: Boolean = false,
+    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val preview by produceState<Result<LocalPhotoPreview>?>(null, uri) {
@@ -141,7 +165,7 @@ private fun LocalPhotoPreviewPage(
         }
     }
     val loaded = preview?.getOrNull()
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         when {
             loaded != null -> PhotoEffectsRenderedPreview(
                 source = loaded.bitmap,

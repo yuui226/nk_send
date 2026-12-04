@@ -16,6 +16,7 @@ data class AdaptiveLayoutMetrics(
     val height: Dp = 915.dp,
     val statusBarTop: Dp = 0.dp,
     val isLandscape: Boolean = width > height,
+    val displayCutoutTop: Dp = 0.dp,
 ) {
     /** Compact-height landscape (typically phone landscape, height < 500dp). */
     val isCompactHeightLandscape: Boolean
@@ -36,16 +37,13 @@ data class AdaptiveLayoutMetrics(
     /**
      * Unified top padding for floating headers across all screens.
      * - Portrait: keeps exact `statusBarTop + portraitExtra`.
-     * - Landscape: sits snug directly below the thin Android landscape status bar (no extra
-     *   detached gap), or falls back to `8.dp` when the system hides the status bar.
+     * - Landscape: clears the physical top cutout even when the status bar is hidden.
+     *   Layouts that already apply the cutout as a window inset can opt out here.
      */
-    fun topBarTopPadding(portraitExtra: Dp = 6.dp): Dp {
+    fun topBarTopPadding(portraitExtra: Dp = 6.dp, includeDisplayCutout: Boolean = true): Dp {
         if (!isLandscape) return statusBarTop + portraitExtra
-        return if (statusBarTop > 0.dp) {
-            (statusBarTop - 4.dp).coerceAtLeast(8.dp)
-        } else {
-            8.dp
-        }
+        val barSpacing = (statusBarTop - 4.dp).coerceAtLeast(8.dp)
+        return if (includeDisplayCutout) maxOf(barSpacing, displayCutoutTop) else barSpacing
     }
 
     val connectionCardsMaxWidth: Dp

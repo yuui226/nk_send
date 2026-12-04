@@ -1,6 +1,7 @@
 package com.ztransfer.ui.screen
 
 import com.ztransfer.ui.util.navigationControls
+import com.ztransfer.ui.util.HorizontalPagerEdges
 import com.ztransfer.ui.util.landscapeSideInsets
 import com.ztransfer.ui.util.navigationControlsPadding
 import com.ztransfer.ui.util.AppDialog
@@ -34,10 +35,12 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.TargetedFlingBehavior
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.material.icons.Icons
@@ -112,6 +115,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
@@ -186,6 +190,19 @@ private const val PREVIEW_DELETE_PAGE_START_MS = 680L
 private const val KEY_PREVIEW_DELETE_WARNING_VIEWED = "preview_delete_warning_viewed"
 private const val PREVIEW_DELETE_FAILED_FLASH_MS = 900L
 private const val PREVIEW_QUEUE_ANIMATION_TIMEOUT_MS = 1_000L
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun rememberPhotoPreviewFlingBehavior(pagerState: PagerState): TargetedFlingBehavior {
+    val maxDragPx = with(LocalDensity.current) { 80.dp.toPx() }
+    val snapThreshold by remember(pagerState, maxDragPx) {
+        derivedStateOf {
+            val layout = pagerState.layoutInfo
+            photoPreviewSnapThreshold(layout.pageSize + layout.pageSpacing, maxDragPx)
+        }
+    }
+    return PagerDefaults.flingBehavior(state = pagerState, snapPositionalThreshold = snapThreshold)
+}
 
 private data class PreviewPhotoActions(
     val photo: PhotoPreviewItem.Photo,
@@ -563,7 +580,8 @@ internal fun PhotoPreviewOverlay(
     // 高清图/EXIF 到位会触发大位图纹理上传与预览子树更新，因此稍延后启动。
     // 这个功能门绝不能依赖 progress.animateTo 返回：某些设备动画帧时钟停滞时，
     // 等动画完成会让 FHD、EXIF 和远程缩略图全部永久不启动。
-    var deferredLoadsEnabled by remember { mutableStateOf(false) }
+    // Monitor review has no thumbnail-to-fullscreen flight and can start its first FHD immediately.
+    var deferredLoadsEnabled by remember { mutableStateOf(review != null) }
 
     LaunchedEffect(overlayBounds != null) {
         if (overlayBounds == null || deferredLoadsEnabled) return@LaunchedEffect
@@ -1307,9 +1325,10 @@ internal fun PhotoPreviewOverlay(
         try {
             var histogram: LuminanceHistogram? = null
             var previewOrientation: Int? = null
+            val decodeHistogram = latestReview == null || histogramVisible
             val onJpeg: (ByteArray) -> Unit = { bytes ->
                 previewOrientation = com.ztransfer.crop.parseJpegCropOrientation(bytes)
-                histogram = previewHistogramFromJpeg(bytes)
+                if (decodeHistogram) histogram = previewHistogramFromJpeg(bytes)
             }
             val reviewLoader = latestReview
             val res = (if (reviewLoader != null) reviewLoader.loadPreview(file, onJpeg)
@@ -1476,14 +1495,25 @@ internal fun PhotoPreviewOverlay(
     fun finalShredFade(): Float = if (shreddingPhoto?.closesPreview == true) {
         ((1f - shredProgress.value) / .28f).coerceIn(0f, 1f)
     } else 1f
+    val photoSideInsets = landscapeSideInsets()
+    val swipeEdges = if (review == null && previewItems.size > 1) {
+        val direction = LocalLayoutDirection.current
+        val density = LocalDensity.current
+        HorizontalPagerEdges(
+            left = photoSideInsets.getLeft(density, direction),
+            right = photoSideInsets.getRight(density, direction),
+        )
+    } else {
+        HorizontalPagerEdges()
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
             .drawBehind {
                 drawRect(Color.Black, alpha = (if (review != null) 1f else 0.90f) * progress.value * finalShredFade())
             }
-            .windowInsetsPadding(landscapeSideInsets())
-            .clipToBounds()
+            .windowInsetsPadding(photoSideInsets)
+            .then(if (swipeEdges.expanded) Modifier else Modifier.clipToBounds())
             .onGloballyPositioned { overlayBounds = it.boundsInRoot() }
             .pointerInput(review != null) {
                 if (review == null) return@pointerInput
@@ -1577,8 +1607,10 @@ internal fun PhotoPreviewOverlay(
             state = pagerState,
             beyondViewportPageCount = 1,
             key = { page -> previewItems[page].key },
-            userScrollEnabled = previewGesturesEnabled && !currentZoomed && !queueGestureActive && !queueAnimating &&
-                !burstTransitionBusy,
+            contentPadding = swipeEdges.contentPadding(),
+            flingBehavior = rememberPhotoPreviewFlingBehavior(pagerState),
+            userScrollEnabled = previewItems.size > 1 && previewGesturesEnabled && !currentZoomed &&
+                !queueGestureActive && !queueAnimating && !burstTransitionBusy,
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
@@ -1658,7 +1690,12 @@ internal fun PhotoPreviewOverlay(
                         clipPath(anchorClipPath) { this@drawWithContent.drawContent() }
                     } else drawContent()
                 }
+                .then(swipeEdges.viewportExpansion()),
         ) { page ->
+            val pageVisibility = if (swipeEdges.expanded) Modifier.graphicsLayer {
+                alpha = if (page == pagerState.settledPage || pagerState.isScrollInProgress) 1f else 0f
+            } else Modifier
+            val pageIsInteractive = !swipeEdges.expanded || page == pagerState.currentPage
             when (val item = previewItems[page]) {
                 is PhotoPreviewItem.Photo -> {
                     val file = item.file
@@ -1677,7 +1714,7 @@ internal fun PhotoPreviewOverlay(
                         initialThumbnail = openingThumbnail.takeIf { file.handle == openingFile?.handle },
                         imageTop = previewImageTop,
                         infoBottom = previewInfoBottom(item),
-                        modifier = pageModifier,
+                        modifier = pageVisibility.then(pageModifier),
                         tapWhenZoomed = review != null,
                         cropProgress = cropLayoutProgress.value,
                         isLoadingFhd = highResolutionLoading.containsKey(file.handle),
@@ -1703,7 +1740,7 @@ internal fun PhotoPreviewOverlay(
                             autoCropRotation == null,
                         thumbnailOrientationHint = exifData[file.handle]?.orientation ?: fhdOrientations[file.handle],
                         isCurrent = page == pagerState.currentPage,
-                        interactive = previewGesturesEnabled,
+                        interactive = previewGesturesEnabled && pageIsInteractive,
                         viewportState = if(page==pagerState.currentPage) previewViewport else null,
                         onPlacementChanged = {
                             if (page == pagerState.currentPage) {
@@ -1734,10 +1771,11 @@ internal fun PhotoPreviewOverlay(
                         loadEnabled = deferredLoadsEnabled,
                         isCurrent = page == pagerState.currentPage,
                         onZoomedChange = { reportedZoomed = it },
+                        modifier = pageVisibility,
                         stackMotionProgress = {
                             if (animatedBurstId == item.id) burstStackMotion.value else 0f
                         },
-                        onTap = startClose
+                        onTap = { if (pageIsInteractive) startClose() },
                     )
                 }
             }
@@ -3157,20 +3195,22 @@ private fun BurstCollectionPreviewPage(
     loadEnabled: Boolean,
     isCurrent: Boolean,
     onZoomedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
     stackMotionProgress: () -> Float = { 0f },
     onTap: () -> Unit
 ) {
     val a11y = stringResource(R.string.burst_collection_a11y, collection.files.size)
+    val latestOnTap by rememberUpdatedState(onTap)
     LaunchedEffect(isCurrent) {
         if (isCurrent) onZoomedChange(false)
     }
 
     BoxWithConstraints(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
             .semantics { contentDescription = a11y }
             .pointerInput(collection.id) {
-                detectTapGestures(onTap = { onTap() })
+                detectTapGestures(onTap = { latestOnTap() })
             },
         contentAlignment = Alignment.Center
     ) {

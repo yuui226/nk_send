@@ -594,7 +594,11 @@ fun RemoteScreen(
                         onNavigateBack = { if (editingTools) editingTools = false else onNavigateBack() },
                         rotation = effectiveSoftwareRotation,
                         landscapeLayout = isLandscape,
-                        monitorPadding = PaddingValues.Absolute(left = contentInsets.first, right = contentInsets.second),
+                        monitorPadding = PaddingValues.Absolute(
+                            left = contentInsets.first,
+                            top = if (nativeLandscape) rotationCutoutInset else 0.dp,
+                            right = contentInsets.second,
+                        ),
                         tools = tools,
                         editingTools = editingTools,
                         photoReview = photoReview,
@@ -1743,6 +1747,10 @@ private fun RemoteContent(
             )
             var movieModeRefreshRequested = false
             for (e in events) {
+                if (e.first == Lab.EVT_OBJECT_ADDED && (capturing || selfTimer.active)) {
+                    // Record the card object before waking the shutter waiter and re-enabling review.
+                    photoReview.recordCardCapture(cam, e.second.toInt())
+                }
                 eventFlow.emit(e)
                 when (e.first) {
                     Lab.EVT_OBJECT_ADDED -> cameraViewModel.onCameraObjectAdded(e.second.toInt())

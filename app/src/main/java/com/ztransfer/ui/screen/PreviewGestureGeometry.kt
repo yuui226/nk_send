@@ -3,6 +3,12 @@ package com.ztransfer.ui.screen
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 
+/** Cap slow swipe travel on wide screens while keeping small preview cards easy to page. */
+internal fun photoPreviewSnapThreshold(pageStepPx: Int, maxDragPx: Float): Float {
+    val pageFraction = .22f
+    return if (pageStepPx > 0) minOf(pageFraction, maxDragPx / pageStepPx) else pageFraction
+}
+
 /** Keep tap-to-close separate from page drags and multi-touch, even if a page is replaced. */
 internal class PreviewReviewTapGuard {
     private var start = Offset.Zero

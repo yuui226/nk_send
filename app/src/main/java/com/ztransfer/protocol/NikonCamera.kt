@@ -3766,6 +3766,24 @@ class NikonCamera(private val context: Context) {
     internal suspend fun <T> withInteractivePreviewPriority(block: suspend () -> T): T =
         ioGate.withInteractivePriority(block)
 
+    /** Resolves the shutter's card handle without first enumerating the card. */
+    internal suspend fun readReviewCaptureFile(handle: Int): FileInfo? = withContext(Dispatchers.IO) {
+        repeat(2) { attempt ->
+            val result = ioGate.withPreviewTransaction("REVIEW_CAPTURE_INFO") {
+                if (staDirectObjectReadValidated) {
+                    val header = readStaDirectIndexedObjectInternal(handle)
+                    cacheStaDirectObjectHeader(handle, header)
+                    ObjectInfoResult(header.file, header.successful)
+                } else {
+                    getObjectInfoInternal(handle)
+                }
+            }
+            if (result.successful) return@withContext result.file
+            if (attempt == 0) delay(100)
+        }
+        null
+    }
+
     suspend fun streamFileInfo(
         handles: List<Int>,
         batchSize: Int = 20,

@@ -29,7 +29,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
@@ -37,6 +36,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
@@ -58,6 +58,9 @@ import com.ztransfer.frame.resolvedPhotoFrameMetadataSettings
 import com.ztransfer.frame.withoutLocationFields
 import com.ztransfer.license.LicenseManager
 import com.ztransfer.ui.theme.AppTheme
+import com.ztransfer.ui.util.landscapeListInsets
+import com.ztransfer.ui.util.LandscapeCutoutEdge
+import com.ztransfer.ui.util.landscapeSideCutout
 import com.ztransfer.ui.util.navigationControls
 import com.ztransfer.viewmodel.TransferViewModel
 import com.ztransfer.viewmodel.freeEditionPhotoFrameWatermark
@@ -616,23 +619,32 @@ fun LocalPhotoEffectsPage(
 
     val navigationSideInsets = WindowInsets.navigationControls.only(WindowInsetsSides.Horizontal)
     val navigationBottomInset = WindowInsets.navigationControls.only(WindowInsetsSides.Bottom)
-    val topPadding = metrics.topBarTopPadding(portraitExtra = 16.dp)
+    val topPadding = metrics.topBarTopPadding(portraitExtra = 16.dp, includeDisplayCutout = !sideBySide)
     val topCutoutInset = WindowInsets.displayCutout.only(WindowInsetsSides.Top)
     val landscapeScrollInsets = topCutoutInset.union(navigationBottomInset)
+    val rightCutout = if (sideBySide) landscapeSideCutout(LandscapeCutoutEdge.RIGHT) else null
+    val rightEdgePadding = if (rightCutout != null) {
+        navigationSideInsets.union(WindowInsets.waterfall).asPaddingValues()
+            .calculateRightPadding(LocalLayoutDirection.current).coerceAtLeast(10.dp)
+    } else {
+        0.dp
+    }
+    val rightControlInset = ((rightCutout?.inset ?: 0.dp) - rightEdgePadding).coerceAtLeast(0.dp)
+    val foregroundInsets = when {
+        rightCutout != null -> landscapeListInsets().only(WindowInsetsSides.Left)
+            .union(WindowInsets(right = rightEdgePadding))
+            .union(WindowInsets.displayCutout.only(WindowInsetsSides.Bottom))
+        sideBySide -> navigationSideInsets.union(
+            WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
+        )
+        else -> navigationSideInsets
+    }
     // In landscape, extra spacing moves with the controls and the scroll viewport starts at the edge.
     Box(Modifier.fillMaxSize()) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(
-                    if (sideBySide) {
-                        navigationSideInsets.union(
-                            WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
-                        )
-                    } else {
-                        navigationSideInsets
-                    }
-                )
+                .windowInsetsPadding(foregroundInsets)
                 .padding(top = if (sideBySide) 0.dp else topPadding),
         ) {
             Column(
@@ -645,10 +657,9 @@ fun LocalPhotoEffectsPage(
                     }
                     .then(
                         if (sideBySide) {
-                            // 右侧只补足最小间距，左侧预览保留原有留白。
                             Modifier
                                 .windowInsetsPadding(WindowInsets(right = 10.dp))
-                                .absolutePadding(left = 14.dp)
+                                .absolutePadding(left = if (rightCutout == null) 14.dp else 0.dp)
                         } else {
                             Modifier
                                 .verticalScroll(controlsScrollState)
@@ -707,7 +718,7 @@ fun LocalPhotoEffectsPage(
                     // 横屏预览占用独立的一列，选图、生成和错误详情随右侧操作区滚动。
                     BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                         val gap = 12.dp
-                        val columnWidth = (maxWidth - gap).coerceAtLeast(0.dp)
+                        val columnWidth = (maxWidth - gap - rightControlInset).coerceAtLeast(0.dp)
                         val rightWidth = (columnWidth * 0.44f).coerceAtLeast(
                             minOf(272.dp, columnWidth * 0.64f),
                         )
@@ -722,13 +733,14 @@ fun LocalPhotoEffectsPage(
                                     .width(leftWidth)
                                     .fillMaxHeight()
                                     .windowInsetsPadding(topCutoutInset)
-                                    .padding(top = topPadding, bottom = 8.dp)
-                                    .clipToBounds(),
+                                    .padding(top = topPadding, bottom = 8.dp),
                             )
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxHeight()
+                                    // Keep every control inside the same edge while the column scrolls.
+                                    .absolutePadding(right = rightControlInset)
                                     .verticalScroll(controlsScrollState)
                                     .windowInsetsPadding(landscapeScrollInsets)
                                     .padding(top = topPadding),

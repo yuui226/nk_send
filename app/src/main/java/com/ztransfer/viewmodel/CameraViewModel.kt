@@ -4878,6 +4878,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     internal suspend fun openRemoteReviewCatalog(
         expectedCamera: NikonCamera,
         reviewFileCache: MutableMap<Int, NikonCamera.FileInfo>,
+        openingCaptureHandle: Int? = null,
     ): RemoteReviewCatalog {
         fun checkCamera() {
             if (camera !== expectedCamera || !_state.value.isConnectedToCamera) {
@@ -4913,7 +4914,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         suspend fun readReviewFile(handle: Int): NikonCamera.FileInfo? {
             checkCamera()
             reviewFileCache[handle]?.let { return it }
-            indexedCameraFiles[handle]?.let { return it }
+            if (handle != openingCaptureHandle) indexedCameraFiles[handle]?.let { return it }
             var file: NikonCamera.FileInfo? = null
             var succeeded = false
             repeat(3) { attempt ->
@@ -4934,8 +4935,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             file?.let { reviewFileCache[handle] = it }
             return file
         }
-        val orderedHandles = newestFirstHandleOrders(handles).map { it.newestFirstHandles }
-        return RemoteReviewCatalog(orderedHandles) { handle -> readReviewFile(handle) }
+        return RemoteReviewCatalog.fromStorageHandles(handles, openingCaptureHandle, ::readReviewFile)
     }
 
     /**

@@ -167,13 +167,13 @@ internal fun LandscapeMonitorControls(
         }
     }
     val dispSlot: @Composable () -> Unit = {
-        Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(MonitorFooterControlSize.dp), contentAlignment = Alignment.Center) {
             MonitorDockLayer(panelProgress, dock = false,
                 Modifier.blockMonitorPanelInput { dockOpen }) { dispButton() }
         }
     }
     val rotationSlot: @Composable () -> Unit = {
-        Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(MonitorFooterControlSize.dp), contentAlignment = Alignment.Center) {
             MonitorDockLayer(panelProgress, dock = false,
                 Modifier.blockMonitorPanelInput { dockOpen }) { rotateButton() }
         }
@@ -181,7 +181,7 @@ internal fun LandscapeMonitorControls(
     val captureCluster: @Composable () -> Unit = {
         BoxWithConstraints(Modifier.fillMaxWidth().height((layout.footerHeight + layout.captureLift).dp)) {
             Column(Modifier.align(Alignment.BottomStart).padding(start = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                verticalArrangement = Arrangement.spacedBy(MonitorFooterControlGap.dp)) {
                 dispSlot()
                 rotationSlot()
             }

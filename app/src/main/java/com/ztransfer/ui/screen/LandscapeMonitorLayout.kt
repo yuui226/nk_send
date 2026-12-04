@@ -1,5 +1,11 @@
 package com.ztransfer.ui.screen
 
+internal const val MonitorFooterControlSize = 36f
+internal const val MonitorFooterControlGap = 4f
+internal const val MonitorFooterControlStackHeight = 2f * MonitorFooterControlSize + MonitorFooterControlGap
+internal const val MonitorPhotoCaptureClearance = 8f
+private const val LandscapeReviewButtonHeight = 48f
+
 /** All dimensions are dp in the landscape viewport. */
 internal data class MonitorBounds(val x: Float, val y: Float, val width: Float, val height: Float) {
     val right get() = x + width
@@ -9,13 +15,22 @@ internal data class MonitorBounds(val x: Float, val y: Float, val width: Float, 
 /** Sizes for the photo-only capture pair using the full width of its own row. */
 internal data class LandscapePhotoCaptureSizes(val shutter: Float, val reviewScale: Float, val gap: Float) {
     val reviewWidth get() = 40f * reviewScale
-    val reviewHeight get() = 48f * reviewScale
+    val reviewHeight get() = LandscapeReviewButtonHeight * reviewScale
     val width get() = reviewWidth + gap + shutter
 }
 
 internal fun landscapePhotoCaptureSizes(availableWidth: Float, preferredShutter: Float): LandscapePhotoCaptureSizes {
     val scale = (availableWidth.coerceAtLeast(0f) / (preferredShutter + 40f + 8f)).coerceIn(0f, 1f)
     return LandscapePhotoCaptureSizes(preferredShutter * scale, scale, 8f * scale)
+}
+
+private fun monitorFooterHeight(shutterSize: Float, photoReview: Boolean): Float {
+    val captureHeight = maxOf(MonitorFooterControlSize, shutterSize)
+    if (!photoReview) return captureHeight + 40f
+
+    // Review is centered vertically beside the shutter and shares its horizontal space with DISP.
+    val reviewBottom = (maxOf(captureHeight, LandscapeReviewButtonHeight) + LandscapeReviewButtonHeight) / 2f
+    return maxOf(captureHeight + 52f, reviewBottom + MonitorFooterControlStackHeight + MonitorPhotoCaptureClearance)
 }
 
 internal data class LandscapeMonitorLayout(
@@ -26,7 +41,7 @@ internal data class LandscapeMonitorLayout(
     val bottomControls: Boolean = false,
     val photoReview: Boolean = false,
 ) {
-    val footerHeight: Float get() = maxOf(36f, shutterSize) + if (photoReview) 52f else 40f
+    val footerHeight: Float get() = monitorFooterHeight(shutterSize, photoReview)
     // Use spare height on wide rails to bring capture closer to the parameter controls.
     val captureLift: Float get() = if (!bottomControls && columns == 2)
         ((controls.height - 36f - 8f - footerHeight - 98f) / 3f).coerceIn(0f, 48f) else 0f
@@ -60,7 +75,7 @@ internal fun landscapeMonitorLayout(
     // Match the actual bottom layout: 36dp header + 4dp gap, then parameter
     // rows beside the capture cluster. A fixed 164dp reservation wastes the
     // space freed by desqueeze and can incorrectly keep the side rail.
-    val bottomHeight = 40f + maxOf(46f * 2f + 4f, maxOf(36f, shutter) + if (photoReview) 52f else 40f)
+    val bottomHeight = 40f + maxOf(46f * 2f + 4f, monitorFooterHeight(shutter, photoReview))
     val bottomWidth = if (width >= 360f && controlsBottom >= bottomHeight + 16f)
         minOf(fullWidth, (controlsBottom - bottomHeight - 16f) * imageAspect) else -1f
     val useBottom = bottomWidth > sideWidth + .01f

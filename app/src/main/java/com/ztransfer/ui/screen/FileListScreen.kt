@@ -4,7 +4,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 
 import com.ztransfer.ui.util.landscapeCutoutInsets
+import com.ztransfer.ui.util.LandscapeCutoutEdge
 import com.ztransfer.ui.util.landscapeListInsets
+import com.ztransfer.ui.util.landscapeSideCutout
 import com.ztransfer.ui.util.navigationControls
 import com.ztransfer.ui.util.navigationControlsPadding
 import com.ztransfer.util.HistogramMode
@@ -14,7 +16,6 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.Bitmap
-import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -121,7 +122,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -2642,23 +2642,11 @@ private data class RemoteEntryCutoutDock(
 
 @Composable
 private fun remoteEntryCutoutDock(): RemoteEntryCutoutDock? {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || !LocalAdaptiveLayoutMetrics.current.isLandscape) return null
+    val cutout = landscapeSideCutout(LandscapeCutoutEdge.LEFT) ?: return null
+    val bounds = cutout.bounds ?: return null
     val layoutDirection = LocalLayoutDirection.current
-    val cutoutPadding = landscapeCutoutInsets().asPaddingValues()
-    val sideInset = cutoutPadding.calculateLeftPadding(layoutDirection)
-    if (sideInset <= 0.dp) return null
-
     val density = LocalDensity.current
-    val view = LocalView.current
-    val cutout = view.rootWindowInsets?.displayCutout ?: return null
-    val sideInsetPx = with(density) { sideInset.roundToPx() }
-    val bounds = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        cutout.boundingRectLeft
-    } else {
-        cutout.boundingRects.firstOrNull { it.left < sideInsetPx } ?: return null
-    }
-    if (bounds.isEmpty) return null
-
+    val sideInset = cutout.inset
     val navigationPadding = WindowInsets.navigationControls.asPaddingValues()
     val navigationSide = navigationPadding.calculateLeftPadding(layoutDirection)
     val usableWidth = sideInset + FileGridSidePadding - navigationSide

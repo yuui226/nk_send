@@ -77,7 +77,7 @@ class LandscapeMonitorLayoutTest {
     }
 
     @Test fun photoReviewHasItsOwnFooterSpaceEvenOnNarrowRails() {
-        for (width in listOf(320f, 640f, 860f, 1000f)) {
+        for (width in listOf(320f, 640f, 860f, 1000f, 1024f, 1366f)) {
             for (height in listOf(240f, 360f, 500f, 800f)) {
                 for (aspect in listOf(1.5f, 2.35f, 3.56f)) {
                     val layout = landscapeMonitorLayout(width, height, aspect, photoReview = true)
@@ -98,7 +98,11 @@ class LandscapeMonitorLayoutTest {
                         (clusterWidth - pair.shutter) / 2f else clusterWidth - pair.shutter
                     assertEquals(layout.shutterSize, pair.shutter, .001f)
                     assertTrue(shutterLeft - (reviewLeft + pair.reviewWidth) >= pair.gap - .001f)
-                    assertTrue(maxOf(pair.shutter, pair.reviewHeight) <= layout.footerHeight - 40f)
+                    val captureRowHeight = maxOf(pair.shutter, pair.reviewHeight)
+                    assertTrue(captureRowHeight <= layout.footerHeight - 40f)
+                    val reviewBottom = (captureRowHeight + pair.reviewHeight) / 2f
+                    val dispTop = layout.footerHeight + layout.captureLift - MonitorFooterControlStackHeight
+                    assertTrue(dispTop - reviewBottom >= MonitorPhotoCaptureClearance - .001f)
                 }
             }
         }

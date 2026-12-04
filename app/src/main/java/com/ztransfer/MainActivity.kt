@@ -169,12 +169,18 @@ class MainActivity : ComponentActivity() {
                         } else {
                             WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
                         }
-                        val adaptiveMetrics = remember(safeWidth, maxHeight, statusBarTop, landscapeLayout) {
+                        val displayCutoutTop = if (landscape) {
+                            WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
+                        } else {
+                            0.dp
+                        }
+                        val adaptiveMetrics = remember(safeWidth, maxHeight, statusBarTop, landscapeLayout, displayCutoutTop) {
                             AdaptiveLayoutMetrics(
                                 width = safeWidth,
                                 height = maxHeight,
                                 statusBarTop = statusBarTop,
                                 isLandscape = landscapeLayout,
+                                displayCutoutTop = displayCutoutTop,
                             )
                         }
                         CompositionLocalProvider(

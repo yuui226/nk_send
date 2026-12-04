@@ -2,6 +2,8 @@ package com.ztransfer.viewmodel
 
 import com.ztransfer.protocol.NikonCamera
 import com.ztransfer.protocol.selectNewestFileHeadIndex
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -85,21 +87,42 @@ internal fun reviewPhotos(files: List<NikonCamera.FileInfo>): List<RemoteReviewP
 
 /**
  * Handles are frozen at open. Metadata is read a page at a time, independently of album filters.
- * Merge each card's newest-first stream by capture time. Finish a whole timestamp group before
+ * Merge newest-first directory runs by capture time. Finish a whole timestamp group before
  * publishing it, so a RAW on card 1 cannot appear before its JPEG on card 2 has been considered.
  */
 internal class RemoteReviewCatalog(
-    private val handlesByStorage: List<List<Int>>,
+    private val handleRuns: List<List<Int>>,
     private val readFile: suspend (Int) -> NikonCamera.FileInfo?,
 ) {
-    val handles: Set<Int> = handlesByStorage.flatten().toSet()
+    val handles: Set<Int> = handleRuns.flatten().toSet()
     private val mutex = Mutex()
-    private val cursors = IntArray(handlesByStorage.size)
-    private val heads = MutableList<NikonCamera.FileInfo?>(handlesByStorage.size) { null }
+    private val cursors = IntArray(handleRuns.size)
+    private val heads = MutableList<NikonCamera.FileInfo?>(handleRuns.size) { null }
     private val published = ReviewPhotos()
     private val pendingGroup = mutableListOf<NikonCamera.FileInfo>()
     var hasMore: Boolean = true
         private set
+
+    companion object {
+        fun fromStorageHandles(
+            rawHandlesByStorage: List<Pair<Int, List<Int>>>,
+            openingCaptureHandle: Int? = null,
+            readFile: suspend (Int) -> NikonCamera.FileInfo?,
+        ): RemoteReviewCatalog {
+            // Match the album scan: camera directory IDs do not determine shooting order.
+            val runs = newestFirstHandleOrders(rawHandlesByStorage).flatMap { order ->
+                splitNewestFirstHandleRuns(order.newestFirstHandles)
+            }
+            // Give a confirmed capture its own head so an equal timestamp cannot hide it
+            // behind older objects. It still competes with all other heads by capture date.
+            val openingRuns = if (openingCaptureHandle != null && runs.any { openingCaptureHandle in it }) {
+                listOf(listOf(openingCaptureHandle)) + runs.map { run -> run.filterNot { it == openingCaptureHandle } }
+            } else {
+                runs
+            }
+            return RemoteReviewCatalog(openingRuns, readFile)
+        }
+    }
 
     private fun pendingCompanion(file: NikonCamera.FileInfo): Boolean {
         val date = reviewCaptureDate(pendingGroup)
@@ -109,8 +132,8 @@ internal class RemoteReviewCatalog(
     }
 
     private suspend fun peek(): Pair<Int, NikonCamera.FileInfo>? {
-        for (slot in handlesByStorage.indices) {
-            val handles = handlesByStorage[slot]
+        for (slot in handleRuns.indices) {
+            val handles = handleRuns[slot]
             while (heads[slot] == null && cursors[slot] < handles.size) {
                 // Advance only after a successful response; a cancelled/failed read remains retryable.
                 val file = readFile(handles[cursors[slot]])
@@ -146,4 +169,42 @@ internal class RemoteReviewCatalog(
         }
         published.snapshot()
     }
+}
+
+/** Keep the opening page unpublished until a recent capture is visible in a fresh camera catalog. */
+internal suspend fun awaitRemoteReviewCatalog(
+    openingCaptureHandle: Int?,
+    retryDelayMs: Long = 250,
+    readCatalog: suspend () -> RemoteReviewCatalog,
+): RemoteReviewCatalog? {
+    repeat(5) { attempt ->
+        if (attempt != 0) delay(retryDelayMs)
+        val catalog = readCatalog()
+        if (openingCaptureHandle == null || openingCaptureHandle in catalog.handles) return catalog
+    }
+    return null
+}
+
+internal data class RemoteReviewOpening(
+    val catalog: RemoteReviewCatalog?,
+    val photos: List<RemoteReviewPhoto>,
+)
+
+internal suspend fun loadRemoteReviewOpening(
+    openingCaptureHandle: Int?,
+    readCapture: suspend (Int) -> NikonCamera.FileInfo?,
+    readCatalog: suspend () -> RemoteReviewCatalog,
+): RemoteReviewOpening? {
+    if (openingCaptureHandle != null) {
+        val capture = try {
+            readCapture(openingCaptureHandle)?.takeIf { it.extension in REVIEW_PHOTO_EXTENSIONS }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        if (capture != null) return RemoteReviewOpening(null, listOf(RemoteReviewPhoto(listOf(capture))))
+    }
+    val catalog = awaitRemoteReviewCatalog(openingCaptureHandle, readCatalog = readCatalog) ?: return null
+    return RemoteReviewOpening(catalog, catalog.loadNextPage(pageSize = 1))
 }
