@@ -1626,7 +1626,7 @@ fun FileListScreen(
         }
 
         // ---------- 监看入口（左下角毛玻璃相机钮） ----------
-        // 横屏优先利用挖孔同侧空位，其他情况下保留原来的边缘入口。
+        // 左侧有可用的挖孔空位时贴入空位，其他情况下按竖屏方式缩进左边。
         // 收起态第一次点击只展开，第二次点击才进入监看，避免浏览照片时误触跳页。
         // 传输进行中禁止进入监看：监看要独占相机通道（LV 取帧连续占锁），与下载抢锁会两败俱伤。
         // 图标压暗示意不可用，点击给出提示而非静默无响应。
@@ -2500,11 +2500,6 @@ private fun BoxScope.FileListRemoteEntry(
     val remoteEntryDescription = stringResource(R.string.cd_remote_entry)
     val iconColor = if (busyVisual) colors.onSurfaceVariant.copy(alpha = 0.5f) else colors.accentBlue
     val dock = remoteEntryCutoutDock()
-    val alignment = when (dock?.onLeft) {
-        true -> AbsoluteAlignment.BottomLeft
-        false -> AbsoluteAlignment.BottomRight
-        null -> Alignment.BottomStart
-    }
     val remoteReveal = animateFloatAsState(
         targetValue = if (expanded) 1f else 0f,
         animationSpec = spring(dampingRatio = 0.58f, stiffness = 360f),
@@ -2540,21 +2535,17 @@ private fun BoxScope.FileListRemoteEntry(
     )
     Box(
         modifier = Modifier
-            .align(alignment)
-            .then(if (dock == null) Modifier.windowInsetsPadding(landscapeListInsets()) else Modifier)
+            .align(AbsoluteAlignment.BottomLeft)
+            .then(if (dock == null) Modifier.windowInsetsPadding(landscapeCutoutInsets()) else Modifier)
             .navigationControlsPadding()
             .padding(bottom = dock?.bottomPadding ?: 40.dp)
             .size(width = introButtonWidth + (dock?.expandedOffset ?: 20.dp) + 4.dp, height = 56.dp),
-        contentAlignment = when (dock?.onLeft) {
-            true -> AbsoluteAlignment.CenterLeft
-            false -> AbsoluteAlignment.CenterRight
-            null -> Alignment.CenterStart
-        }
+        contentAlignment = AbsoluteAlignment.CenterLeft,
     ) {
         GlassButton(
             onClick = onClick,
             modifier = Modifier
-                .then(if (dock == null) Modifier.offset(x = 20.dp) else Modifier)
+                .then(if (dock == null) Modifier.absoluteOffset(x = 20.dp) else Modifier)
                 .layout { measurable, constraints ->
                     val width = remoteButtonWidth.value.roundToPx()
                         .coerceIn(constraints.minWidth, constraints.maxWidth)
@@ -2569,7 +2560,7 @@ private fun BoxScope.FileListRemoteEntry(
                     val arc = sin(pathProgress * Math.PI).toFloat()
                     if (dock != null) {
                         val offset = dock.edgePadding + (dock.expandedOffset - dock.edgePadding) * pathProgress
-                        translationX = offset.toPx() * (if (dock.onLeft) 1f else -1f)
+                        translationX = offset.toPx()
                     } else {
                         translationX = -hiddenTravelPx * (1f - progress)
                         translationY = -playfulLiftPx * arc
@@ -2626,7 +2617,7 @@ private fun BoxScope.FileListRemoteEntry(
             // 视觉上只露出半颗，但保留 48dp 的屏内点击热区，兼顾发现性与可访问性。
             Box(
                 modifier = Modifier
-                    .align(Alignment.CenterStart)
+                    .align(AbsoluteAlignment.CenterLeft)
                     .fillMaxHeight()
                     .width(48.dp)
                     .semantics { contentDescription = remoteEntryDescription }
@@ -2643,7 +2634,6 @@ private fun BoxScope.FileListRemoteEntry(
 }
 
 private data class RemoteEntryCutoutDock(
-    val onLeft: Boolean,
     val width: Dp,
     val edgePadding: Dp,
     val expandedOffset: Dp,
@@ -2655,10 +2645,7 @@ private fun remoteEntryCutoutDock(): RemoteEntryCutoutDock? {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || !LocalAdaptiveLayoutMetrics.current.isLandscape) return null
     val layoutDirection = LocalLayoutDirection.current
     val cutoutPadding = landscapeCutoutInsets().asPaddingValues()
-    val left = cutoutPadding.calculateLeftPadding(layoutDirection)
-    val right = cutoutPadding.calculateRightPadding(layoutDirection)
-    val onLeft = left >= right
-    val sideInset = maxOf(left, right)
+    val sideInset = cutoutPadding.calculateLeftPadding(layoutDirection)
     if (sideInset <= 0.dp) return null
 
     val density = LocalDensity.current
@@ -2666,17 +2653,14 @@ private fun remoteEntryCutoutDock(): RemoteEntryCutoutDock? {
     val cutout = view.rootWindowInsets?.displayCutout ?: return null
     val sideInsetPx = with(density) { sideInset.roundToPx() }
     val bounds = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        if (onLeft) cutout.boundingRectLeft else cutout.boundingRectRight
+        cutout.boundingRectLeft
     } else {
-        cutout.boundingRects.firstOrNull { rect ->
-            if (onLeft) rect.left < sideInsetPx else rect.right > view.rootView.width - sideInsetPx
-        } ?: return null
+        cutout.boundingRects.firstOrNull { it.left < sideInsetPx } ?: return null
     }
     if (bounds.isEmpty) return null
 
     val navigationPadding = WindowInsets.navigationControls.asPaddingValues()
-    val navigationSide = if (onLeft) navigationPadding.calculateLeftPadding(layoutDirection)
-        else navigationPadding.calculateRightPadding(layoutDirection)
+    val navigationSide = navigationPadding.calculateLeftPadding(layoutDirection)
     val usableWidth = sideInset + FileGridSidePadding - navigationSide
     val width = minOf(40.dp, usableWidth - 8.dp)
     if (width < 24.dp) return null
@@ -2692,7 +2676,6 @@ private fun remoteEntryCutoutDock(): RemoteEntryCutoutDock? {
     }
     if (bottomPadding + 48.dp > availableBottom - 8.dp) return null
     return RemoteEntryCutoutDock(
-        onLeft = onLeft,
         width = width,
         edgePadding = (usableWidth - width) / 2f,
         expandedOffset = (sideInset - navigationSide).coerceAtLeast(0.dp) + 20.dp,

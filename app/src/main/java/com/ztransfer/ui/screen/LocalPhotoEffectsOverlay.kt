@@ -644,14 +644,17 @@ fun LocalPhotoEffectsPage(
                         focusManager.clearFocus()
                     }
                     .then(
-                        if (sideBySide) Modifier else Modifier
-                            .verticalScroll(controlsScrollState)
-                            .windowInsetsPadding(navigationBottomInset)
-                    )
-                    .padding(
-                        start = if (sideBySide) 14.dp else 20.dp,
-                        end = if (sideBySide) 14.dp else 20.dp,
-                        bottom = if (sideBySide) 0.dp else 16.dp,
+                        if (sideBySide) {
+                            // 右侧只补足最小间距，左侧预览保留原有留白。
+                            Modifier
+                                .windowInsetsPadding(WindowInsets(right = 10.dp))
+                                .absolutePadding(left = 14.dp)
+                        } else {
+                            Modifier
+                                .verticalScroll(controlsScrollState)
+                                .windowInsetsPadding(navigationBottomInset)
+                                .padding(start = 20.dp, end = 20.dp, bottom = 16.dp)
+                        },
                     ),
             ) {
                 val headerRow: @Composable () -> Unit = {

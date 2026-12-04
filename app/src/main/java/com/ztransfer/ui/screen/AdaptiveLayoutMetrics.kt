@@ -8,7 +8,7 @@ import androidx.compose.ui.unit.dp
 /**
  * Window-driven responsive layout metrics shared across all screens.
  * Width and height follow the space available to the page. In landscape this width
- * excludes the display cutout, while orientation still follows the window.
+ * excludes the display cutout and side navigation bar, while orientation follows the window.
  */
 @Immutable
 data class AdaptiveLayoutMetrics(

@@ -79,7 +79,7 @@ import com.ztransfer.ui.theme.AppTheme
 import com.ztransfer.R
 import com.ztransfer.ui.theme.LocalButtonTexturePalette
 import com.ztransfer.ui.theme.SkinPreset
-import com.ztransfer.ui.util.landscapeCutoutInsets
+import com.ztransfer.ui.util.landscapeSideInsets
 import com.ztransfer.ui.util.navigationControlsPadding
 import kotlinx.coroutines.delay
 
@@ -327,7 +327,7 @@ internal fun TipGuideBubble(
         anchorBounds = anchorBounds,
         onDismiss = onDismiss,
         panelModifier = Modifier
-            .windowInsetsPadding(landscapeCutoutInsets())
+            .windowInsetsPadding(landscapeSideInsets())
             .padding(start = 18.dp, end = 18.dp, top = panelTop, bottom = 18.dp)
             .navigationControlsPadding()
             .widthIn(min = 260.dp, max = 420.dp)

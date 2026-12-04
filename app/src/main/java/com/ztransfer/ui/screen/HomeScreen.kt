@@ -1,6 +1,7 @@
 package com.ztransfer.ui.screen
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.SystemClock
 import android.provider.Settings
 import android.widget.Toast
@@ -83,7 +84,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ztransfer.ui.util.navigationControls
-import com.ztransfer.ui.util.landscapeCutoutInsets
+import com.ztransfer.ui.util.landscapeSideInsets
 import com.ztransfer.ui.util.navigationControlsPadding
 import com.ztransfer.ui.util.AppDialog
 import com.ztransfer.R
@@ -471,19 +472,30 @@ fun HomeScreen(
             pluralStringResource(R.plurals.sub_expiring_soon, soonDays, soonDays) to true
         else -> null
     }
+    val configuration = LocalConfiguration.current
+    val landscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val systemSideInsets = landscapeSideInsets(configuration.orientation)
+    val homeSideInsets = if (landscape) {
+        // 每侧取圆角留白和系统安全区的较大值，避免在挖孔一侧重复留白。
+        systemSideInsets.union(WindowInsets(left = 24.dp, right = 16.dp))
+    } else {
+        systemSideInsets
+    }
+    val connectionInsets = if (landscape) {
+        homeSideInsets.union(WindowInsets.displayCutout.only(WindowInsetsSides.Top))
+    } else {
+        WindowInsets.systemBars.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+    }
     Box(modifier = Modifier.fillMaxSize()) {
         // ---------- 连接内容区：顶部功能按钮仍由下面原有顶栏独立覆盖，本区只负责双卡 ----------
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(landscapeCutoutInsets())
-                .windowInsetsPadding(
-                    WindowInsets.systemBars.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
-                ),
+                .windowInsetsPadding(connectionInsets),
         ) {
             val metrics = LocalAdaptiveLayoutMetrics.current
             val navigationBottom = WindowInsets.navigationControls.asPaddingValues().calculateBottomPadding()
-            val isEnglish = LocalConfiguration.current.locales[0].language == "en"
+            val isEnglish = configuration.locales[0].language == "en"
             // 提示只占用卡片内部留白，不改变卡片外形，避免识别结果出现时整页跳动。
             // 英文步骤换行更多，单独为其保留额外高度；中文与繁中保持紧凑卡片。
             val baseCardHeight = if (isEnglish) 324.dp else 296.dp
@@ -493,14 +505,18 @@ fun HomeScreen(
                 (metrics.isCompactHeightLandscape ||
                     maxHeight - navigationBottom < baseCardHeight + 56.dp + 62.dp + 16.dp)
             val sideEffectsButtonWidth = if (isEnglish) 60.dp else 44.dp
-            val sideEffectsButtonEndPadding = 16.dp
+            val sideEffectsButtonEndPadding = if (landscape) 0.dp else 16.dp
             val sideEffectsButtonBottomPadding = 14.dp
-            val horizontalPadding = if (maxWidth < 360.dp) 14.dp else 20.dp
+            val horizontalPadding = when {
+                landscape -> 0.dp
+                maxWidth < 360.dp -> 14.dp
+                else -> 20.dp
+            }
             val landscapeCardsMaxWidth = 480.dp
             // 宽屏手机横屏下，居中卡片左右均不与左上设置按钮或右下照片效果按钮重叠，
             // 可彻底释放顶部与底部空间给连接卡片与 GPS。
             val cardsClearCornerControls = sideEffectsEntry &&
-                (maxWidth - landscapeCardsMaxWidth) / 2f >= sideEffectsButtonWidth + sideEffectsButtonEndPadding + 16.dp
+                (maxWidth - landscapeCardsMaxWidth) / 2f >= sideEffectsButtonWidth + 32.dp
             val toolbarHeight = when {
                 cardsClearCornerControls -> 10.dp
                 sideEffectsEntry -> 44.dp + metrics.landscapeTopMargin
@@ -1007,11 +1023,17 @@ fun HomeScreen(
         // 高级版购买、激活、已激活状态和常驻续费入口全部统一放进设置面板。 ----------
         val fireworks = rememberFireworksState()
         val topBarMetrics = LocalAdaptiveLayoutMetrics.current
+        val topBarHorizontalPadding = if (landscape) 0.dp else 12.dp
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .windowInsetsPadding(landscapeCutoutInsets())
-                .padding(start = 12.dp, end = 12.dp, top = topBarMetrics.topBarTopPadding(6.dp), bottom = 6.dp),
+                .windowInsetsPadding(homeSideInsets)
+                .padding(
+                    start = topBarHorizontalPadding,
+                    end = topBarHorizontalPadding,
+                    top = topBarMetrics.topBarTopPadding(6.dp),
+                    bottom = 6.dp,
+                ),
             verticalAlignment = Alignment.CenterVertically
         ) {
             GlassButton(
@@ -2230,7 +2252,7 @@ private fun TipsBubble(
         anchorBounds = anchorBounds,
         onDismiss = onDismiss,
         panelModifier = Modifier
-            .windowInsetsPadding(landscapeCutoutInsets())
+            .windowInsetsPadding(landscapeSideInsets())
             .padding(start = 20.dp, end = 20.dp, top = panelTop)
             .navigationControlsPadding()
             .fillMaxWidth(),
@@ -2268,7 +2290,7 @@ private fun GpsHelpBubble(
         anchorBounds = anchorBounds,
         onDismiss = onDismiss,
         panelModifier = Modifier
-            .windowInsetsPadding(landscapeCutoutInsets())
+            .windowInsetsPadding(landscapeSideInsets())
             .padding(start = 18.dp, end = 18.dp, top = panelTop)
             .widthIn(max = 244.dp),
         panelAlignment = Alignment.TopEnd,

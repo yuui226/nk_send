@@ -76,7 +76,7 @@ import com.ztransfer.ui.theme.AppTheme
 import com.ztransfer.ui.theme.ZTransferTheme
 import com.ztransfer.ui.theme.rememberAppBackgroundBrush
 import com.ztransfer.ui.util.navigationControlsPadding
-import com.ztransfer.ui.util.landscapeCutoutInsets
+import com.ztransfer.ui.util.landscapeSideInsets
 import com.ztransfer.ui.util.landscapeListInsets
 import com.ztransfer.ui.util.rememberHaptics
 import com.ztransfer.ui.util.applyStatusBarVisibility
@@ -159,10 +159,10 @@ class MainActivity : ComponentActivity() {
                             .background(rememberAppBackgroundBrush())
                             .clipToBounds(),
                     ) {
-                        val cutoutPadding = landscapeCutoutInsets(orientation).asPaddingValues()
+                        val sidePadding = landscapeSideInsets(orientation).asPaddingValues()
                         val direction = LocalLayoutDirection.current
-                        val safeWidth = (maxWidth - cutoutPadding.calculateLeftPadding(direction) -
-                            cutoutPadding.calculateRightPadding(direction)).coerceAtLeast(0.dp)
+                        val safeWidth = (maxWidth - sidePadding.calculateLeftPadding(direction) -
+                            sidePadding.calculateRightPadding(direction)).coerceAtLeast(0.dp)
                         val landscapeLayout = landscape || maxWidth > maxHeight
                         val statusBarTop = if (landscape) {
                             0.dp

@@ -18,14 +18,24 @@ internal fun landscapeCutoutInsets(orientation: Int = LocalConfiguration.current
         WindowInsets(0, 0, 0, 0)
     }
 
-/** Shared horizontal content bounds for the album and transfer queue. */
 @Composable
-internal fun landscapeListInsets(): WindowInsets {
-    val orientation = LocalConfiguration.current.orientation
+internal fun landscapeSideInsets(
+    orientation: Int = LocalConfiguration.current.orientation,
+): WindowInsets {
     val cutout = landscapeCutoutInsets(orientation)
     if (orientation != Configuration.ORIENTATION_LANDSCAPE) return cutout
 
-    return cutout
-        .union(WindowInsets.navigationControls.only(WindowInsetsSides.Right))
-        .union(WindowInsets(right = 16.dp))
+    return cutout.union(WindowInsets.navigationControls.only(WindowInsetsSides.Horizontal))
+}
+
+/** Both landscape directions reserve the same minimum space for the rounded corners. */
+@Composable
+internal fun landscapeListInsets(): WindowInsets {
+    val orientation = LocalConfiguration.current.orientation
+    val sides = landscapeSideInsets(orientation)
+    return if (orientation == Configuration.ORIENTATION_LANDSCAPE) {
+        sides.union(WindowInsets(left = 16.dp, right = 16.dp))
+    } else {
+        sides
+    }
 }

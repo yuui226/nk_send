@@ -1,7 +1,7 @@
 package com.ztransfer.ui.screen
 
 import com.ztransfer.ui.util.navigationControls
-import com.ztransfer.ui.util.landscapeCutoutInsets
+import com.ztransfer.ui.util.landscapeSideInsets
 import com.ztransfer.ui.util.navigationControlsPadding
 import com.ztransfer.ui.util.AppDialog
 import com.ztransfer.util.HistogramMode
@@ -1482,7 +1482,7 @@ internal fun PhotoPreviewOverlay(
             .drawBehind {
                 drawRect(Color.Black, alpha = (if (review != null) 1f else 0.90f) * progress.value * finalShredFade())
             }
-            .windowInsetsPadding(landscapeCutoutInsets())
+            .windowInsetsPadding(landscapeSideInsets())
             .clipToBounds()
             .onGloballyPositioned { overlayBounds = it.boundsInRoot() }
             .pointerInput(review != null) {
@@ -3070,7 +3070,7 @@ internal fun SinglePhotoPreviewOverlay(
         modifier = Modifier
             .fillMaxSize()
             .drawBehind { drawRect(Color.Black, alpha = 0.90f * progress.value) }
-            .windowInsetsPadding(landscapeCutoutInsets())
+            .windowInsetsPadding(landscapeSideInsets())
             .clipToBounds()
             .onGloballyPositioned { overlayBounds = it.boundsInRoot() }
             // 阻断未被大图手势处理的拖动，避免事件穿透到设置页滚动容器。

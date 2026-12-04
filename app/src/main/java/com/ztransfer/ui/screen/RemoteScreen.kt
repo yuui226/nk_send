@@ -421,7 +421,7 @@ fun RemoteScreen(
     val rotationCutoutInset = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
     val rotationLeftInset = maxOf(rotationStatusInset, rotationCutoutInset, 6.dp)
     val rotationRightInset = WindowInsets.navigationControls.asPaddingValues().calculateBottomPadding()
-    val nativeSafeInsets = WindowInsets.safeDrawing.asPaddingValues()
+    val nativeSafeInsets = WindowInsets.safeDrawing.union(WindowInsets.navigationControls).asPaddingValues()
     val nativeLandscapeLeftInset = maxOf(
         nativeSafeInsets.calculateLeftPadding(androidx.compose.ui.unit.LayoutDirection.Ltr),
         6.dp,
@@ -3232,7 +3232,16 @@ private fun RemoteContent(
 
     // ---------- 布局 ----------
     Box(Modifier.fillMaxSize()) {
-    Box(modifier = Modifier.fillMaxSize().padding(monitorPadding).background(rememberAppBackgroundBrush())
+    Box(modifier = Modifier.fillMaxSize().padding(monitorPadding)
+        .then(
+            if (landscapeLayout) {
+                val laidOutSides = if (rotation == 0) WindowInsetsSides.Horizontal else WindowInsetsSides.Bottom
+                Modifier.consumeWindowInsets(WindowInsets.navigationControls.only(laidOutSides))
+            } else {
+                Modifier
+            }
+        )
+        .background(rememberAppBackgroundBrush())
         .onGloballyPositioned { toolOverlayCoordinates = it }) {
         // The mode is resolved before initialLoaded is published. Keep the shell visible while
         // the first frame is requested so entering from the file list never shows a blank page;
