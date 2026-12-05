@@ -42,6 +42,22 @@ class LandscapeMonitorLayoutTest {
         assertTrue(4 * layout.parameterHeight + 6f <= available)
     }
 
+    @Test fun bottomLayoutGivesTheImageEqualSpaceAboveAndBelow() {
+        val layout = landscapeMonitorLayout(800f, 800f, 16f / 9f)
+        assertTrue(layout.bottomControls)
+        val above = layout.image.y
+        val below = layout.controls.y - layout.image.bottom
+        assertEquals(above, below, .01f)
+        assertTrue(above >= 8f)
+    }
+
+    @Test fun sideImageStaysCenteredInTheSpaceAboveTheBottomInset() {
+        val layout = landscapeMonitorLayout(1000f, 400f, 1.5f, controlsBottomInset = 40f)
+        val usableBottom = 400f - 40f
+        assertEquals(layout.image.y, usableBottom - layout.image.bottom, .01f)
+        assertTrue(layout.image.bottom <= usableBottom + .01f)
+    }
+
     @Test fun naturalBottomSpacePreservesFullSizeVideoOnSquareScreen() {
         val layout = landscapeMonitorLayout(800f, 800f, 16f / 9f)
         assertTrue(layout.bottomControls)

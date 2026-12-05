@@ -99,9 +99,9 @@ internal fun landscapeMonitorLayout(
     require(width.isFinite() && height.isFinite() && width >= 0f && height >= 0f)
     require(imageAspect.isFinite() && imageAspect > 0f)
     val shutter = (height * .18f).coerceIn(48f, if (photoReview) 74f else 64f)
-    val fullWidth = minOf((width - 8f).coerceAtLeast(0f),
-        (height - 8f).coerceAtLeast(0f) * imageAspect)
     val controlsBottom = (height - controlsBottomInset).coerceAtLeast(0f)
+    val fullWidth = minOf((width - 8f).coerceAtLeast(0f),
+        (controlsBottom - 8f).coerceAtLeast(0f) * imageAspect)
     // Never reserve a two-column rail just because the viewport is short.
     val minimumRail = minimumMonitorRailWidth(photoReview)
     val sideWidth = minOf(fullWidth, (width - minimumRail - 16f).coerceAtLeast(0f))
@@ -117,13 +117,18 @@ internal fun landscapeMonitorLayout(
     val useBottom = bottomWidth > sideWidth + .01f
     val imageWidth = if (useBottom) bottomWidth else sideWidth
     val imageHeight = imageWidth / imageAspect
-    val imageY = if (useBottom) minOf((height - imageHeight) / 2f,
-        controlsBottom - bottomHeight - 12f - imageHeight).coerceAtLeast(4f)
-        else (height - imageHeight) / 2f
+    // Split the free band in half. Centering on the whole screen leaves a large top gap and
+    // only the 8dp control gap below the image.
+    val imageY = if (useBottom) {
+        ((controlsBottom - bottomHeight - imageHeight) / 2f).coerceAtLeast(8f)
+    } else {
+        ((controlsBottom - imageHeight) / 2f).coerceAtLeast(0f)
+    }
     val image = MonitorBounds(minOf(4f, width), imageY, imageWidth, imageHeight)
     val controls = if (useBottom) {
-        MonitorBounds(4f, image.bottom + 8f, (width - 8f).coerceAtLeast(0f),
-            (controlsBottom - image.bottom - 12f).coerceAtLeast(0f))
+        val gap = imageY
+        MonitorBounds(4f, image.bottom + gap, (width - 8f).coerceAtLeast(0f),
+            (controlsBottom - image.bottom - gap).coerceAtLeast(0f))
     } else {
         val rightX = (image.right + 8f).coerceAtMost(width)
         MonitorBounds(rightX, minOf(8f, height), (width - rightX - 4f).coerceAtLeast(0f),
