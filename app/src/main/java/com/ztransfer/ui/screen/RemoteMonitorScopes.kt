@@ -33,11 +33,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 internal val ScopeRgbColors = listOf(Color(0xFFFF6268), Color(0xFF63E89A), Color(0xFF659BFF))
+internal val PreviewHistogramHeight = 62.dp
 
 /** Keep the preview's original dimensions and luma drawing; only add the RGB selection. */
 @Composable
 internal fun SelectablePreviewHistogram(histogram: LuminanceHistogram, mode: HistogramMode, modifier: Modifier = Modifier) {
-    Crossfade(mode, modifier = modifier.size(118.dp, 62.dp), animationSpec = tween(180), label = "previewHistogramMode") { selected ->
+    Crossfade(mode, modifier = modifier.size(118.dp, PreviewHistogramHeight), animationSpec = tween(180), label = "previewHistogramMode") { selected ->
         if (selected == HistogramMode.RGB) MonitorHistogramOverlay(histogram, selected, Modifier.fillMaxSize())
         else HistogramOverlay(histogram, Modifier.fillMaxSize())
     }

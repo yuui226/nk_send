@@ -27,6 +27,12 @@ class PreviewCropPlacementTest {
                 for (image in listOf(Size(600f, 360f), Size(210f, 400f))) {
                     val start = landscapeCropPhotoLayout(size, image, panes.photo, 0f)
                     val finish = landscapeCropPhotoLayout(size, image, panes.photo, 1f)
+                    val preview = landscapePreviewPhotoLayout(size, image, 144f)
+                    assertEquals(preview, landscapeCropPhotoLayout(size, image, panes.photo, 0f, preview))
+                    val finishFromPreview = landscapeCropPhotoLayout(size, image, panes.photo, 1f, preview)
+                    assertEquals(finish.scale, finishFromPreview.scale, .001f)
+                    assertEquals(finish.centerY, finishFromPreview.centerY, .001f)
+                    assertEquals(requireNotNull(finish.centerX), requireNotNull(finishFromPreview.centerX), .001f)
                     assertEquals(size.width / 2f, requireNotNull(start.centerX), .001f)
                     assertEquals(1f, start.scale, .001f)
                     assertEquals(panes.photo.center.x, requireNotNull(finish.centerX), .001f)

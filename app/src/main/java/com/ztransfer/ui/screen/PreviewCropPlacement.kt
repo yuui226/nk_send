@@ -59,12 +59,16 @@ internal fun landscapeCropLayout(
     )
 }
 
-internal fun landscapeCropPhotoLayout(viewport: Size, image: Size, photoArea: Rect, progress: Float): PreviewPhotoLayout {
+internal fun landscapeCropPhotoLayout(
+    viewport: Size, image: Size, photoArea: Rect, progress: Float,
+    preview: PreviewPhotoLayout = PreviewPhotoLayout(1f, viewport.height / 2f),
+): PreviewPhotoLayout {
     val fit = minOf(1f, photoArea.width / image.width.coerceAtLeast(1f), photoArea.height / image.height.coerceAtLeast(1f))
+    val previewX = preview.centerX ?: viewport.width / 2f
     return PreviewPhotoLayout(
-        scale = 1f + (fit - 1f) * progress,
-        centerY = viewport.height / 2f + (photoArea.center.y - viewport.height / 2f) * progress,
-        centerX = viewport.width / 2f + (photoArea.center.x - viewport.width / 2f) * progress,
+        scale = preview.scale + (fit - preview.scale) * progress,
+        centerY = preview.centerY + (photoArea.center.y - preview.centerY) * progress,
+        centerX = previewX + (photoArea.center.x - previewX) * progress,
     )
 }
 

@@ -66,7 +66,9 @@ internal object RemoteReviewChecks {
         fun current(name: String) = labels().let { name in it && previewDisplayFileName(name) in it }
         fun textBounds(text: String, node: AccessibilityNodeInfo? = instrumentation.uiAutomation.rootInActiveWindow): Rect? {
             if (node == null) return null
-            if (node.text?.toString() == text) return Rect().also(node::getBoundsInScreen)
+            if (node.text?.toString() == text || node.contentDescription?.toString() == text) {
+                return Rect().also(node::getBoundsInScreen)
+            }
             for (i in 0 until node.childCount) textBounds(text, node.getChild(i))?.let { return it }
             return null
         }
@@ -192,7 +194,7 @@ internal object RemoteReviewChecks {
                                     .requiredSize(maxHeight, maxWidth)
                                     .graphicsLayer { rotationZ = if (layout == 1) 90f else 270f }
                                 Box(host) {
-                                  if (visible.value) RemoteReviewSurface(layout) {
+                                  if (visible.value) RemoteReviewSurface(layout) { horizontalCenterOffset ->
                                     PhotoPreviewOverlay(
                                         files.mapIndexed { index, file ->
                                             PhotoPreviewItem.Photo(
@@ -203,7 +205,11 @@ internal object RemoteReviewChecks {
                                         }, 0, null, camera,
                                         hapticsEnabled = false, transfersBusy = false,
                                         activeProgressFlow = transfer.activeTransferProgress,
-                                        review = PhotoReviewOptions(loadPreview = { _, _ -> loaded.incrementAndGet(); image }, landscape = layout != 0),
+                                        review = PhotoReviewOptions(
+                                            loadPreview = { _, _ -> loaded.incrementAndGet(); image },
+                                            landscape = layout != 0,
+                                            horizontalCenterOffset = horizontalCenterOffset,
+                                        ),
                                         onTransfer = { queued.incrementAndGet(); true },
                                         onCropTransfer = { _, _ -> queued.incrementAndGet(); true },
                                         onTransferBurst = { queued.incrementAndGet(); true },
@@ -220,6 +226,17 @@ internal object RemoteReviewChecks {
                 val forbidden = listOf(R.string.cd_transfer, R.string.crop_title, R.string.cd_close).map(activity::getString)
                 val firstLabels = labels()
                 check(firstLabels.none { it in forbidden }) { "Review exposed a transfer, crop or close button" }
+                val top = listOf(R.string.remote_review_follow, R.string.cd_preview_histogram)
+                val bottom = listOf(R.string.remote_review_match_orientation, R.string.cd_rotate_photo)
+                val rows = listOf(top, bottom).map { row ->
+                    row.map { label -> checkNotNull(textBounds(activity.getString(label))) }
+                }
+                for ((left, right) in rows) {
+                    check(logicalX(left) < logicalX(right) && kotlin.math.abs(logicalY(left) - logicalY(right)) <= 2f) {
+                        "Review tools are out of order in layout $layout: $rows"
+                    }
+                }
+                check(logicalY(rows[0][0]) < logicalY(rows[1][0])) { "Review tool rows are reversed in layout $layout" }
                 val firstFile = files.first()
                 val metadata = videoPreviewMetadata(
                     firstFile.size, firstFile.captureDate, activity.getString(R.string.video_size_over_4gb),

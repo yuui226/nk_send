@@ -20,13 +20,15 @@ private fun canonicalDeleteExtension(extension: String): String = when (extensio
 }
 
 private const val PTP_FORMAT_UNDEFINED = 0x3000
+private const val PTP_FORMAT_UNDEFINED_IMAGE = 0x3800
 
 /**
- * Nikon ObjectInfo reports vendor formats such as NEF on Z5 II as Undefined (0x3000), not only 0xB10x.
+ * Nikon ObjectInfo can report NEF as Undefined (Z5 II) or Undefined Image (Z 30 over USB).
  * HEIF has no generic table entry; 0x3808 is the STA direct code from [staDirectDeleteFormatCode].
  */
 private fun deleteFormatMatchesExtension(format: Int, extension: String): Boolean = when (extension) {
-    ".nef" -> format == PTP_FORMAT_UNDEFINED || PtpConstants.getExt(format) == ".nef"
+    ".nef" -> format == PTP_FORMAT_UNDEFINED || format == PTP_FORMAT_UNDEFINED_IMAGE ||
+        PtpConstants.getExt(format) == ".nef"
     ".heif" -> format == PTP_FORMAT_UNDEFINED || format == 0x3808
     else -> canonicalDeleteExtension(PtpConstants.getExt(format)) == extension
 }

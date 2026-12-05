@@ -162,6 +162,7 @@ internal fun formatPreviewDeleteHint(
 
 internal const val PREVIEW_DELETE_PULL_THRESHOLD_DP = 64
 private val PreviewDeleteShape = RoundedCornerShape(PREVIEW_INFO_CORNER)
+internal val PreviewDeleteControlHeight = 36.dp
 
 internal fun previewDeletePullProgress(distancePx: Float, thresholdPx: Float): Float =
     (distancePx / thresholdPx).coerceIn(0f, 1f)
@@ -601,7 +602,7 @@ internal fun PreviewDeleteControl(
                 }
             },
         ) { (surface, icon, label), constraints ->
-            val height = constraints.constrainHeight(36.dp.roundToPx())
+            val height = constraints.constrainHeight(PreviewDeleteControlHeight.roundToPx())
             val contentConstraints = constraints.copy(minWidth = 0, minHeight = 0, maxHeight = height)
             val iconPlaceable = icon.measure(contentConstraints)
             val collapsedWidth = constraints.constrainWidth(iconPlaceable.width + 2 * 9.dp.roundToPx())

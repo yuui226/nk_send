@@ -65,20 +65,55 @@ internal fun landscapeBurstPreviewLayout(
     return LandscapeBurstPreviewLayout(stackSize, stackTop, toolsTop)
 }
 
-/** Normal preview is centered; crop uses the upper edge and reserves its additional controls. */
+internal fun previewOcclusionIntersectsBand(top: Int, bottom: Int, cutoutTop: Int, cutoutBottom: Int): Boolean =
+    top < cutoutBottom && bottom > cutoutTop
+
+/** Keep the window center; fit within the visible sides and clear the bottom-left metadata. */
+internal fun landscapePreviewPhotoLayout(
+    viewport: Size,
+    image: Size,
+    leftClearance: Float,
+    bottomClearance: Float = viewport.height,
+    centerOffset: Float = 0f,
+    edgeInset: Float = 0f,
+): PreviewPhotoLayout {
+    val width = viewport.width.coerceAtLeast(1f)
+    val left = leftClearance.coerceIn(0f, width - 1f)
+    val centerX = (width / 2f + centerOffset).coerceIn(.5f, width - .5f)
+    val centerY = viewport.height / 2f
+    val imageWidth = image.width.coerceAtLeast(1f)
+    val imageHeight = image.height.coerceAtLeast(1f)
+    val visibleHalfWidth = minOf(centerX, width - centerX)
+    val horizontalFit = (2f * (visibleHalfWidth - edgeInset)).coerceAtLeast(1f) / imageWidth
+    val verticalFit = if (edgeInset > 0f) (viewport.height - 2f * edgeInset).coerceAtLeast(1f) / imageHeight else 1f
+    val visibleScale = minOf(1f, horizontalFit, verticalFit)
+    val scaleBesideMetadata = (2f * (centerX - left) / imageWidth).coerceAtLeast(0f)
+    val scaleAboveMetadata = (2f * (viewport.height - bottomClearance - centerY) / imageHeight).coerceAtLeast(0f)
+    val scale = minOf(visibleScale, maxOf(scaleBesideMetadata, scaleAboveMetadata, 1f / imageWidth))
+    return PreviewPhotoLayout(scale, centerY, centerX)
+}
+
+/** Interpolate between the centered and top-aligned fits as a photo turns. */
 internal fun previewPhotoLayout(viewportHeight: Float, imageHeight: Float, infoBottom: Float,
-    cropTop: Float, cropExtraBottom: Float, progress: Float, cropTopAlignment: Float = 1f): PreviewPhotoLayout {
+    cropTop: Float, cropExtraBottom: Float, progress: Float, cropTopAlignment: Float = 1f,
+    normalExtraBottom: Float = 0f, restingTop: Float? = null, restingTopWeight: Float = 1f): PreviewPhotoLayout {
     val height = viewportHeight.coerceAtLeast(1f)
-    val normalTop = infoBottom.coerceIn(0f, height - 1f)
+    val normalBottom = (height - normalExtraBottom).coerceIn(1f, height)
+    val topWeight = if (restingTop == null) 0f else restingTopWeight.coerceIn(0f, 1f)
+    val normalTop = (infoBottom + ((restingTop ?: infoBottom) - infoBottom) * topWeight)
+        .coerceIn(0f, normalBottom - 1f)
     val cropBottom = (height - cropExtraBottom).coerceAtLeast(1f)
     val top = cropTop.coerceIn(0f, cropBottom - 1f)
-    val normalScale = minOf(1f, (height - normalTop) / imageHeight.coerceAtLeast(1f))
+    val normalScale = minOf(1f, (normalBottom - normalTop) / imageHeight.coerceAtLeast(1f))
     val cropScale = minOf(1f, (cropBottom - top) / imageHeight.coerceAtLeast(1f))
     val p = progress.coerceIn(0f, 1f)
-    val normalCenter = (normalTop + height) / 2f
+    val centeredY = (normalTop + normalBottom) / 2f
+    val topAlignedY = normalTop + imageHeight * normalScale / 2f
+    val normalCenter = centeredY + (topAlignedY - centeredY) * topWeight
     val halfCropHeight = imageHeight * cropScale / 2f
     val upperCenter = top + halfCropHeight
-    val cropCenter = (normalCenter + (upperCenter-normalCenter)*cropTopAlignment.coerceIn(0f, 1f))
+    val cropReferenceCenter = (infoBottom.coerceIn(0f, height - 1f) + height) / 2f
+    val cropCenter = (cropReferenceCenter + (upperCenter-cropReferenceCenter)*cropTopAlignment.coerceIn(0f, 1f))
         .coerceIn(upperCenter, maxOf(upperCenter, cropBottom-halfCropHeight))
     return PreviewPhotoLayout(normalScale + (cropScale-normalScale)*p,
         normalCenter + (cropCenter-normalCenter)*p)

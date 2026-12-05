@@ -39,6 +39,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.core.view.WindowCompat
@@ -71,6 +72,7 @@ internal class PhotoReviewOptions(
     val loadMore: () -> Unit = {},
     val loadMoreFailed: Boolean = false,
     val landscape: Boolean = false,
+    val horizontalCenterOffset: Dp = 0.dp,
     val followLatest: Boolean = false,
     val followRevision: Int = 0,
     val onFollowLatestChanged: (Boolean) -> Unit = {},
@@ -84,27 +86,27 @@ internal fun RemoteReviewSurface(
     rotation: Int,
     modifier: Modifier = Modifier,
     onTapOutside: () -> Unit = {},
-    content: @Composable BoxScope.() -> Unit,
+    content: @Composable BoxScope.(Dp) -> Unit,
 ) {
-    val contentInsets = if (rotation == 0) {
-        Modifier
-    } else {
-        val safe = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
+    val safe = if (rotation != 0) {
+        WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
             .union(portraitSystemBarInsets(isLandscape = false))
             .union(WindowInsets.navigationControls)
             .union(windowControlDisplayInsets())
+    } else null
+    val rotatedInsets = if (safe != null) {
         val density = LocalDensity.current
         val left = with(density) { safe.getLeft(this, LayoutDirection.Ltr).toDp() }
         val top = with(density) { safe.getTop(this).toDp() }
         val right = with(density) { safe.getRight(this, LayoutDirection.Ltr).toDp() }
         val bottom = with(density) { safe.getBottom(this).toDp() }
-        val rotatedInsets = if (rotation == 1) {
+        if (rotation == 1) {
             PaddingValues.Absolute(left = top, top = right, right = bottom, bottom = left)
         } else {
             PaddingValues.Absolute(left = bottom, top = left, right = top, bottom = right)
         }
-        Modifier.padding(rotatedInsets).consumeWindowInsets(safe)
-    }
+    } else PaddingValues.Absolute()
+    val contentInsets = if (safe != null) Modifier.padding(rotatedInsets).consumeWindowInsets(safe) else Modifier
     val view = LocalView.current
     DisposableEffect(view) {
         val window = view.context.findActivity()?.window
@@ -128,7 +130,9 @@ internal fun RemoteReviewSurface(
             val metrics = if (rotation == 0) windowMetrics else {
                 AdaptiveLayoutMetrics(width = maxWidth, height = maxHeight, isLandscape = true)
             }
-            CompositionLocalProvider(LocalAdaptiveLayoutMetrics provides metrics) { content() }
+            CompositionLocalProvider(LocalAdaptiveLayoutMetrics provides metrics) {
+                content(rotatedInsets.horizontalCenterOffset())
+            }
         }
     }
 }
@@ -428,7 +432,7 @@ internal fun RemotePhotoReview(
             rotation = rotation,
             modifier = Modifier.graphicsLayer { alpha = opacity.value },
             onTapOutside = requestClose,
-        ) {
+        ) { horizontalCenterOffset ->
             if (items.isNotEmpty()) {
                 PhotoPreviewOverlay(
                     items = items, initialIndex = 0, anchorRect = null,
@@ -451,6 +455,7 @@ internal fun RemotePhotoReview(
                         },
                         loadMore = loadMore, loadMoreFailed = failed,
                         landscape = landscapeLayout,
+                        horizontalCenterOffset = horizontalCenterOffset,
                         followLatest = followLatest, followRevision = followRevision,
                         onFollowLatestChanged = { enabled ->
                             followLatest = enabled

@@ -535,6 +535,33 @@ class PreviewPhotoDeleteTest {
     }
 
     @Test
+    fun usbUndefinedImageFormatAcceptsNefOnlyAfterLiveIdentityMatches() {
+        val stamp = checkNotNull(original.photoObjectStamp).copy(format = 0x3800)
+        val nef = original.copy(fileName = "A.NEF", photoObjectStamp = stamp)
+        assertNull(previewPhotoDeleteTargetIssue(nef))
+        assertEquals("format-extension-mismatch", previewPhotoDeleteTargetIssue(original.copy(photoObjectStamp = stamp)))
+
+        val result = verifyAndDeleteSinglePreviewObject(
+            nef, stillCurrent = { true },
+            readObject = { handle ->
+                assertEquals(nef.handle, handle)
+                NikonCamera.ObjectInfoResult(nef.copy(), true)
+            },
+            deleteObject = { handle ->
+                assertEquals(nef.handle, handle)
+                PtpConstants.RESPONSE_OK
+            },
+        )
+        assertEquals(PreviewPhotoDeleteResult.Deleted, result)
+        val changed = verifyAndDeleteSinglePreviewObject(
+            nef, stillCurrent = { true },
+            readObject = { NikonCamera.ObjectInfoResult(nef.copy(fileName = "OTHER.NEF"), true) },
+            deleteObject = { error("Must not delete a different file with the same handle and format") },
+        )
+        assertEquals(PreviewPhotoDeleteResult.Changed, changed)
+    }
+
+    @Test
     fun batchBoundaryKeepsBackupCopyWithItsPublishedTwin() {
         val second = secondCardCopy().copy(captureDate = "20261129T152037")
         val other = original.copy(handle = 40, fileName = "B.JPG")

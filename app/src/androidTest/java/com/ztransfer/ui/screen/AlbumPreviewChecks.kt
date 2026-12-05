@@ -9,6 +9,7 @@ import android.util.LruCache
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -33,6 +34,7 @@ internal object AlbumPreviewChecks {
         val original = state.value
         val visible = mutableStateOf(true)
         val effectsEnabled = mutableStateOf(true)
+        val landscape = mutableStateOf(false)
         val dismissed = AtomicInteger()
         val queued = AtomicInteger()
         val files = listOf("JPG", "NEF", "MOV").mapIndexed { index, extension ->
@@ -46,6 +48,7 @@ internal object AlbumPreviewChecks {
         val histogram = activity.getString(R.string.cd_preview_histogram)
         val rotate = activity.getString(R.string.cd_rotate_photo)
         val autoDirection = activity.getString(R.string.remote_review_match_orientation)
+        val queue = activity.getString(R.string.cd_transfer)
         val preferences = activity.getSharedPreferences("ztransfer", android.content.Context.MODE_PRIVATE)
         val autoDirectionKey = "album_preview_match_orientation"
         val previousAutoDirection = if (preferences.contains(autoDirectionKey)) {
@@ -68,7 +71,8 @@ internal object AlbumPreviewChecks {
             while (!condition() && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(40)
             check(condition()) { message }
         }
-        fun bounds(label: String) = Rect().also { checkNotNull(node(label)) { "Missing $label" }.getBoundsInScreen(it) }
+        fun boundsOrNull(label: String) = node(label)?.let { Rect().also(it::getBoundsInScreen) }
+        fun bounds(label: String) = checkNotNull(boundsOrNull(label)) { "Missing $label" }
         fun checkTools(file: NikonCamera.FileInfo, effects: Boolean, cropping: Boolean, imageTools: Boolean) {
             await("Album preview did not settle on ${file.fileName}") {
                 node(file.fileName) != null && (node(effect) != null) == effects &&
@@ -144,6 +148,19 @@ internal object AlbumPreviewChecks {
                 }
             }
         }
+        fun checkToolRows(orientation: String, vararg expectedRows: List<String>) {
+            await("$orientation album controls did not settle into ${expectedRows.size} rows") {
+                val rows = expectedRows.map { it.mapNotNull(::boundsOrNull) }
+                rows.zip(expectedRows).all { (row, expected) ->
+                    row.size == expected.size && row.zipWithNext().all { (left, right) ->
+                        left.centerX() < right.centerX() && kotlin.math.abs(left.centerY() - right.centerY()) <= 2
+                    }
+                } && rows.zipWithNext().all { (upper, lower) ->
+                    upper.last().bottom < lower.last().top &&
+                        kotlin.math.abs(upper.last().centerX() - lower.last().centerX()) <= 2
+                }
+            }
+        }
 
         try {
             instrumentation.runOnMainSync {
@@ -152,22 +169,26 @@ internal object AlbumPreviewChecks {
                 state.value = original.copy(isConnectedToCamera = false)
                 activity.setContent {
                     ZTransferTheme {
-                        if (visible.value) PhotoPreviewOverlay(
-                            items = files.map { PhotoPreviewItem.Photo(it) },
-                            initialIndex = 0, anchorRect = null, cameraViewModel = camera,
-                            hapticsEnabled = false, transfersBusy = false,
-                            initialRotationQuarterTurns = 1,
-                            photoEffectsViewModel = transfer,
-                            photoEffectsEnabled = effectsEnabled.value,
-                            activeProgressFlow = transfer.activeTransferProgress,
-                            onTransfer = { queued.incrementAndGet(); true },
-                            onCropTransfer = { _, _ -> queued.incrementAndGet(); true },
-                            onDismiss = { dismissed.incrementAndGet(); visible.value = false },
-                        )
+                        val metrics = AdaptiveLayoutMetrics(isLandscape = landscape.value)
+                        CompositionLocalProvider(LocalAdaptiveLayoutMetrics provides metrics) {
+                            if (visible.value) PhotoPreviewOverlay(
+                                items = files.map { PhotoPreviewItem.Photo(it) },
+                                initialIndex = 0, anchorRect = null, cameraViewModel = camera,
+                                hapticsEnabled = false, transfersBusy = false,
+                                initialRotationQuarterTurns = 1,
+                                photoEffectsViewModel = transfer,
+                                photoEffectsEnabled = effectsEnabled.value,
+                                activeProgressFlow = transfer.activeTransferProgress,
+                                onTransfer = { queued.incrementAndGet(); true },
+                                onCropTransfer = { _, _ -> queued.incrementAndGet(); true },
+                                onDismiss = { dismissed.incrementAndGet(); visible.value = false },
+                            )
+                        }
                     }
                 }
             }
             checkTools(files[0], effects = true, cropping = true, imageTools = true)
+            checkToolRows("Portrait", listOf(crop, effect, rotate), listOf(histogram, autoDirection, queue))
             val histogramBounds = bounds(histogram)
             val rotateBounds = bounds(rotate)
             val effectBounds = bounds(effect)
@@ -177,6 +198,20 @@ internal object AlbumPreviewChecks {
             instrumentation.runOnMainSync { effectsEnabled.value = true }
             checkTools(files[0], effects = true, cropping = true, imageTools = true)
             check(bounds(effect) == effectBounds) { "Effect button changed position after toggling its master switch" }
+            checkFixedImageTools(histogramBounds, rotateBounds)
+
+            val cropCancel = activity.getString(R.string.crop_cancel)
+            val cropConfirm = activity.getString(R.string.crop_confirm)
+            val normalTools = listOf(effect, crop, histogram, autoDirection, rotate, queue)
+            tapTool(crop)
+            await("Crop controls did not replace the ordinary preview tools") {
+                node(cropCancel) != null && node(cropConfirm) != null && normalTools.none { node(it) != null }
+            }
+            tapTool(cropCancel)
+            await("Ordinary preview tools did not return after cancelling crop") {
+                node(cropCancel) == null && node(cropConfirm) == null && normalTools.all { node(it) != null }
+            }
+            checkTools(files[0], effects = true, cropping = true, imageTools = true)
             checkFixedImageTools(histogramBounds, rotateBounds)
 
             // The derived zoom gate must follow the live viewport: horizontal input pans an
@@ -213,6 +248,9 @@ internal object AlbumPreviewChecks {
             await("Manual rotate did not exit auto orientation and turn the displayed photo") {
                 !preferences.getBoolean(autoDirectionKey, true) && shownPhotoIsPortrait() == true
             }
+
+            instrumentation.runOnMainSync { landscape.value = true }
+            checkToolRows("Landscape", listOf(crop, effect), listOf(histogram, rotate), listOf(autoDirection, queue))
         } finally {
             instrumentation.runOnMainSync {
                 visible.value = false

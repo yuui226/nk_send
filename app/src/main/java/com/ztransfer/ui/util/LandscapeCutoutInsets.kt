@@ -113,7 +113,10 @@ internal fun windowDisplayInsets(): WindowInsets = WindowInsets.displayCutout
 
 @Composable
 internal fun windowControlDisplayInsets(): WindowInsets =
-    windowDisplayInsets().union(LocalWindowDisplayGeometry.current.roundedCorners)
+    windowDisplayInsets().union(windowRoundedCornerInsets())
+
+@Composable
+internal fun windowRoundedCornerInsets(): WindowInsets = LocalWindowDisplayGeometry.current.roundedCorners
 
 @Composable
 internal fun landscapeSideInsets(
