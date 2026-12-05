@@ -1,5 +1,7 @@
 package com.ztransfer.ui.screen
 
+import android.text.Annotation
+import android.text.Spanned
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -61,16 +63,19 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.dp
@@ -196,15 +201,39 @@ internal fun tipLightbulbIconColor(
 
 /** One consistently styled row inside a lightbulb help bubble. */
 internal data class TipBubbleItem(
-    val text: String,
+    val text: CharSequence,
     val label: String? = null,
     val labelColor: Color? = null,
     val emphasized: Boolean = false,
     val questionExplanation: String? = null,
     val questionSuffix: String? = null,
-    val trailingText: String? = null,
     val leading: (@Composable () -> Unit)? = null,
+    val inlineIcon: TipBubbleInlineIcon? = null,
+    val followingSteps: List<TipBubbleItem> = emptyList(),
 )
+
+internal data class TipBubbleInlineIcon(
+    val icon: ImageVector,
+    val description: String,
+    val stepNumber: Int? = null,
+    val tint: Color? = null,
+)
+
+internal fun AnnotatedString.Builder.appendHighlightedText(text: CharSequence, accent: Color) {
+    val offset = length
+    append(text.toString())
+    if (text is Spanned) {
+        for (span in text.getSpans(0, text.length, Annotation::class.java)) {
+            if (span.key == "tip" && span.value == "emphasis") {
+                addStyle(
+                    SpanStyle(color = accent, fontWeight = FontWeight.SemiBold),
+                    offset + text.getSpanStart(span),
+                    offset + text.getSpanEnd(span),
+                )
+            }
+        }
+    }
+}
 
 @Composable
 private fun TipBubbleItemText(
@@ -218,14 +247,23 @@ private fun TipBubbleItemText(
     var explanationVisible by rememberSaveable(item.questionExplanation) {
         mutableStateOf(false)
     }
-    val textWithQuestion = buildAnnotatedString {
+    val inlineIcon = item.inlineIcon
+    val bodyText = buildAnnotatedString {
         if (inlineLabel && !item.label.isNullOrBlank()) {
             withStyle(SpanStyle(color = colors.onBackground, fontWeight = FontWeight.SemiBold)) {
                 append(item.label)
             }
             append("  ")
         }
-        append(item.text)
+        inlineIcon?.stepNumber?.let { stepNumber ->
+            append(stepNumber.toString())
+            append('\u00A0')
+        }
+        if (inlineIcon != null) {
+            appendInlineContent("tip_inline_icon", inlineIcon.description)
+            append('\u00A0')
+        }
+        appendHighlightedText(item.text, colors.accentOrange)
         if (hasQuestion) {
             // Keep the help button attached to the preceding phrase. A regular space lets the
             // inline placeholder wrap onto a line by itself, which looks like a detached control.
@@ -271,11 +309,25 @@ private fun TipBubbleItemText(
     } else {
         emptyMap()
     }
+    val inlineContent = if (inlineIcon == null) {
+        inlineQuestion
+    } else {
+        inlineQuestion + ("tip_inline_icon" to InlineTextContent(
+            placeholder = Placeholder(1.em, 1.em, PlaceholderVerticalAlign.TextCenter),
+        ) {
+            Icon(
+                imageVector = inlineIcon.icon,
+                contentDescription = null,
+                tint = inlineIcon.tint ?: textColor,
+                modifier = Modifier.fillMaxSize(),
+            )
+        })
+    }
 
     Column {
         Text(
-            text = textWithQuestion,
-            inlineContent = inlineQuestion,
+            text = bodyText,
+            inlineContent = inlineContent,
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = fontWeight,
             color = textColor,
@@ -290,16 +342,6 @@ private fun TipBubbleItemText(
                 text = item.questionExplanation.orEmpty(),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
-                modifier = Modifier.padding(top = 8.dp),
-            )
-        }
-
-        item.trailingText?.takeIf { it.isNotBlank() }?.let { trailingText ->
-            Text(
-                text = trailingText,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = fontWeight,
-                color = textColor,
                 modifier = Modifier.padding(top = 8.dp),
             )
         }
@@ -455,23 +497,43 @@ internal fun TipBubbleContent(
     items: List<TipBubbleItem>,
     modifier: Modifier = Modifier,
     bulleted: Boolean = false,
+    subtitle: String? = null,
 ) {
     val colors = AppTheme.colors
     Column(modifier = modifier.padding(18.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                imageVector = Icons.Default.Lightbulb,
-                contentDescription = null,
-                tint = colors.accentOrange,
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                color = colors.onBackground,
-            )
+        Row(
+            modifier = if (subtitle != null) Modifier.fillMaxWidth() else Modifier,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = if (subtitle != null) Modifier.weight(1f) else Modifier,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Lightbulb,
+                    contentDescription = null,
+                    tint = colors.accentOrange,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.onBackground,
+                    modifier = Modifier.semantics { heading() },
+                )
+            }
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
         items.forEachIndexed { index, item ->
             Spacer(Modifier.height(if (index == 0) 10.dp else 12.dp))
@@ -497,26 +559,25 @@ internal fun TipBubbleContent(
                         TipBubbleItemText(item, colors.onSurfaceVariant, null)
                     }
                 }
-            } else if (item.emphasized) {
-                Box(
-                    modifier = Modifier
+            } else {
+                val bodyModifier = if (item.emphasized) {
+                    Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
                         .background(colors.onBackground.copy(alpha = 0.05f))
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                ) {
-                    TipBubbleItemText(
-                        item = item,
-                        textColor = colors.accentBlue,
-                        fontWeight = FontWeight.Medium,
-                    )
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                } else {
+                    Modifier
                 }
-            } else {
-                TipBubbleItemText(
-                    item = item,
-                    textColor = colors.onSurfaceVariant,
-                    fontWeight = null,
-                )
+                Column(modifier = bodyModifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    for (step in listOf(item) + item.followingSteps) {
+                        TipBubbleItemText(
+                            item = step,
+                            textColor = if (item.emphasized) colors.accentBlue else colors.onSurfaceVariant,
+                            fontWeight = if (item.emphasized) FontWeight.Medium else null,
+                        )
+                    }
+                }
             }
         }
     }

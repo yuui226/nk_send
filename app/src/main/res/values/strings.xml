@@ -8,10 +8,10 @@
     <string name="sta_reconnect_attempting">Trying to reconnect</string>
     <string name="sta_connect_action">Connect</string>
     <string name="sta_hotspot_settings_short">Hotspot</string>
-    <string name="sta_reset_pairing">Reset</string>
+    <string name="sta_reset_pairing">Reset pairing</string>
     <string name="sta_reset_pairing_title">Reset STA pairing?</string>
     <string name="sta_paired_camera_count">Paired cameras: %1$d</string>
-    <string name="sta_reset_pairing_message">This app will forget all paired cameras. Recreate the “Connect to computer” profile on each camera, then pair again.</string>
+    <string name="sta_reset_pairing_message">This app will forget all paired cameras. Open the lightbulb guide and follow the “First connection” steps to pair again.</string>
     <string name="sta_status_searching">Searching</string>
     <string name="sta_status_pairing">Pairing</string>
     <string name="sta_status_press_ok">Press OK</string>
@@ -21,13 +21,15 @@
     <string name="sta_camera_check_photos">The card may have no photos.</string>
     <string name="sta_camera_not_found">No compatible camera found. Check the camera network profile and connection.</string>
     <string name="sta_camera_no_media">No photos or videos were returned by the camera. Capture something to the memory card, then try again.</string>
-    <string name="sta_camera_refused_repair">Camera refused the connection. Create a new network profile on the camera and pair again.</string>
+    <string name="sta_camera_refused_repair">Pair the camera again. Tap the light bulb below for instructions.</string>
     <string name="sta_camera_refused_retrying">Camera is not ready yet. Keep it powered on; reconnection will retry automatically.</string>
     <string name="sta_signal_connected">STA camera connected</string>
     <string name="sta_signal_disconnected_reconnect">STA camera disconnected. Tap to reconnect.</string>
     <string name="usb_step_power">Keep the camera powered on</string>
     <string name="usb_step_cable">Connect the camera and phone with a USB cable</string>
     <string name="connection_failed_short">Connection failed</string>
+    <string name="connection_copy_error">Copy error message</string>
+    <string name="connection_error_copied">Error message copied</string>
     <string name="auto_iso">Auto ISO</string>
     <string name="app_name">ZTransfer</string>
     <string name="transfer_channel_name">File transfer</string>
@@ -57,14 +59,20 @@
     <string name="step_phone_wifi">Connect your phone\'s Wi-Fi to the camera\'s hotspot</string>
     <string name="tip_title">A faster way to connect</string>
     <string name="tip_sta_title">STA connection guide</string>
-    <string name="tip_sta_no_mobile_data">Photo transfers do not use mobile data.</string>
+    <string name="tip_sta_no_mobile_data">Transfers/live view use no mobile data</string>
     <string name="tip_sta_first_connection">First connection</string>
+    <string name="tip_sta_reset_title">Reset STA pairing</string>
+    <string name="tip_sta_reset_message">This button clears pairing information. On the camera, press the <annotation tip="emphasis">trash button</annotation> to delete the old network profile, then follow the steps to pair again.</string>
     <string name="tip_sta_quick_start">Quick enable</string>
-    <string name="tip_sta_quick_enable">Place the “Wi-Fi connection” switch first in My Menu. Set a camera button to “Access top item in MY MENU” to enable it quickly.</string>
-    <string name="tip_sta_step_hotspot">1. Phone: start an English-named hotspot (5 GHz recommended</string>
+    <string name="tip_sta_quick_enable">Put <annotation tip="emphasis">Wi-Fi connection</annotation> as the <annotation tip="emphasis">first item</annotation> in <annotation tip="emphasis">My Menu</annotation> and assign <annotation tip="emphasis">Access top item in MY MENU</annotation> to any camera shortcut. Enable Wi-Fi in 2 presses.</string>
+    <string name="tip_sta_step_hotspot">Start a hotspot with an <annotation tip="emphasis">English name</annotation> (<annotation tip="emphasis">5GHz</annotation> recommended</string>
     <string name="tip_sta_network_alternative">) or join an existing Wi-Fi network</string>
-    <string name="tip_sta_hotspot_help">The phone chooses the 5 GHz hotspot channel automatically and may select one the camera does not support. Restart the hotspot where interference is lower, or use 2.4 GHz. Changing only the band does not require pairing again.</string>
-    <string name="tip_sta_steps_after_hotspot">2. On the camera: Setup Menu/Network Menu → Connect to computer → Network settings → Create profile → Search for Wi-Fi network\n3. On the camera, select the same network and enter its password; choose “Obtain automatically” for IP, then wait for setup to complete\n4. Press OK to open the pairing screen\n5. Tap “Connect Camera” in the app\n6. When the camera shows that pairing succeeded, press OK</string>
+    <string name="tip_sta_hotspot_help">Photo transfers are faster on the 5\u00A0GHz band. If the phone automatically selects a channel the camera does not support, the camera cannot find the hotspot. Restart the hotspot elsewhere or switch to 2.4\u00A0GHz. Changing only the band does not require pairing again.</string>
+    <string name="tip_sta_step_camera_profile">Setup Menu/Network Menu → Connect to computer → Network settings → <annotation tip="emphasis">Create profile</annotation> → Search for Wi-Fi network</string>
+    <string name="tip_sta_step_camera_network">Select the same network and enter its password; choose “Obtain automatically” for IP</string>
+    <string name="tip_sta_step_camera_pairing"><annotation tip="emphasis">Press OK</annotation> to open the pairing screen</string>
+    <string name="tip_sta_step_app_connect">Tap “<annotation tip="emphasis">Connect Camera</annotation>”</string>
+    <string name="tip_sta_step_camera_confirm">When pairing succeeds, <annotation tip="emphasis">press OK</annotation></string>
 
     <!-- File list -->
     <string name="loading_file_list">Loading file list…</string>
@@ -523,13 +531,13 @@
         <item quantity="one">Pro · %1$d day left</item>
         <item quantity="other">Pro · %1$d days left</item>
     </plurals>
-    <string name="purchase_renewed">🎉 Renewed · Valid until %1$s</string>
+    <string name="purchase_renewed">Renewed · Valid until %1$s</string>
     <string name="purchase_opening_alipay">Opening Alipay…</string>
     <string name="purchase_waiting">Complete the payment above — activation is automatic once confirmed.</string>
-    <string name="purchase_activated">🎉 Pro unlocked!</string>
+    <string name="purchase_activated">Pro unlocked!</string>
     <string name="purchase_activation_code_label">Your activation code</string>
-    <string name="purchase_activation_code_keep_title">Copy or screenshot your activation code now</string>
-    <string name="purchase_activation_code_keep">You\'ll need it when reinstalling the app or switching devices. You can also view it anytime via "Switch device".</string>
+    <string name="purchase_activation_code_keep_title">Save your activation code now</string>
+    <string name="purchase_activation_code_keep">When <annotation tip="emphasis">reinstalling</annotation> or <annotation tip="emphasis">switching devices</annotation>, <annotation tip="emphasis">enter this activation code</annotation>.\nYou can view your code anytime under <annotation tip="emphasis">Switch device</annotation> in Settings.</string>
     <string name="settings_view_code">Switch device</string>
     <string name="settings_code_hint">Enter this code on the new device to switch — this one reverts to Free. Don\'t misuse it: misuse disables the code.</string>
     <string name="copy_code">Copy</string>
@@ -631,6 +639,7 @@
     <string name="gps_help_multitask">2. Recent apps → Lock</string>
     <string name="gps_help_accuracy_note">With a weak GPS signal, accuracy may drop and altitude may show 0 m; this is normal.</string>
     <string name="gps_permission_required">Allow Bluetooth and location to enable GPS</string>
+    <string name="gps_diagnostics_copied">GPS diagnostics copied. Please send them with your feedback.</string>
     <string name="gps_bluetooth_required">Turn on Bluetooth to enable GPS</string>
     <string name="gps_close_before_connect">Turn off GPS before connecting</string>
     <string name="remote_pc_control_locked">PC control was accepted, but shutter adjustment is still unavailable. Copy the log, then turn the switch off.</string>

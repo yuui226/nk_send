@@ -5,6 +5,7 @@ import com.ztransfer.protocol.probeLegacyVideoTime
 import com.ztransfer.ui.util.navigationControls
 import com.ztransfer.ui.util.navigationControlsPadding
 import com.ztransfer.ui.util.landscapeControlInsets
+import com.ztransfer.ui.util.portraitSystemBarInsets
 import com.ztransfer.ui.util.windowControlDisplayInsets
 import com.ztransfer.util.HistogramMode
 import com.ztransfer.lut.LutFolderRepository
@@ -419,10 +420,9 @@ fun RemoteScreen(
     val orientationSession = remember { RemoteOrientationSession() }
     // 竖屏下软件旋转时，系统顶部/底部 inset 映射为横屏内容的左/右安全边；
     // 原生横屏在监看内容层处理左右安全区，背景仍铺满屏幕。
-    val rotationStatusInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val displayInsets = windowControlDisplayInsets()
     val displayTopInset = displayInsets.asPaddingValues().calculateTopPadding()
-    val rotationLeftInset = maxOf(rotationStatusInset, displayTopInset, 6.dp)
+    val rotationLeftInset = maxOf(metrics.statusBarTop, displayTopInset, 6.dp)
     val rotationRightInset = WindowInsets.navigationControls.union(displayInsets).asPaddingValues().calculateBottomPadding()
     val nativeSafeInsets = landscapeControlInsets().asPaddingValues()
     val nativeLandscapeLeftInset = maxOf(
@@ -3269,7 +3269,7 @@ private fun RemoteContent(
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(
-                    WindowInsets.systemBars.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                    portraitSystemBarInsets(isLandscape = LocalAdaptiveLayoutMetrics.current.isLandscape)
                 )
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             header = {

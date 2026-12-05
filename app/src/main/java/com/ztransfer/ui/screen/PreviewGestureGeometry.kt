@@ -42,7 +42,7 @@ internal fun clampPreviewPan(scale: Float, offset: Offset, image: Size, viewport
         axis(offset.y, image.height * scale, viewport.height, center.y))
 }
 
-internal data class PreviewPhotoLayout(val scale: Float, val centerY: Float)
+internal data class PreviewPhotoLayout(val scale: Float, val centerY: Float, val centerX: Float? = null)
 
 internal data class LandscapeBurstPreviewLayout(val stackSize: Float, val stackTop: Float, val toolsTop: Float) {
     val stackCenterY: Float get() = stackTop + stackSize / 2f

@@ -57,8 +57,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.semantics.invisibleToUser
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
@@ -151,19 +149,21 @@ class MainActivity : ComponentActivity() {
             ) {
                 ZTransferTheme(themeMode = transferState.themeMode, skinPreset = transferState.skinPreset) {
                     ProvideWindowDisplayGeometry {
-                        val orientation = baseConfiguration.orientation
-                        val landscape = orientation == Configuration.ORIENTATION_LANDSCAPE
                         BoxWithConstraints(
                             Modifier
                                 .fillMaxSize()
                                 .background(rememberAppBackgroundBrush())
                                 .clipToBounds(),
                         ) {
+                            val orientation = if (maxWidth > maxHeight) {
+                                Configuration.ORIENTATION_LANDSCAPE
+                            } else {
+                                Configuration.ORIENTATION_PORTRAIT
+                            }
                             val metrics = adaptiveLayoutMetrics(
                                 windowWidth = maxWidth,
                                 windowHeight = maxHeight,
                                 contentInsets = landscapeControlInsets(orientation),
-                                statusBarVisible = !landscape,
                             )
                             CompositionLocalProvider(
                                 LocalAdaptiveLayoutMetrics provides metrics,
@@ -387,27 +387,6 @@ internal fun shouldShowFirstLaunchNotificationHint(
     firstLaunch: Boolean,
     permissionGranted: Boolean
 ): Boolean = sdkInt >= Build.VERSION_CODES.TIRAMISU && firstLaunch && !permissionGranted
-
-/** Shared bottom glass bubble for lightweight, non-blocking action feedback. */
-@Composable
-private fun BottomGlassHint(
-    text: String,
-    modifier: Modifier = Modifier,
-    verticalPadding: Dp = 10.dp,
-) {
-    val colors = AppTheme.colors
-    GlassHintSurface(
-        modifier = modifier.widthIn(max = 340.dp),
-    ) {
-        Text(
-            text = text,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = verticalPadding),
-            textAlign = TextAlign.Center,
-            style = MaterialTheme.typography.labelLarge,
-            color = colors.onBackground,
-        )
-    }
-}
 
 /**
  * 两页共用开始／暂停入口。胶囊常驻组合，只用自身宽度弹簧收起到零，保留计数与完成反馈。

@@ -1,6 +1,10 @@
 package com.ztransfer.ui.screen
 
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.runtime.mutableFloatStateOf
@@ -18,7 +22,10 @@ internal class PreviewViewportState {
 
 internal data class PreviewImagePlacement(val image: Rect,val viewport: Size,val rotation: Float,
     val baseCenter: Offset = Offset(viewport.width/2f, viewport.height/2f),
-    val layoutProgress: Float = 0f) {
+    val layoutProgress: Float = 0f,
+    val baseImage: Rect = image,
+    val cropViewport: Rect? = null,
+) {
     fun content(preview: CropPreview): Rect {
         val c=preview.content
         val bounds=transformCropBounds(CropBounds(c.left.toDouble()/preview.image.width,c.top.toDouble()/preview.image.height,
@@ -26,6 +33,39 @@ internal data class PreviewImagePlacement(val image: Rect,val viewport: Size,val
         return Rect(image.left+bounds.left.toFloat()*image.width,image.top+bounds.top.toFloat()*image.height,
             image.left+bounds.right.toFloat()*image.width,image.top+bounds.bottom.toFloat()*image.height)
     }
+}
+
+internal data class LandscapeCropLayout(val photo: Rect, val tools: Rect)
+
+internal fun landscapeCropLayout(
+    viewport: IntSize,
+    insets: WindowInsets,
+    density: Density,
+    direction: LayoutDirection,
+): LandscapeCropLayout = with(density) {
+    val gap = 12.dp.roundToPx()
+    val left = (insets.getLeft(this, direction) + gap).coerceAtMost((viewport.width - 1).coerceAtLeast(0))
+    val top = (insets.getTop(this) + gap).coerceAtMost((viewport.height - 1).coerceAtLeast(0))
+    val right = (viewport.width - insets.getRight(this, direction) - gap).coerceAtLeast(left + 1)
+    val bottom = (viewport.height - insets.getBottom(this) - gap).coerceAtLeast(top + 1)
+    val width = right - left
+    val toolsWidth = maxOf(width * .38f, minOf(204.dp.toPx(), width * .46f))
+        .coerceAtMost(344.dp.toPx())
+        .toInt().coerceIn(1, width)
+    val split = right - toolsWidth
+    LandscapeCropLayout(
+        photo = Rect(left.toFloat(), top.toFloat(), (split - gap).coerceAtLeast(left + 1).toFloat(), bottom.toFloat()),
+        tools = Rect(split.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat()),
+    )
+}
+
+internal fun landscapeCropPhotoLayout(viewport: Size, image: Size, photoArea: Rect, progress: Float): PreviewPhotoLayout {
+    val fit = minOf(1f, photoArea.width / image.width.coerceAtLeast(1f), photoArea.height / image.height.coerceAtLeast(1f))
+    return PreviewPhotoLayout(
+        scale = 1f + (fit - 1f) * progress,
+        centerY = viewport.height / 2f + (photoArea.center.y - viewport.height / 2f) * progress,
+        centerX = viewport.width / 2f + (photoArea.center.x - viewport.width / 2f) * progress,
+    )
 }
 
 internal data class CropQueueVisual(val bitmap: ImageBitmap,val source: CropRect,val start: Rect,val rotation: Float)

@@ -8,10 +8,10 @@
     <string name="sta_reconnect_attempting">正在嘗試重新連線</string>
     <string name="sta_connect_action">連接相機</string>
     <string name="sta_hotspot_settings_short">熱點設定</string>
-    <string name="sta_reset_pairing">重設</string>
+    <string name="sta_reset_pairing">重設配對</string>
     <string name="sta_reset_pairing_title">重設 STA 配對？</string>
     <string name="sta_paired_camera_count">已配對 %1$d 台相機</string>
-    <string name="sta_reset_pairing_message">將忘記此 App 已配對的所有相機，之後需要在相機中重新建立「連接至電腦」設定檔並重新配對。</string>
+    <string name="sta_reset_pairing_message">將忘記所有已配對的相機。請依照燈泡裡的「首次連線」步驟重新配對。</string>
     <string name="sta_status_searching">正在尋找</string>
     <string name="sta_status_pairing">正在配對</string>
     <string name="sta_status_press_ok">相機按 OK</string>
@@ -21,13 +21,15 @@
     <string name="sta_camera_check_photos">記憶卡內可能沒有相片。</string>
     <string name="sta_camera_not_found">找不到相容相機，請檢查相機的網路設定與連線狀態。</string>
     <string name="sta_camera_no_media">相機記憶卡內未偵測到相片或影片，請先拍攝內容後重試。</string>
-    <string name="sta_camera_refused_repair">相機拒絕連線，請在相機上建立新的網路設定檔並重新配對。</string>
+    <string name="sta_camera_refused_repair">請重新配對相機，詳細步驟請點下方燈泡查看。</string>
     <string name="sta_camera_refused_retrying">相機尚未就緒，請保持開機，稍後將自動重新連線。</string>
     <string name="sta_signal_connected">STA 相機已連線</string>
     <string name="sta_signal_disconnected_reconnect">STA 相機已斷線，點擊重新連線。</string>
     <string name="usb_step_power">相機電源開啟</string>
     <string name="usb_step_cable">使用 USB 資料線連接相機與手機</string>
     <string name="connection_failed_short">連接失敗</string>
+    <string name="connection_copy_error">複製錯誤訊息</string>
+    <string name="connection_error_copied">已複製錯誤訊息</string>
     <string name="auto_iso">自動 ISO</string>
     <string name="app_name">Z傳</string>
     <string name="transfer_channel_name">檔案傳輸</string>
@@ -57,14 +59,20 @@
     <string name="step_phone_wifi">手機 Wi-Fi 連線到相機的熱點</string>
     <string name="tip_title">更快的連線方式</string>
     <string name="tip_sta_title">STA 連線指引</string>
-    <string name="tip_sta_no_mobile_data">傳送照片不消耗行動數據</string>
+    <string name="tip_sta_no_mobile_data">傳圖/監看不消耗行動數據</string>
     <string name="tip_sta_first_connection">首次連線</string>
+    <string name="tip_sta_reset_title">重設 STA 配對</string>
+    <string name="tip_sta_reset_message">按鈕將會清除配對資訊，同時相機需要按<annotation tip="emphasis">垃圾桶按鈕</annotation>刪除舊的網路設定檔，重新依照步驟配對</string>
     <string name="tip_sta_quick_start">快速啟用</string>
-    <string name="tip_sta_quick_enable">將「Wi-Fi 連線」開關放在我的選單首項。相機快捷鍵設為「存取我的選單首項」，即可快速啟用。</string>
-    <string name="tip_sta_step_hotspot">1. 手機：開英文名熱點（建議 5 GHz</string>
+    <string name="tip_sta_quick_enable">將<annotation tip="emphasis">Wi-Fi連線</annotation>放在<annotation tip="emphasis">我的選單</annotation>的<annotation tip="emphasis">第一項</annotation>，任意相機快捷鍵設為<annotation tip="emphasis">存取我的選單首項</annotation>。按兩次鍵即可開啟。</string>
+    <string name="tip_sta_step_hotspot">開<annotation tip="emphasis">英文名</annotation>熱點（建議\u00A0<annotation tip="emphasis">5GHz</annotation></string>
     <string name="tip_sta_network_alternative">）或連現有 Wi-Fi</string>
-    <string name="tip_sta_hotspot_help">5 GHz 熱點的頻道由手機自動選擇，可能選到相機不支援的頻道。可到干擾較少的地方重開熱點，或改用 2.4 GHz。僅切換頻段無需重新配對，可放心修改。</string>
-    <string name="tip_sta_steps_after_hotspot">2. 相機：設定選單/網路選單 → 連接至電腦 → 網路設定 → 建立設定檔 → 搜尋 Wi-Fi 網路\n3. 相機選擇同一網路並輸入密碼，IP 選擇「自動獲得」，等待設定完成\n4. 按 OK 進入「正在配對」畫面\n5. 在 App 中點擊「連接相機」\n6. 相機顯示配對成功後按 OK</string>
+    <string name="tip_sta_hotspot_help">5\u00A0GHz 頻段傳圖更快。手機自動選到相機不支援的頻道時，相機找不到熱點。可換個地方重開熱點，或改用 2.4\u00A0GHz。僅切換頻段無需重新配對。</string>
+    <string name="tip_sta_step_camera_profile">設定選單/網路選單 → 連接至電腦 → 網路設定 → <annotation tip="emphasis">建立設定檔</annotation> → 搜尋 Wi-Fi 網路</string>
+    <string name="tip_sta_step_camera_network">選擇同一網路並輸入密碼，IP 選擇「自動獲得」</string>
+    <string name="tip_sta_step_camera_pairing"><annotation tip="emphasis">按 OK</annotation> 進入「正在配對」畫面</string>
+    <string name="tip_sta_step_app_connect">點擊「<annotation tip="emphasis">連接相機</annotation>」</string>
+    <string name="tip_sta_step_camera_confirm">顯示配對成功後<annotation tip="emphasis">按 OK</annotation></string>
 
     <!-- 檔案清單 -->
     <string name="loading_file_list">正在取得檔案清單…</string>
@@ -517,13 +525,13 @@
     <plurals name="sub_expiring_soon">
         <item quantity="other">高級版剩餘 %1$d 天</item>
     </plurals>
-    <string name="purchase_renewed">🎉 續費成功 · 有效期延長至 %1$s</string>
+    <string name="purchase_renewed">續費成功 · 有效期延長至 %1$s</string>
     <string name="purchase_opening_alipay">正在開啟支付寶…</string>
     <string name="purchase_waiting">在上方頁面完成付款，到帳後自動啟用。</string>
-    <string name="purchase_activated">🎉 恭喜，高級版已解鎖！</string>
+    <string name="purchase_activated">恭喜，高級版已解鎖！</string>
     <string name="purchase_activation_code_label">你的啟用碼</string>
-    <string name="purchase_activation_code_keep_title">請立即複製或截圖保存啟用碼</string>
-    <string name="purchase_activation_code_keep">重新安裝 App 或換機時需要輸入此啟用碼，後續也可點擊「換機」按鈕隨時查看。</string>
+    <string name="purchase_activation_code_keep_title">請立即保存你的啟用碼</string>
+    <string name="purchase_activation_code_keep"><annotation tip="emphasis">重裝</annotation>或<annotation tip="emphasis">換機</annotation>時，<annotation tip="emphasis">需要輸入此啟用碼</annotation>。\n設定裡點「<annotation tip="emphasis">換機</annotation>」可隨時查看。</string>
     <string name="settings_view_code">換機</string>
     <string name="settings_code_hint">在新裝置輸入此啟用碼即可換機，本機會恢復成免費版。請勿濫用，濫用會導致啟用碼失效。</string>
     <string name="copy_code">複製</string>
@@ -624,6 +632,7 @@
     <string name="gps_help_multitask">2. 多工 → 鎖定</string>
     <string name="gps_help_accuracy_note">GPS 訊號較弱時，定位精度會下降，海拔可能顯示 0 公尺，屬於正常現象。</string>
     <string name="gps_permission_required">請允許藍牙和定位權限</string>
+    <string name="gps_diagnostics_copied">已複製GPS功能日誌，請回饋</string>
     <string name="gps_bluetooth_required">請開啟手機藍牙以啟用 GPS</string>
     <string name="gps_close_before_connect">請先關閉 GPS</string>
     <string name="remote_pc_control_locked">相機已接受 PC 控制，但快門仍無可調檔位。請複製日誌回報，再關閉開關。</string>

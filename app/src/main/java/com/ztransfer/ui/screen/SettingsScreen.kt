@@ -2,6 +2,7 @@ package com.ztransfer.ui.screen
 
 import com.ztransfer.ui.util.navigationControls
 import com.ztransfer.ui.util.landscapeControlInsets
+import com.ztransfer.ui.util.layoutStatusBarInsets
 import com.ztransfer.ui.util.windowControlDisplayInsets
 import com.ztransfer.ui.util.windowDisplayInsets
 import com.ztransfer.ui.util.navigationControlsPadding
@@ -250,7 +251,7 @@ internal fun photoEffectsDialogInsets(isLandscape: Boolean): WindowInsets {
     } else {
         windowDisplayInsets().union(WindowInsets.navigationControls)
             .union(WindowInsets(left = 16.dp, top = 20.dp, right = 16.dp, bottom = 20.dp))
-            .union(WindowInsets.statusBars.only(WindowInsetsSides.Top))
+            .union(layoutStatusBarInsets(isLandscape = false))
     }
     val density = LocalDensity.current
     val verticalPadding = maxOf(insets.getTop(density), insets.getBottom(density))
@@ -4150,6 +4151,7 @@ private fun GpsDetailOverflowLayer(
 @Composable
 internal fun GpsConnectionControl(
     hapticsEnabled: Boolean,
+    onDiagnosticsCopied: () -> Unit,
     modifier: Modifier = Modifier,
     onHelpRequested: (Rect?) -> Unit = {},
 ) {
@@ -4181,7 +4183,6 @@ internal fun GpsConnectionControl(
     var detailAnchor by remember { mutableStateOf<Rect?>(null) }
     var hintText by remember { mutableStateOf<String?>(null) }
     val permissionHint = stringResource(R.string.gps_permission_required)
-    val logCopiedHint = stringResource(R.string.code_copied)
     val bluetoothHint = stringResource(R.string.gps_bluetooth_required)
     var gpsHelpAnchorBounds by remember { mutableStateOf<Rect?>(null) }
     val gpsLabel = stringResource(R.string.gps_auto_write)
@@ -4385,14 +4386,13 @@ internal fun GpsConnectionControl(
             modifier = Modifier.fillMaxWidth().onGloballyPositioned { detailAnchor=it.boundsInRoot() },
             onLongClick = {
                 clipboard.setText(AnnotatedString(GpsDiagnostics.snapshot()))
-                showHint(logCopiedHint)
+                onDiagnosticsCopied()
             },
         )
         val density = LocalDensity.current
-        val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val maxAboveHeight = detailAnchor?.let { anchor ->
             val anchorTopDp = with(density) { anchor.top.toDp() }
-            (anchorTopDp - statusBarTopDp - metrics.landscapeTopMargin - 14.dp).coerceAtLeast(120.dp)
+            (anchorTopDp - metrics.statusBarTop - metrics.landscapeTopMargin - 14.dp).coerceAtLeast(120.dp)
         } ?: (metrics.height * 0.55f).coerceAtLeast(120.dp)
         GpsDetailOverflowLayer(
             opensAbove = opensAbove,
@@ -4415,7 +4415,6 @@ internal fun GpsConnectionControl(
                 shape = GPS_PANEL_SHAPE,
                 color = if (opensAbove) colors.surface else colors.glassSurface,
                 border = BorderStroke(1.dp, colors.glassPanelBorder),
-                shadowElevation = if (opensAbove) 10.dp else 0.dp,
             ) {
             Column(
                 modifier = Modifier

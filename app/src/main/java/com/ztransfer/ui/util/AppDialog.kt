@@ -35,7 +35,8 @@ internal fun Window.applyNavigationBarLayout(edgeToEdge: Boolean) {
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val params = attributes
-            val fitTypes = params.fitInsetsTypes and PlatformWindowInsets.Type.navigationBars().inv()
+            val bars = PlatformWindowInsets.Type.statusBars() or PlatformWindowInsets.Type.navigationBars()
+            val fitTypes = params.fitInsetsTypes and bars.inv()
             if (fitTypes != params.fitInsetsTypes) {
                 params.setFitInsetsTypes(fitTypes)
                 attributes = params
@@ -53,10 +54,24 @@ internal fun Window.applyNavigationBarLayout(edgeToEdge: Boolean) {
     }
 }
 
-internal fun Window.applyStatusBarVisibility(orientation: Int) {
+internal fun Window.applyStatusBarVisibility(orientation: Int, decorFitsSystemWindows: Boolean = false) {
     val controller = WindowCompat.getInsetsController(this, decorView)
     val statusBars = WindowInsetsCompat.Type.statusBars()
-    if (orientation == Configuration.ORIENTATION_LANDSCAPE) {
+    val landscape = orientation == Configuration.ORIENTATION_LANDSCAPE
+    if (decorFitsSystemWindows && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        // Floating dialogs keep their platform bounds. Fit portrait status bars by size
+        // even while they are still animating, and release the inset as soon as we rotate.
+        val params = attributes
+        val statusInset = PlatformWindowInsets.Type.statusBars()
+        val fitTypes = if (landscape) params.fitInsetsTypes and statusInset.inv()
+            else params.fitInsetsTypes or statusInset
+        if (fitTypes != params.fitInsetsTypes || !params.isFitInsetsIgnoringVisibility) {
+            params.setFitInsetsTypes(fitTypes)
+            params.setFitInsetsIgnoringVisibility(true)
+            attributes = params
+        }
+    }
+    if (landscape) {
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller.hide(statusBars)
@@ -78,7 +93,7 @@ internal fun AppDialog(
         val window = (LocalView.current.parent as DialogWindowProvider).window
         DisposableEffect(window, orientation, properties.decorFitsSystemWindows) {
             window.applyNavigationBarLayout(edgeToEdge = !properties.decorFitsSystemWindows)
-            window.applyStatusBarVisibility(orientation)
+            window.applyStatusBarVisibility(orientation, properties.decorFitsSystemWindows)
             onDispose { }
         }
         content()

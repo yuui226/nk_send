@@ -3,10 +3,11 @@ package com.ztransfer.ui.screen
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -20,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -32,35 +34,45 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.ztransfer.R
 import com.ztransfer.crop.*
 import com.ztransfer.ui.theme.AppTheme
 
-/** Transparent editing controls inside PhotoPreviewOverlay; no new page or background. */
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+private val BasicCropRatios = listOf(CropRatio.FREE, CropRatio.ORIGINAL, CropRatio.SQUARE)
+private val LandscapeCropRatios = listOf(
+    CropRatio.THREE_TWO, CropRatio.FOUR_THREE, CropRatio.FIVE_FOUR, CropRatio.SIXTEEN_NINE, CropRatio.TWO_ONE,
+)
+private val PortraitCropRatios = listOf(
+    CropRatio.TWO_THREE, CropRatio.THREE_FOUR, CropRatio.FOUR_FIVE, CropRatio.NINE_SIXTEEN, CropRatio.ONE_TWO,
+)
+
+/** Editing controls draw over the preview's existing image texture. */
 @Composable
 internal fun CropEditor(
     preview: CropPreview?,
     failed: Boolean,
-    active: Boolean = true,
+    active: Boolean,
     geometry: CropEditorGeometry?,
     confirming: Boolean,
-    failure: CropPreparationException? = null,
-    bottomClearance: androidx.compose.ui.unit.Dp = 56.dp,
-    placement: PreviewImagePlacement? = null,
-    onImageChanged: (Rect) -> Unit = {},
+    failure: CropPreparationException?,
+    bottomClearance: Dp,
+    landscapeInsets: WindowInsets?,
+    placement: PreviewImagePlacement?,
+    onImageChanged: (Rect) -> Unit,
     onRetry: () -> Unit,
     onCancel: () -> Unit,
+    onConfirm: () -> Unit,
     onFeedback: () -> Unit,
 ) {
-    val colors = AppTheme.colors
-    var touching by remember { mutableStateOf(false) }
-    val gridAlpha by animateFloatAsState(if (touching) .45f else 0f, tween(120), label="cropGrid")
+    BackHandler(enabled = active && !confirming, onBack = onCancel)
     var showPreparing by remember { mutableStateOf(false) }
     LaunchedEffect(preview, failed, active) {
         showPreparing = false
@@ -69,118 +81,237 @@ internal fun CropEditor(
             showPreparing = true
         }
     }
-    BackHandler(enabled = active) { onCancel() }
-    Box(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize(),
-            contentAlignment=Alignment.Center) {
-            if (preview != null && geometry != null) {
-                Canvas(Modifier.fillMaxSize().clipToBounds()
-                    .onSizeChanged {
-                        if (placement!=null) geometry.initialize(placement.viewport,placement.content(preview))
-                        else geometry.resize(Size(it.width.toFloat(),it.height.toFloat()))
-                    }
-                    .pointerInput(geometry, active) {
-                        if (!active) return@pointerInput
-                        awaitEachGesture {
-                            val down=awaitFirstDown(requireUnconsumed=false)
-                            var corner=geometry.cornerAt(down.position,28.dp.toPx())
-                            touching=true
-                            try {
-                                do {
-                                    val event=awaitPointerEvent()
-                                    if (!event.changes.any { it.pressed }) break
-                                    if(event.changes.count { it.pressed }>1) corner=null
-                                    if(corner!=null) geometry.dragCorner(corner,event.calculatePan(),48.dp.toPx())
-                                    else geometry.transform(event.calculateCentroid(),event.calculatePan(),event.calculateZoom())
-                                    onImageChanged(geometry.image)
-                                    event.changes.forEach { it.consume() }
-                                } while(event.changes.any { it.pressed })
-                            } finally { touching=false }
-                        }
-                    }) {
-                    val image=geometry.image
-                    if(image.width<=0) return@Canvas
-                    clipRect {
-                        val frame=geometry.frame
-                        val shade=Path().apply { fillType=PathFillType.EvenOdd; addRect(image.intersect(Rect(Offset.Zero,size))); addRect(frame) }
-                        drawPath(shade,Color.Black.copy(alpha=.58f))
-                        drawRect(Color.White.copy(alpha=.85f),frame.topLeft,frame.size,style=Stroke(1.dp.toPx()))
-                        if(gridAlpha > 0f) for(i in 1..2) {
-                            val x=frame.left+frame.width*i/3
-                            val y=frame.top+frame.height*i/3
-                            drawLine(Color.White.copy(alpha=gridAlpha),Offset(x,frame.top),Offset(x,frame.bottom),.65.dp.toPx())
-                            drawLine(Color.White.copy(alpha=gridAlpha),Offset(frame.left,y),Offset(frame.right,y),.65.dp.toPx())
-                        }
-                        val length=16.dp.toPx()
-                        listOf(frame.topLeft,Offset(frame.right,frame.top),frame.bottomRight,Offset(frame.left,frame.bottom)).forEachIndexed { i,p ->
-                            val dx=if(i==0||i==3) length else -length
-                            val dy=if(i<2) length else -length
-                            drawLine(Color.White,p,p+Offset(dx,0f),3.dp.toPx())
-                            drawLine(Color.White,p,p+Offset(0f,dy),3.dp.toPx())
-                        }
-                    }
-                }
-            } else {
-                Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                    if(showPreparing && !failed) CircularProgressIndicator(Modifier.size(24.dp),color=colors.accentBlue,strokeWidth=2.dp)
-                    if (failed) {
-                    val message = when (failure?.reason) {
-                        CropPreparationException.Reason.ORIENTATION -> R.string.crop_orientation_failed
-                        CropPreparationException.Reason.PREVIEW_READ -> R.string.crop_preview_read_failed
-                        CropPreparationException.Reason.CONNECTION -> R.string.camera_not_connected
-                        null -> R.string.crop_unavailable
-                    }
-                    Text(stringResource(message),textAlign=androidx.compose.ui.text.style.TextAlign.Center,
-                        style=MaterialTheme.typography.bodySmall,color=Color.White)
-                    }
-                    if(failed) IconButton(enabled=active,onClick={onFeedback();onRetry()}) {
-                        Icon(Icons.Default.Refresh,stringResource(R.string.crop_retry),tint=colors.accentBlue)
-                    }
-                }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val density = LocalDensity.current
+        val direction = LocalLayoutDirection.current
+        val viewport = IntSize(constraints.maxWidth, constraints.maxHeight)
+        val landscape = landscapeInsets?.let { landscapeCropLayout(viewport, it, density, direction) }
+        val photoOrigin = landscape?.photo?.topLeft ?: Offset.Zero
+        val onLocalImageChanged: (Rect) -> Unit = { image -> onImageChanged(image.translate(photoOrigin)) }
+        val editPlacement = placement?.takeIf { it.cropViewport == landscape?.photo && it.viewport.width == viewport.width.toFloat() }
+        val editViewport = editPlacement?.let { it.cropViewport?.size ?: it.viewport }
+        val canEdit = active && !confirming && geometry != null && editPlacement != null
+
+        if (active && preview != null && geometry != null && editPlacement != null && editViewport != null) {
+            SideEffect {
+                val image = editPlacement.content(preview).translate(-photoOrigin)
+                if (geometry.updatePlacement(editViewport, image)) onLocalImageChanged(geometry.image)
             }
         }
-        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-            .padding(start=20.dp,end=20.dp,bottom=bottomClearance),
-            verticalArrangement=Arrangement.spacedBy(2.dp)) {
-            val enabled = active && geometry != null && !confirming
-            val selectRatio: (CropRatio) -> Unit = { ratio ->
+        Box(
+            modifier = landscape?.photo?.let { area -> Modifier.align(AbsoluteAlignment.TopLeft).cropArea(area, density) }
+                ?: Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (preview != null && geometry != null && editPlacement != null) {
+                CropGuide(geometry, canEdit, onLocalImageChanged)
+            } else if (showPreparing || failed) {
+                CropPreparationMessage(failed, failure, active, onRetry, onFeedback)
+            }
+        }
+
+        val selectRatio: (CropRatio) -> Unit = { ratio ->
+            if (canEdit && geometry != null) {
                 onFeedback()
-                geometry?.let { it.select(ratio); onImageChanged(it.image) }
-            }
-            listOf(
-                listOf(CropRatio.THREE_TWO, CropRatio.FOUR_THREE, CropRatio.FIVE_FOUR, CropRatio.SIXTEEN_NINE, CropRatio.TWO_ONE),
-                listOf(CropRatio.TWO_THREE, CropRatio.THREE_FOUR, CropRatio.FOUR_FIVE, CropRatio.NINE_SIXTEEN, CropRatio.ONE_TWO),
-            ).forEach { ratios ->
-                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                    ratios.forEach { ratio ->
-                        CropRatioOption(ratio.title,geometry?.ratio==ratio,enabled,Modifier.weight(1f)) { selectRatio(ratio) }
-                    }
-                }
-            }
-            Row(Modifier.fillMaxWidth().height(44.dp),verticalAlignment=Alignment.CenterVertically,
-                horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                Row(Modifier.weight(1f),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                    listOf(CropRatio.FREE,CropRatio.ORIGINAL,CropRatio.SQUARE).forEach { ratio ->
-                        val title=when(ratio) {
-                            CropRatio.FREE -> stringResource(R.string.crop_free)
-                            CropRatio.ORIGINAL -> stringResource(R.string.crop_original)
-                            else -> ratio.title
-                        }
-                        CropRatioOption(title,geometry?.ratio==ratio,enabled,Modifier.weight(1f)) { selectRatio(ratio) }
-                    }
-                }
-                GlassButton(onClick = { onFeedback(); onCancel() }, enabled = active && !confirming,
-                    modifier = Modifier.size(44.dp), shape = CircleShape,
-                    contentPadding = PaddingValues(0.dp),
-                    showOutline = false,
-                    enforceMinimumTouchTarget = false) {
-                    Icon(Icons.Default.Close, stringResource(R.string.crop_cancel),
-                        tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(22.dp))
-                }
-                // The persistent plus/check button is drawn by the preview at this exact slot.
-                Spacer(Modifier.size(44.dp))
+                geometry.select(ratio)
+                onLocalImageChanged(geometry.image)
             }
         }
+        val cancel: () -> Unit = { onFeedback(); onCancel() }
+        if (landscape != null) {
+            LandscapeCropControls(
+                ratio = geometry?.ratio,
+                enabled = canEdit,
+                canCancel = active && !confirming,
+                canConfirm = canEdit && geometry?.hasCrop == true,
+                onSelect = selectRatio,
+                onCancel = cancel,
+                onConfirm = onConfirm,
+                modifier = Modifier.align(AbsoluteAlignment.TopLeft).cropArea(landscape.tools, density),
+            )
+        } else {
+            Column(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .padding(start = 20.dp, end = 20.dp, bottom = bottomClearance),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                CropRatioRow(LandscapeCropRatios, geometry?.ratio, canEdit, onSelect = selectRatio)
+                CropRatioRow(PortraitCropRatios, geometry?.ratio, canEdit, onSelect = selectRatio)
+                Row(
+                    Modifier.fillMaxWidth().height(PreviewActionButtonSize),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(AppContentGutter),
+                ) {
+                    CropRatioRow(BasicCropRatios, geometry?.ratio, canEdit, Modifier.weight(1f), onSelect = selectRatio)
+                    CropActionButton(confirm = false, enabled = active && !confirming, onClick = cancel)
+                    // Portrait keeps its shared queue/confirmation slot in the preview toolbar.
+                    Spacer(Modifier.size(PreviewActionButtonSize))
+                }
+            }
+        }
+    }
+}
+
+private fun Modifier.cropArea(area: Rect, density: androidx.compose.ui.unit.Density): Modifier = with(density) {
+    absoluteOffset { IntOffset(area.left.toInt(), area.top.toInt()) }
+        .size(area.width.toDp(), area.height.toDp())
+}
+
+@Composable
+private fun CropGuide(geometry: CropEditorGeometry, active: Boolean, onImageChanged: (Rect) -> Unit) {
+    var touching by remember { mutableStateOf(false) }
+    val gridAlpha by animateFloatAsState(if (touching) .45f else 0f, tween(120), label = "cropGrid")
+    val updateImage by rememberUpdatedState(onImageChanged)
+    Canvas(
+        Modifier.fillMaxSize().clipToBounds()
+            .pointerInput(geometry, active) {
+                if (!active) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var corner = geometry.cornerAt(down.position, 28.dp.toPx())
+                    touching = true
+                    try {
+                        do {
+                            val event = awaitPointerEvent()
+                            if (!event.changes.any { it.pressed }) break
+                            if (event.changes.count { it.pressed } > 1) corner = null
+                            if (corner != null) geometry.dragCorner(corner, event.calculatePan(), 48.dp.toPx())
+                            else geometry.transform(event.calculateCentroid(), event.calculatePan(), event.calculateZoom())
+                            updateImage(geometry.image)
+                            event.changes.forEach { it.consume() }
+                        } while (event.changes.any { it.pressed })
+                    } finally {
+                        touching = false
+                    }
+                }
+            },
+    ) {
+        val image = geometry.image
+        if (image.width <= 0f) return@Canvas
+        clipRect {
+            val frame = geometry.frame
+            val shade = Path().apply {
+                fillType = PathFillType.EvenOdd
+                addRect(image.intersect(Rect(Offset.Zero, size)))
+                addRect(frame)
+            }
+            drawPath(shade, Color.Black.copy(alpha = .58f))
+            drawRect(Color.White.copy(alpha = .85f), frame.topLeft, frame.size, style = Stroke(1.dp.toPx()))
+            if (gridAlpha > 0f) for (i in 1..2) {
+                val x = frame.left + frame.width * i / 3
+                val y = frame.top + frame.height * i / 3
+                drawLine(Color.White.copy(alpha = gridAlpha), Offset(x, frame.top), Offset(x, frame.bottom), .65.dp.toPx())
+                drawLine(Color.White.copy(alpha = gridAlpha), Offset(frame.left, y), Offset(frame.right, y), .65.dp.toPx())
+            }
+            val length = 16.dp.toPx()
+            listOf(frame.topLeft, Offset(frame.right, frame.top), frame.bottomRight, Offset(frame.left, frame.bottom))
+                .forEachIndexed { index, point ->
+                    val dx = if (index == 0 || index == 3) length else -length
+                    val dy = if (index < 2) length else -length
+                    drawLine(Color.White, point, point + Offset(dx, 0f), 3.dp.toPx())
+                    drawLine(Color.White, point, point + Offset(0f, dy), 3.dp.toPx())
+                }
+        }
+    }
+}
+
+@Composable
+private fun CropPreparationMessage(
+    failed: Boolean, failure: CropPreparationException?, active: Boolean,
+    onRetry: () -> Unit, onFeedback: () -> Unit,
+) {
+    val blue = AppTheme.colors.accentBlue
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (failed) {
+            val message = when (failure?.reason) {
+                CropPreparationException.Reason.ORIENTATION -> R.string.crop_orientation_failed
+                CropPreparationException.Reason.PREVIEW_READ -> R.string.crop_preview_read_failed
+                CropPreparationException.Reason.CONNECTION -> R.string.camera_not_connected
+                null -> R.string.crop_unavailable
+            }
+            Text(stringResource(message), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                style = MaterialTheme.typography.bodySmall, color = Color.White)
+            IconButton(enabled = active, onClick = { onFeedback(); onRetry() }) {
+                Icon(Icons.Default.Refresh, stringResource(R.string.crop_retry), tint = blue)
+            }
+        } else {
+            CircularProgressIndicator(Modifier.size(24.dp), color = blue, strokeWidth = 2.dp)
+        }
+    }
+}
+
+@Composable
+private fun LandscapeCropControls(
+    ratio: CropRatio?,
+    enabled: Boolean,
+    canCancel: Boolean,
+    canConfirm: Boolean,
+    onSelect: (CropRatio) -> Unit,
+    onCancel: () -> Unit,
+    onConfirm: () -> Unit,
+    modifier: Modifier,
+) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val columns = if (maxWidth >= 252.dp) 5 else 3
+            Column(
+                Modifier.fillMaxWidth().align(Alignment.Center).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                CropRatioRow(BasicCropRatios, ratio, enabled, onSelect = onSelect)
+                for (group in listOf(LandscapeCropRatios, PortraitCropRatios)) {
+                    for (row in group.chunked(columns)) {
+                        CropRatioRow(row, ratio, enabled, columns = columns, onSelect = onSelect)
+                    }
+                }
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(AppContentGutter, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CropActionButton(confirm = false, enabled = canCancel, onClick = onCancel)
+            CropActionButton(confirm = true, enabled = canConfirm, onClick = onConfirm)
+        }
+    }
+}
+
+@Composable
+private fun CropRatioRow(
+    ratios: List<CropRatio>, activeRatio: CropRatio?, enabled: Boolean,
+    modifier: Modifier = Modifier, columns: Int = ratios.size, onSelect: (CropRatio) -> Unit,
+) {
+    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (ratio in ratios) {
+            val title = when (ratio) {
+                CropRatio.FREE -> stringResource(R.string.crop_free)
+                CropRatio.ORIGINAL -> stringResource(R.string.crop_original)
+                else -> ratio.title
+            }
+            CropRatioOption(title, activeRatio == ratio, enabled, Modifier.weight(1f)) { onSelect(ratio) }
+        }
+        repeat(columns - ratios.size) { Spacer(Modifier.weight(1f)) }
+    }
+}
+
+@Composable
+private fun CropActionButton(confirm: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    GlassButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.size(PreviewActionButtonSize),
+        shape = CircleShape,
+        contentPadding = PaddingValues(0.dp),
+        showOutline = false,
+        enforceMinimumTouchTarget = false,
+    ) {
+        Icon(
+            if (confirm) Icons.Default.Check else Icons.Default.Close,
+            stringResource(if (confirm) R.string.crop_confirm else R.string.crop_cancel),
+            tint = if (confirm) AppTheme.colors.accentBlue else MaterialTheme.colorScheme.error,
+            modifier = Modifier.size(22.dp),
+        )
     }
 }
 

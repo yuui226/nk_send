@@ -10,22 +10,27 @@ import android.provider.MediaStore
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.CircularProgressIndicator
@@ -53,7 +58,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -65,6 +72,7 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import com.ztransfer.ui.util.AppDialog
+import com.ztransfer.ui.util.landscapeControlInsets
 import com.ztransfer.BuildConfig
 import com.ztransfer.R
 import com.ztransfer.license.LicenseManager
@@ -368,9 +376,28 @@ fun PurchaseDialog(
         onDismissRequest = close,
         properties = DialogProperties(
             dismissOnBackPress = dismissible,
-            dismissOnClickOutside = dismissible
+            dismissOnClickOutside = dismissible,
+            usePlatformDefaultWidth = !activated,
         )
     ) {
+        if (activated) {
+            val newSubExp = remember(activated) { LicenseManager.subExpiresAtSec() }
+            PurchaseSuccessContent(
+                title = if (paidRenew && newSubExp > 0L) {
+                    stringResource(R.string.purchase_renewed, formatSubDate(newSubExp))
+                } else {
+                    stringResource(R.string.purchase_activated)
+                },
+                activationCode = code ?: LicenseManager.purchasedCode(),
+                copied = copied,
+                onCopy = { codeToCopy ->
+                    clipboard.setText(AnnotatedString(codeToCopy))
+                    copied = true
+                },
+                onCelebrate = onCelebrate,
+            )
+            return@AppDialog
+        }
         Surface(
             color = colors.glassSurfaceHeavy,
             shape = RoundedCornerShape(28.dp),
@@ -388,96 +415,72 @@ fun PurchaseDialog(
                         .verticalScroll(rememberScrollState())
                         .padding(20.dp)
                 ) {
-                    // ---- 头部:左边说清"多少钱、付完怎么做",右边叉号退出 ----
-                    // 钱已经付完就撤掉金额:那时这里是庆祝页,只该说"解锁了",再挂个价签是提醒他刚花了钱。
-                    if (!activated) {
-                        Row(verticalAlignment = Alignment.Top) {
-                            Column(Modifier.weight(1f)) {
-                                if (qr != null && code == null) {
-                                    if (orderPriceFen > 0) {
-                                        Text(
-                                            if (paidProduct == LicenseManager.ProductId.ANNUAL) {
-                                                stringResource(
-                                                    R.string.purchase_locked_annual,
-                                                    LicenseManager.formatPrice(orderPriceFen),
-                                                    pricing.annual.periodDays,
-                                                )
-                                            } else {
-                                                stringResource(
-                                                    R.string.purchase_locked_lifetime,
-                                                    LicenseManager.formatPrice(orderPriceFen),
-                                                )
-                                            },
-                                            style = MaterialTheme.typography.titleLarge,
-                                            fontSize = 20.sp,
-                                            lineHeight = 26.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            // 与解锁弹窗的定价同一个金色:同一笔钱,视觉接得上
-                                            color = colors.accentYellow
-                                        )
-                                        Spacer(Modifier.height(4.dp))
-                                    }
+                    // 付款页头部保留价格、支付说明和关闭入口。
+                    Row(verticalAlignment = Alignment.Top) {
+                        Column(Modifier.weight(1f)) {
+                            if (qr != null && code == null) {
+                                if (orderPriceFen > 0) {
                                     Text(
-                                        stringResource(R.string.purchase_wechat_title),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontSize = 14.sp,
-                                        lineHeight = 20.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = colors.onSurfaceVariant
+                                        if (paidProduct == LicenseManager.ProductId.ANNUAL) {
+                                            stringResource(
+                                                R.string.purchase_locked_annual,
+                                                LicenseManager.formatPrice(orderPriceFen),
+                                                pricing.annual.periodDays,
+                                            )
+                                        } else {
+                                            stringResource(
+                                                R.string.purchase_locked_lifetime,
+                                                LicenseManager.formatPrice(orderPriceFen),
+                                            )
+                                        },
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontSize = 20.sp,
+                                        lineHeight = 26.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        // 与解锁弹窗的定价同一个金色:同一笔钱,视觉接得上
+                                        color = colors.accentYellow
                                     )
+                                    Spacer(Modifier.height(4.dp))
                                 }
-                            }
-                            IconButton(onClick = close, modifier = Modifier.size(32.dp)) {
-                                Icon(
-                                    Icons.Default.Close,
-                                    contentDescription = stringResource(R.string.cd_close),
-                                    tint = colors.onSurfaceVariant
+                                Text(
+                                    stringResource(R.string.purchase_wechat_title),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontSize = 14.sp,
+                                    lineHeight = 20.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = colors.onSurfaceVariant
                                 )
                             }
+                        }
+                        IconButton(onClick = close, modifier = Modifier.size(32.dp)) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = stringResource(R.string.cd_close),
+                                tint = colors.onSurfaceVariant
+                            )
                         }
                     }
 
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .padding(top = if (activated) 0.dp else 4.dp),
+                            .padding(top = 4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         when {
-                            // ---- 到账并激活成功：交付激活码，同时保留短暂的自动激活中间态。 ----
-                            activated || code != null -> {
-                                if (activated) {
-                                    val newSubExp = remember(activated) { LicenseManager.subExpiresAtSec() }
-                                    val activationCode = code ?: LicenseManager.purchasedCode()
-                                    PurchaseSuccessContent(
-                                        title = if (paidRenew && newSubExp > 0L) {
-                                            stringResource(R.string.purchase_renewed, formatSubDate(newSubExp))
-                                        } else {
-                                            stringResource(R.string.purchase_activated)
-                                        },
-                                        activationCode = activationCode,
-                                        copied = copied,
-                                        onCopy = { codeToCopy ->
-                                            clipboard.setText(AnnotatedString(codeToCopy))
-                                            copied = true
-                                        },
-                                        onCelebrate = onCelebrate,
-                                    )
-                                } else {
-                                    // 正常自动激活或网络切换重试期间只显示稳定的处理中状态，
-                                    // 不先闪激活码再立刻切到“已恢复/已解锁”。
-                                    CircularProgressIndicator(
-                                        color = colors.accentYellow,
-                                        modifier = Modifier.size(38.dp),
-                                        strokeWidth = 3.dp,
-                                    )
-                                    Spacer(Modifier.height(10.dp))
-                                    Text(
-                                        stringResource(R.string.activating),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.onSurfaceVariant,
-                                    )
-                                }
+                            // 到账后等待自动激活，证书生效后再显示成功页。
+                            code != null -> {
+                                CircularProgressIndicator(
+                                    color = colors.accentYellow,
+                                    modifier = Modifier.size(38.dp),
+                                    strokeWidth = 3.dp,
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    stringResource(R.string.activating),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant,
+                                )
                             }
 
                             // ---- 出错(多为没外网):说明 + 重试 ----
@@ -677,9 +680,7 @@ fun PurchaseDialog(
     }
 }
 
-/**
- * 购买/激活成功页主体内容，供真实购买流程与 Debug 视觉预览共用。
- */
+/** Shared success panel for purchases, renewals and the settings preview. */
 @Composable
 private fun PurchaseSuccessContent(
     title: String,
@@ -689,139 +690,162 @@ private fun PurchaseSuccessContent(
     onCelebrate: () -> Unit,
 ) {
     val colors = AppTheme.colors
-    Box(
+    val landscape = LocalAdaptiveLayoutMetrics.current.isLandscape
+    BoxWithConstraints(
+        modifier = Modifier.widthIn(max = 444.dp).fillMaxWidth()
+            .windowInsetsPadding(landscapeControlInsets())
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .size(64.dp)
-            .clip(androidx.compose.foundation.shape.CircleShape)
-            .background(
-                Brush.radialGradient(
-                    listOf(
-                        colors.statusConnected.copy(alpha = 0.22f),
-                        colors.accentYellow.copy(alpha = 0.08f),
-                    )
-                )
-            ),
     ) {
-        Icon(
-            imageVector = Icons.Default.CheckCircle,
-            contentDescription = null,
-            tint = colors.statusConnected,
-            modifier = Modifier.size(44.dp)
-        )
-    }
-    Spacer(Modifier.height(10.dp))
-    Text(
-        title,
-        style = MaterialTheme.typography.titleMedium,
-        fontWeight = FontWeight.Bold,
-        color = colors.statusConnected,
-        textAlign = TextAlign.Center
-    )
-    if (activationCode != null) {
-        Spacer(Modifier.height(14.dp))
-        val keepShape = RoundedCornerShape(14.dp)
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(keepShape)
-                .background(colors.accentOrange.copy(alpha = 0.12f))
-                .border(1.dp, colors.accentOrange.copy(alpha = 0.38f), keepShape)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+        val compact = landscape || maxHeight < 380.dp
+        val spacing = if (compact) 10.dp else 14.dp
+        Surface(
+            color = colors.glassSurfaceHeavy,
+            shape = RoundedCornerShape(28.dp),
+            modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth(),
         ) {
-            Text(
-                stringResource(R.string.purchase_activation_code_keep_title),
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Bold,
-                color = colors.accentOrange,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                stringResource(R.string.purchase_activation_code_keep),
-                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
-                color = colors.accentOrange,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            Box {
+                Box(
+                    Modifier.matchParentSize()
+                        .background(Brush.verticalGradient(listOf(colors.glassSheen, Color.Transparent))),
+                )
+                Column(Modifier.padding(horizontal = 14.dp, vertical = spacing)) {
+                    // Keep completion visible when very short windows or accessibility fonts need scrolling.
+                    Column(
+                        modifier = Modifier.weight(1f, fill = false).fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(spacing),
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "🎉",
+                                fontSize = 36.sp,
+                                lineHeight = 40.sp,
+                                modifier = Modifier.clearAndSetSemantics {},
+                            )
+                            Text(
+                                title,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.onBackground,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                        if (activationCode != null) {
+                            PurchaseActivationCode(activationCode, copied, onCopy)
+                            PurchaseActivationInstructions()
+                        }
+                    }
+                    Spacer(Modifier.height(spacing))
+                    GlassButton(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        panel = true,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                        onClick = onCelebrate,
+                    ) {
+                        Text(
+                            stringResource(
+                                if (activationCode != null) R.string.purchase_saved_and_done else R.string.purchase_done,
+                            ),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.accentBlue,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
         }
-        Spacer(Modifier.height(14.dp))
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PurchaseActivationCode(
+    code: String,
+    copied: Boolean,
+    onCopy: (String) -> Unit,
+) {
+    val colors = AppTheme.colors
+    Column(
+        Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         Text(
-            stringResource(R.string.purchase_activation_code_label),
-            style = MaterialTheme.typography.labelMedium,
-            color = colors.onSurfaceVariant,
-            modifier = Modifier.fillMaxWidth()
+            stringResource(R.string.purchase_activation_code_keep_title),
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = colors.onBackground,
+            textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(7.dp))
-        val cardShape = RoundedCornerShape(14.dp)
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(cardShape)
-                .background(colors.onBackground.copy(alpha = 0.04f))
-                .border(1.dp, colors.glassPanelBorder, cardShape)
-                .padding(
-                    start = 16.dp,
-                    end = 10.dp,
-                    top = 10.dp,
-                    bottom = 10.dp
-                )
+        val shape = RoundedCornerShape(14.dp)
+        val controlHeight = 50.dp
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                activationCode,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace,
-                letterSpacing = 1.sp,
-                color = colors.onBackground,
-                modifier = Modifier.weight(1f)
-            )
-            GlassButton(
-                onClick = { onCopy(activationCode) },
-                shape = RoundedCornerShape(12.dp),
-                panel = true,
-                contentPadding = PaddingValues(
-                    horizontal = 16.dp,
-                    vertical = 8.dp
-                )
+            Box(
+                modifier = Modifier.align(Alignment.CenterVertically)
+                    .heightIn(min = controlHeight)
+                    .background(colors.onBackground.copy(alpha = 0.045f), shape)
+                    .border(1.dp, colors.glassPanelBorder, shape)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    stringResource(
-                        if (copied) R.string.code_copied
-                        else R.string.copy_code
-                    ),
-                    style = MaterialTheme.typography.labelLarge,
+                    code,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontSize = 24.sp,
+                    lineHeight = 28.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    letterSpacing = 0.4.sp,
+                    color = colors.onBackground,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            GlassButton(
+                onClick = { onCopy(code) },
+                modifier = Modifier.align(Alignment.CenterVertically)
+                    .widthIn(min = 84.dp).heightIn(min = controlHeight),
+                shape = shape,
+                panel = true,
+                surfaceColor = colors.accentBlue,
+                showSheen = false,
+                showOutline = false,
+                preserveContentColors = true,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    stringResource(if (copied) R.string.code_copied else R.string.copy_code),
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (copied) {
-                        colors.statusConnected
-                    } else {
-                        colors.accentBlue
-                    }
+                    color = colors.onAccent,
+                    textAlign = TextAlign.Center,
                 )
             }
         }
     }
-    Spacer(Modifier.height(20.dp))
-    GlassButton(
+}
+
+@Composable
+private fun PurchaseActivationInstructions() {
+    val colors = AppTheme.colors
+    val instructions = LocalContext.current.resources.getText(R.string.purchase_activation_code_keep)
+    Text(
+        text = buildAnnotatedString { appendHighlightedText(instructions, colors.accentBlue) },
+        style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
+        color = colors.onSurfaceVariant,
+        textAlign = TextAlign.Center,
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        panel = true,
-        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
-        onClick = onCelebrate
-    ) {
-        Text(
-            stringResource(
-                if (activationCode != null) R.string.purchase_saved_and_done
-                else R.string.purchase_done
-            ),
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Bold,
-            color = colors.accentBlue
-        )
-    }
+    )
 }
 
 /**
@@ -833,7 +857,6 @@ internal fun PurchaseSuccessPreviewDialog(
     onCelebrate: () -> Unit,
     previewCode: String = "ZT-DEMO-8888",
 ) {
-    val colors = AppTheme.colors
     val clipboard = LocalClipboardManager.current
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) {
@@ -844,40 +867,17 @@ internal fun PurchaseSuccessPreviewDialog(
     }
     AppDialog(
         onDismissRequest = onCelebrate,
-        properties = DialogProperties(
-            dismissOnBackPress = true,
-            dismissOnClickOutside = true,
-        )
+        properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Surface(
-            color = colors.glassSurfaceHeavy,
-            shape = RoundedCornerShape(28.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Box {
-                Box(
-                    Modifier
-                        .matchParentSize()
-                        .background(Brush.verticalGradient(listOf(colors.glassSheen, Color.Transparent)))
-                )
-                Column(
-                    Modifier
-                        .verticalScroll(rememberScrollState())
-                        .padding(20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    PurchaseSuccessContent(
-                        title = stringResource(R.string.purchase_activated),
-                        activationCode = previewCode,
-                        copied = copied,
-                        onCopy = { codeToCopy ->
-                            clipboard.setText(AnnotatedString(codeToCopy))
-                            copied = true
-                        },
-                        onCelebrate = onCelebrate,
-                    )
-                }
-            }
-        }
+        PurchaseSuccessContent(
+            title = stringResource(R.string.purchase_activated),
+            activationCode = previewCode,
+            copied = copied,
+            onCopy = { codeToCopy ->
+                clipboard.setText(AnnotatedString(codeToCopy))
+                copied = true
+            },
+            onCelebrate = onCelebrate,
+        )
     }
 }

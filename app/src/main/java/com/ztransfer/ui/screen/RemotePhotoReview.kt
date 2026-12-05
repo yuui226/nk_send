@@ -51,6 +51,7 @@ import com.ztransfer.ui.theme.LocalButtonTexturePalette
 import com.ztransfer.ui.theme.SkinPreset
 import com.ztransfer.ui.util.navigationControls
 import com.ztransfer.ui.util.navigationControlsPadding
+import com.ztransfer.ui.util.portraitSystemBarInsets
 import com.ztransfer.ui.util.windowControlDisplayInsets
 import com.ztransfer.viewmodel.CameraViewModel
 import com.ztransfer.viewmodel.RemoteReviewCatalog
@@ -88,7 +89,10 @@ internal fun RemoteReviewSurface(
     val contentInsets = if (rotation == 0) {
         Modifier
     } else {
-        val safe = WindowInsets.safeDrawing.union(WindowInsets.navigationControls).union(windowControlDisplayInsets())
+        val safe = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
+            .union(portraitSystemBarInsets(isLandscape = false))
+            .union(WindowInsets.navigationControls)
+            .union(windowControlDisplayInsets())
         val density = LocalDensity.current
         val left = with(density) { safe.getLeft(this, LayoutDirection.Ltr).toDp() }
         val top = with(density) { safe.getTop(this).toDp() }

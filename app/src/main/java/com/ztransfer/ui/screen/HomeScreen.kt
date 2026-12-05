@@ -25,6 +25,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -53,9 +54,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
@@ -70,21 +73,25 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ztransfer.ui.util.navigationControls
 import com.ztransfer.ui.util.landscapeControlInsets
+import com.ztransfer.ui.util.portraitSystemBarInsets
 import com.ztransfer.ui.util.windowControlDisplayInsets
 import com.ztransfer.ui.util.navigationControlsPadding
 import com.ztransfer.ui.util.AppDialog
@@ -215,6 +222,23 @@ fun HomeScreen(
     val liveTipsButtonBounds = remember { LayoutBoundsHolder() }
     var tipsPopupAnchor by remember { mutableStateOf<Rect?>(null) }
     var gpsHelpPopupAnchor by remember { mutableStateOf<Rect?>(null) }
+    var connectionNotice by remember { mutableIntStateOf(R.string.gps_diagnostics_copied) }
+    var connectionNoticeSequence by remember { mutableIntStateOf(0) }
+    fun showConnectionNotice(message: Int) {
+        connectionNotice = message
+        connectionNoticeSequence++
+    }
+    val clipboard = LocalClipboardManager.current
+    val copyConnectionError: (String) -> Unit = { text ->
+        clipboard.setText(AnnotatedString(text))
+        showConnectionNotice(R.string.connection_error_copied)
+    }
+    LaunchedEffect(connectionNoticeSequence) {
+        if (connectionNoticeSequence > 0) {
+            delay(2_400)
+            connectionNoticeSequence = 0
+        }
+    }
     var showStaResetDialog by remember { mutableStateOf(false) }
 
     val colors = AppTheme.colors
@@ -347,17 +371,20 @@ fun HomeScreen(
         WifiConnectionStatus.NOT_FOUND -> ConnectionCardFeedback(
             title = stringResource(R.string.wifi_camera_not_found),
             body = stringResource(R.string.wifi_connect_camera),
-            accent = colors.accentOrange
+            accent = colors.accentOrange,
+            copyable = true,
         )
         WifiConnectionStatus.REFUSED -> ConnectionCardFeedback(
             title = stringResource(R.string.wifi_camera_refused),
             body = stringResource(R.string.wifi_check_camera_connection),
-            accent = colors.accentOrange
+            accent = colors.accentOrange,
+            copyable = true,
         )
         WifiConnectionStatus.FAILED -> ConnectionCardFeedback(
             title = stringResource(R.string.wifi_camera_connection_failed),
             body = stringResource(R.string.wifi_restart_camera),
-            accent = colors.accentOrange
+            accent = colors.accentOrange,
+            copyable = true,
         )
         WifiConnectionStatus.RECONNECTING -> ConnectionCardFeedback(
             title = stringResource(R.string.wifi_connection_interrupted),
@@ -424,9 +451,19 @@ fun HomeScreen(
     val staConnectButtonLabels = StaConnectButtonState.entries.map { buttonState ->
         stringResource(buttonState.labelRes)
     }
-    val staConnectButtonTextStyle = MaterialTheme.typography.labelLarge.copy(
+    val cardTypography = MaterialTheme.typography
+    val staConnectButtonTextStyle = cardTypography.labelLarge.copy(
         fontWeight = FontWeight.SemiBold,
     )
+    val connectionDensity = LocalDensity.current
+    val connectionBodyLineHeight = cardTypography.bodySmall.lineHeight
+    val textLineScale = with(connectionDensity) {
+        connectionBodyLineHeight.toDp() / connectionBodyLineHeight.value.dp
+    }
+    val staConnectLabelHeight = with(connectionDensity) { staConnectButtonTextStyle.lineHeight.toDp() }
+    val staConnectButtonHeight = maxOf(42.dp, staConnectLabelHeight + 16.dp)
+    val wifiSettingsLabelHeight = with(connectionDensity) { cardTypography.labelSmall.lineHeight.toDp() }
+    val wifiSettingsButtonHeight = maxOf(AppToolbarButtonHeight, wifiSettingsLabelHeight + 12.dp)
     val staFeedback = if (
         state.wirelessMode == WirelessMode.STA &&
         state.staConnectionStatus == StaConnectionStatus.FAILED
@@ -435,7 +472,7 @@ fun HomeScreen(
             title = stringResource(R.string.connection_failed_short),
             body = state.staConnectionError ?: stringResource(R.string.sta_camera_not_found),
             accent = colors.statusError,
-            multiline = true,
+            copyable = true,
         )
     } else null
     LaunchedEffect(
@@ -474,12 +511,13 @@ fun HomeScreen(
         else -> null
     }
     val configuration = LocalConfiguration.current
-    val landscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val homeSideInsets = landscapeControlInsets(configuration.orientation)
+    val landscape = LocalAdaptiveLayoutMetrics.current.isLandscape
+    val layoutOrientation = if (landscape) Configuration.ORIENTATION_LANDSCAPE else Configuration.ORIENTATION_PORTRAIT
+    val homeSideInsets = landscapeControlInsets(layoutOrientation)
     val connectionInsets = if (landscape) {
         homeSideInsets.union(windowControlDisplayInsets().only(WindowInsetsSides.Top))
     } else {
-        WindowInsets.systemBars.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+        portraitSystemBarInsets(isLandscape = false)
     }
     Box(modifier = Modifier.fillMaxSize()) {
         // ---------- 连接内容区：顶部功能按钮仍由下面原有顶栏独立覆盖，本区只负责双卡 ----------
@@ -491,22 +529,25 @@ fun HomeScreen(
             val metrics = LocalAdaptiveLayoutMetrics.current
             val navigationBottom = WindowInsets.navigationControls.asPaddingValues().calculateBottomPadding()
             val isEnglish = configuration.locales[0].language == "en"
-            // 提示只占用卡片内部留白，不改变卡片外形，避免识别结果出现时整页跳动。
-            // 英文步骤换行更多，单独为其保留额外高度；中文与繁中保持紧凑卡片。
-            val baseCardHeight = if (isEnglish) 324.dp else 296.dp
-            // 只有横屏且短边/可用高度不足（手机横屏、矮分屏）时，才把照片效果按钮移到右下角；
-            // 平板横屏等短边 >= 500dp 且纵向空间充裕的窗口，保持常规居中双卡 + 底部横向按钮。
-            val sideEffectsEntry = metrics.isLandscape &&
-                (metrics.isCompactHeightLandscape ||
-                    maxHeight - navigationBottom < baseCardHeight + 56.dp + 62.dp + 16.dp)
-            val sideEffectsButtonWidth = if (isEnglish) 60.dp else 44.dp
-            val sideEffectsButtonEndPadding = if (landscape) 0.dp else 16.dp
-            val sideEffectsButtonBottomPadding = 14.dp
+            val cardSpacing = 12.dp
             val horizontalPadding = when {
                 landscape -> 0.dp
                 maxWidth < 360.dp -> 14.dp
                 else -> 20.dp
             }
+            val regularRowWidth = minOf(maxWidth - horizontalPadding * 2, metrics.connectionCardsMaxWidth)
+            val regularCardHeight = connectionCardHeight(
+                maxHeight, (regularRowWidth - cardSpacing) / 2, maxHeight, compactLandscape = false,
+                textLineScale = textLineScale,
+            )
+            // 只有横屏且短边/可用高度不足（手机横屏、矮分屏）时，才把照片效果按钮移到右下角；
+            // 平板横屏等短边 >= 500dp 且纵向空间充裕的窗口，保持常规居中双卡 + 底部横向按钮。
+            val sideEffectsEntry = metrics.isLandscape &&
+                (metrics.isCompactHeightLandscape ||
+                    maxHeight - navigationBottom < regularCardHeight + 56.dp + 62.dp + 16.dp)
+            val sideEffectsButtonWidth = if (isEnglish) 60.dp else 44.dp
+            val sideEffectsButtonEndPadding = if (landscape) 0.dp else 16.dp
+            val sideEffectsButtonBottomPadding = 14.dp
             val landscapeCardsMaxWidth = 480.dp
             // 宽屏手机横屏下，居中卡片左右均不与左上设置按钮或右下照片效果按钮重叠，
             // 可彻底释放顶部与底部空间给连接卡片与 GPS。
@@ -527,19 +568,19 @@ fun HomeScreen(
             } else {
                 62.dp + navigationBottom
             }
-            val cardSpacing = 12.dp
+            val contentEnd = sideEntrySpace.takeIf { it > 0.dp } ?: horizontalPadding
+            val maxCardsWidth = if (sideEffectsEntry) landscapeCardsMaxWidth else metrics.connectionCardsMaxWidth
+            val rowWidth = minOf(maxWidth - horizontalPadding - contentEnd, maxCardsWidth)
+            val availableCardHeight = maxHeight - toolbarHeight - bottomReserved
             val gpsSpacing = 10.dp
             // The GPS control is a standalone wheel (no extra card frame/padding).
             // Reserve its exact collapsed height so USB + GPS matches the Wi-Fi card.
             val gpsCollapsedHeight = 50.dp
-            val cardHeight = if (sideEffectsEntry) {
-                (maxHeight - toolbarHeight - bottomReserved).coerceIn(220.dp, baseCardHeight)
-            } else {
-                baseCardHeight
-            }
-            val usbCardHeight = (cardHeight - gpsSpacing - gpsCollapsedHeight).coerceAtLeast(
-                if (sideEffectsEntry) 160.dp else 180.dp
+            val cardHeight = connectionCardHeight(
+                maxHeight, (rowWidth - cardSpacing) / 2, availableCardHeight, compactLandscape = sideEffectsEntry,
+                textLineScale = textLineScale,
             )
+            val usbCardHeight = (cardHeight - gpsSpacing - gpsCollapsedHeight).coerceAtLeast(0.dp)
             // Keep one proportional rule for every screen size; the available room itself
             // naturally shrinks on compact displays, so a separate compact branch is unnecessary.
             val spacerWeight = 0.28f
@@ -584,7 +625,7 @@ fun HomeScreen(
                     .fillMaxSize()
                     .padding(
                         start = horizontalPadding,
-                        end = if (sideEntrySpace > 0.dp) sideEntrySpace else horizontalPadding,
+                        end = contentEnd,
                     ),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -595,7 +636,7 @@ fun HomeScreen(
 
                 Row(
                     modifier = Modifier
-                        .widthIn(max = if (sideEffectsEntry) landscapeCardsMaxWidth else metrics.connectionCardsMaxWidth)
+                        .widthIn(max = maxCardsWidth)
                         .fillMaxWidth()
                         .offset(y = -connectionSceneLift)
                         .heightIn(min = cardHeight),
@@ -630,6 +671,7 @@ fun HomeScreen(
                             error = usbError?.takeIf {
                                 selectedConnection == CameraConnectionType.USB
                             },
+                            onCopyError = copyConnectionError,
                             goldBurst = playPremiumConnectionCelebration,
                             dimmed = gpsBlocksConnection,
                             onCardClick = if (gpsBlocksConnection) ::showGpsConnectionBlockedHint else null,
@@ -656,6 +698,7 @@ fun HomeScreen(
                         ) {
                             GpsConnectionControl(
                                 hapticsEnabled = transferState.hapticsEnabled,
+                                onDiagnosticsCopied = { showConnectionNotice(R.string.gps_diagnostics_copied) },
                                 modifier = Modifier.fillMaxWidth(),
                                 onHelpRequested = { gpsHelpPopupAnchor = it },
                             )
@@ -718,6 +761,7 @@ fun HomeScreen(
                             staFeedback
                         },
                         feedbackFollowsModeSelector = true,
+                        onCopyError = copyConnectionError,
                         footer = {
                             if (state.wirelessMode == WirelessMode.AP) {
                                 Row(
@@ -750,7 +794,7 @@ fun HomeScreen(
                                         textureSeed = WIFI_SETTINGS_BUTTON_TEXTURE_SEED,
                                         modifier = Modifier
                                             .weight(1f)
-                                            .height(AppToolbarButtonHeight)
+                                            .height(wifiSettingsButtonHeight)
                                     ) {
                                         Text(
                                             stringResource(R.string.open_wifi_settings),
@@ -836,7 +880,7 @@ fun HomeScreen(
                                     textureSeed = WIFI_SETTINGS_BUTTON_TEXTURE_SEED,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(42.dp),
+                                        .height(staConnectButtonHeight),
                                 ) {
                                     Box(
                                         modifier = Modifier
@@ -1106,6 +1150,17 @@ fun HomeScreen(
                 onDismiss = { gpsHelpPopupAnchor = null },
             )
         }
+        AnimatedVisibility(
+            visible = connectionNoticeSequence > 0,
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationControlsPadding()
+                .padding(start = 16.dp, end = 16.dp, bottom = 28.dp),
+        ) {
+            BottomGlassHint(text = stringResource(connectionNotice))
+        }
 
         if (showStaResetDialog) {
             ResetStaPairingDialog(
@@ -1188,7 +1243,7 @@ private data class ConnectionCardFeedback(
     val body: String?,
     val accent: Color,
     val busy: Boolean = false,
-    val multiline: Boolean = false,
+    val copyable: Boolean = false,
 )
 
 internal enum class StaConnectButtonState(val labelRes: Int) {
@@ -1223,10 +1278,11 @@ private fun WifiModeTabs(
 ) {
     val colors = AppTheme.colors
     val containerShape = remember { RoundedCornerShape(10.dp) }
+    val labelHeight = with(LocalDensity.current) { MaterialTheme.typography.labelSmall.lineHeight.toDp() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(30.dp)
+            .height(maxOf(30.dp, labelHeight + 12.dp))
             .clip(containerShape)
             .background(colors.onBackground.copy(alpha = 0.055f))
             .padding(2.dp),
@@ -1295,6 +1351,7 @@ private fun ConnectionMethodCard(
     goldBurst: Boolean = false,
     feedback: ConnectionCardFeedback? = null,
     feedbackFollowsModeSelector: Boolean = false,
+    onCopyError: (String) -> Unit,
     footer: (@Composable ColumnScope.() -> Unit)? = null,
     dimmed: Boolean = false,
     onCardClick: (() -> Unit)? = null,
@@ -1480,8 +1537,7 @@ private fun ConnectionMethodCard(
                         Spacer(Modifier.height(12.dp))
                     }
                     if (feedbackFollowsModeSelector && footer != null) {
-                        // AP/STA 的步骤与状态提示共用固定的弹性内容槽。状态切换只在槽内淡变，
-                        // 不再改变 footer 的测量位置，也不会把下方三个小按钮向上托起。
+                        // 状态切换只在正文槽内淡变，按钮始终占用独立的底部空间。
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1511,18 +1567,12 @@ private fun ConnectionMethodCard(
                                 modifier = Modifier.fillMaxSize(),
                             ) { animatedFeedback ->
                                 if (animatedFeedback == null) {
-                                    Column(modifier = Modifier.fillMaxWidth()) {
-                                        steps.forEachIndexed { index, text ->
-                                            ConnectionStep(index + 1, text, accent)
-                                            if (index != steps.lastIndex) {
-                                                Spacer(Modifier.height(13.dp))
-                                            }
-                                        }
-                                    }
+                                    ConnectionSteps(steps, accent)
                                 } else {
                                     ConnectionCardFeedbackContent(
                                         feedback = animatedFeedback,
                                         verticalPadding = 5.dp,
+                                        onCopyError = onCopyError,
                                     )
                                 }
                             }
@@ -1534,9 +1584,8 @@ private fun ConnectionMethodCard(
                             content = footer,
                         )
                     } else {
-                        steps.forEachIndexed { index, text ->
-                            ConnectionStep(index + 1, text, accent)
-                            if (index != steps.lastIndex) Spacer(Modifier.height(13.dp))
+                        if (error == null) {
+                            ConnectionSteps(steps, accent)
                         }
 
                         AnimatedContent(
@@ -1586,33 +1635,21 @@ private fun ConnectionMethodCard(
                                 ConnectionCardFeedbackContent(
                                     feedback = animatedFeedback,
                                     topSpacing = 12.dp,
+                                    onCopyError = onCopyError,
                                 )
                             }
                         }
 
                         if (error != null) {
-                            Spacer(Modifier.height(12.dp))
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(colors.statusError.copy(alpha = 0.10f))
-                                    .padding(horizontal = 9.dp, vertical = 7.dp)
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.connection_failed_short),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = colors.statusError
-                                )
-                                Text(
-                                    text = error,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                            ConnectionCardFeedbackContent(
+                                feedback = ConnectionCardFeedback(
+                                    title = stringResource(R.string.connection_failed_short),
+                                    body = error,
+                                    accent = colors.statusError,
+                                    copyable = true,
+                                ),
+                                onCopyError = onCopyError,
+                            )
                         }
 
                         Spacer(Modifier.weight(1f))
@@ -1704,16 +1741,40 @@ private fun ConnectionMethodCard(
 @Composable
 private fun ConnectionCardFeedbackContent(
     feedback: ConnectionCardFeedback,
+    onCopyError: (String) -> Unit,
     topSpacing: Dp = 0.dp,
     verticalPadding: Dp = 7.dp,
 ) {
     val colors = AppTheme.colors
+    val scroll = remember(feedback) { ScrollState(0) }
+    val copyLabel = stringResource(R.string.connection_copy_error)
+    val errorInteraction = if (feedback.copyable) {
+        Modifier.clickable(onClickLabel = copyLabel) {
+            onCopyError(listOfNotNull(feedback.title, feedback.body).joinToString("\n"))
+        }
+    } else Modifier
+    val scrollableError = if (feedback.copyable) {
+        Modifier.drawWithContent {
+            drawContent()
+            val maximum = scroll.maxValue
+            if (maximum > 0 && maximum != Int.MAX_VALUE && size.height > 0f) {
+                val markWidth = 2.dp.toPx()
+                val margin = 3.dp.toPx()
+                val trackHeight = (size.height - 2f * margin).coerceAtLeast(0f)
+                val markHeight = (trackHeight * size.height / (size.height + maximum))
+                    .coerceIn(minOf(14.dp.toPx(), trackHeight), trackHeight)
+                val markTop = margin + (trackHeight - markHeight) * scroll.value.toFloat() / maximum
+                drawRoundRect(
+                    color = feedback.accent.copy(alpha = .65f),
+                    topLeft = Offset(size.width - markWidth - margin, markTop),
+                    size = Size(markWidth, markHeight),
+                    cornerRadius = CornerRadius(markWidth / 2f),
+                )
+            }
+        }.verticalScroll(scroll)
+    } else Modifier
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            // The Wi-Fi card reserves a fixed content slot. Keep STA guidance readable at
-            // larger system font sizes without moving its footer or truncating the message.
-            .then(if (feedback.multiline) Modifier.verticalScroll(rememberScrollState()) else Modifier),
+        modifier = Modifier.fillMaxWidth().then(scrollableError),
         horizontalAlignment = Alignment.Start,
     ) {
         if (topSpacing > 0.dp) {
@@ -1724,6 +1785,7 @@ private fun ConnectionCardFeedbackContent(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(10.dp))
                 .background(feedback.accent.copy(alpha = 0.10f))
+                .then(errorInteraction)
                 .padding(
                     horizontal = 9.dp,
                     vertical = verticalPadding,
@@ -1739,21 +1801,27 @@ private fun ConnectionCardFeedbackContent(
                 Spacer(Modifier.width(7.dp))
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = feedback.title,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = feedback.accent,
-                    maxLines = if (feedback.multiline) Int.MAX_VALUE else 2,
-                    overflow = if (feedback.multiline) TextOverflow.Clip else TextOverflow.Ellipsis,
-                )
+                Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = feedback.title,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = feedback.accent,
+                        modifier = Modifier.weight(1f),
+                        maxLines = if (feedback.copyable) Int.MAX_VALUE else 2,
+                        overflow = if (feedback.copyable) TextOverflow.Clip else TextOverflow.Ellipsis,
+                    )
+                    if (feedback.copyable) {
+                        Icon(Icons.Default.ContentCopy, null, tint = feedback.accent, modifier = Modifier.size(13.dp))
+                    }
+                }
                 feedback.body?.let { body ->
                     Text(
                         text = body,
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.onSurfaceVariant,
-                        maxLines = if (feedback.multiline) Int.MAX_VALUE else 3,
-                        overflow = if (feedback.multiline) TextOverflow.Clip else TextOverflow.Ellipsis,
+                        maxLines = if (feedback.copyable) Int.MAX_VALUE else 3,
+                        overflow = if (feedback.copyable) TextOverflow.Clip else TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -1828,14 +1896,25 @@ private fun ConnectionModeBadge(
 }
 
 @Composable
+private fun ConnectionSteps(steps: List<String>, accent: Color) {
+    Column(
+        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(13.dp),
+    ) {
+        steps.forEachIndexed { index, text -> ConnectionStep(index + 1, text, accent) }
+    }
+}
+
+@Composable
 private fun ConnectionStep(index: Int, text: String, accent: Color) {
     val colors = AppTheme.colors
+    val labelHeight = with(LocalDensity.current) { MaterialTheme.typography.labelSmall.lineHeight.toDp() }
     Row(
         modifier = Modifier.fillMaxWidth()
     ) {
         Box(
             modifier = Modifier
-                .size(21.dp)
+                .size(maxOf(21.dp, labelHeight + 5.dp))
                 .alignByBaseline()
                 .clip(CircleShape)
                 .background(accent.copy(alpha = 0.14f)),
@@ -2199,75 +2278,108 @@ private fun TipsBubble(
 ) {
     val colors = AppTheme.colors
     val density = LocalDensity.current
-    // AP 保持贴近按钮；STA 内容更长，单独上移为完整内容预留空间。
+    val resources = LocalContext.current.resources
+    val metrics = LocalAdaptiveLayoutMetrics.current
+    val isSta = wirelessMode == WirelessMode.STA
+    val portraitSta = isSta && !metrics.isLandscape
     val anchoredPanelTop = anchorBounds?.let {
         with(density) { it.bottom.toDp() } + 24.dp
     } ?: 156.dp
-    val panelTop = if (wirelessMode == WirelessMode.STA) {
-        (anchoredPanelTop - 144.dp).coerceAtLeast(20.dp)
+    val panelTop = if (isSta) metrics.topBarTopPadding() else anchoredPanelTop
+    val panelAlignment = if (portraitSta) {
+        val preferredOffset = with(density) { (anchoredPanelTop - 144.dp - panelTop).roundToPx() }
+        Alignment { size, space, _ ->
+            // Keep the anchor-relative placement when the guide fits, and shift it up as needed.
+            IntOffset(0, preferredOffset.coerceIn(0, (space.height - size.height).coerceAtLeast(0)))
+        }
     } else {
-        anchoredPanelTop
+        Alignment.TopStart
     }
     val title = stringResource(
-        if (wirelessMode == WirelessMode.AP) R.string.tip_title
-        else R.string.tip_sta_title,
+        if (isSta) R.string.tip_sta_title else R.string.tip_title,
     )
-    val items = if (wirelessMode == WirelessMode.AP) {
-        listOf(
-            TipBubbleItem(
-                label = stringResource(R.string.tip_sta_quick_start),
-                labelColor = colors.accentOrange,
-                text = stringResource(R.string.tip_sta_quick_enable),
-                emphasized = true,
-            ),
-        )
+    val subtitle = if (isSta) stringResource(R.string.tip_sta_no_mobile_data) else null
+    val quickEnableTip = TipBubbleItem(
+        label = stringResource(R.string.tip_sta_quick_start),
+        labelColor = colors.accentOrange,
+        text = resources.getText(R.string.tip_sta_quick_enable),
+        emphasized = true,
+    )
+    val items = if (!isSta) {
+        listOf(quickEnableTip)
     } else {
         listOf(
+            StaFirstConnectionTip(),
+            quickEnableTip,
             TipBubbleItem(
-                text = stringResource(R.string.tip_sta_no_mobile_data),
-            ),
-            TipBubbleItem(
-                label = stringResource(R.string.tip_sta_first_connection),
+                label = stringResource(R.string.tip_sta_reset_title),
                 labelColor = colors.accentOrange,
-                text = stringResource(R.string.tip_sta_step_hotspot),
+                text = resources.getText(R.string.tip_sta_reset_message),
                 emphasized = true,
-                questionExplanation = stringResource(R.string.tip_sta_hotspot_help),
-                questionSuffix = stringResource(R.string.tip_sta_network_alternative),
-                trailingText = stringResource(R.string.tip_sta_steps_after_hotspot),
-            ),
-            TipBubbleItem(
-                label = stringResource(R.string.tip_sta_quick_start),
-                labelColor = colors.accentOrange,
-                text = stringResource(R.string.tip_sta_quick_enable),
-                emphasized = true,
+                inlineIcon = TipBubbleInlineIcon(
+                    icon = Icons.Default.LinkOff,
+                    description = stringResource(R.string.sta_reset_pairing),
+                    tint = colors.accentOrange,
+                ),
             ),
         )
     }
     AnchorPopup(
-        anchorBounds = anchorBounds,
+        // A rotation reflows the STA guide but leaves the tapped button's bounds frozen.
+        anchorBounds = if (isSta) null else anchorBounds,
         onDismiss = onDismiss,
         panelModifier = Modifier
             .windowInsetsPadding(landscapeControlInsets())
-            .padding(start = 20.dp, end = 20.dp, top = panelTop)
+            .padding(start = 20.dp, end = 20.dp, top = panelTop, bottom = if (portraitSta) 8.dp else 0.dp)
             .navigationControlsPadding()
             .fillMaxWidth(),
+        panelAlignment = panelAlignment,
         shape = RoundedCornerShape(18.dp),
         dim = false,
+        gentleMotion = isSta,
     ) { _ ->
-        if (wirelessMode == WirelessMode.STA) {
-            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                TipBubbleContent(
-                    title = title,
-                    items = items,
-                    modifier = Modifier
-                        .heightIn(max = maxHeight)
-                        .verticalScroll(rememberScrollState()),
-                )
-            }
-        } else {
-            TipBubbleContent(title = title, items = items)
-        }
+        TipBubbleContent(
+            title = title,
+            items = items,
+            subtitle = subtitle,
+            modifier = if (isSta) Modifier.fillMaxWidth().verticalScroll(rememberScrollState()) else Modifier,
+        )
     }
+}
+
+@Composable
+private fun StaFirstConnectionTip(): TipBubbleItem {
+    val colors = AppTheme.colors
+    val resources = LocalContext.current.resources
+    val phone = Icons.Default.PhoneAndroid
+    val camera = Icons.Default.PhotoCamera
+    val steps = listOf(
+        R.string.tip_sta_step_hotspot to phone,
+        R.string.tip_sta_step_camera_profile to camera,
+        R.string.tip_sta_step_camera_network to camera,
+        R.string.tip_sta_step_camera_pairing to camera,
+        R.string.tip_sta_step_app_connect to phone,
+        R.string.tip_sta_step_camera_confirm to camera,
+    ).mapIndexed { index, (text, device) ->
+        TipBubbleItem(
+            text = resources.getText(text),
+            inlineIcon = TipBubbleInlineIcon(
+                icon = device,
+                description = resources.getString(
+                    if (device == phone) R.string.gps_phone_label else R.string.gps_camera_label,
+                ),
+                stepNumber = index + 1,
+            ),
+        )
+    }
+    return steps.first().copy(
+        label = stringResource(R.string.tip_sta_first_connection),
+        labelColor = colors.accentOrange,
+        emphasized = true,
+        questionExplanation = stringResource(R.string.tip_sta_hotspot_help),
+        questionSuffix = stringResource(R.string.tip_sta_network_alternative),
+        followingSteps = steps.drop(1),
+    )
 }
 
 /** GPS 后台保活提示气泡；由 GPS 说明卡右上角的灯泡按钮触发。 */

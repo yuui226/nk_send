@@ -2,13 +2,13 @@ package com.ztransfer.ui.screen
 
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.ztransfer.ui.util.layoutStatusBarInsets
 import com.ztransfer.ui.util.windowControlDisplayInsets
 
 internal val AppContentGutter = 12.dp
@@ -21,6 +21,23 @@ internal val PreviewPortraitToolbarBottom = 32.dp
 
 internal fun portraitPreviewBottomPadding(navigationBottom: Dp): Dp =
     navigationBottom + PreviewPortraitToolbarBottom + PreviewActionButtonSize + AppContentGutter
+
+internal fun connectionCardHeight(
+    windowHeight: Dp,
+    cardWidth: Dp,
+    availableHeight: Dp,
+    compactLandscape: Boolean,
+    textLineScale: Float,
+): Dp {
+    val preferredHeight = if (compactLandscape) {
+        windowHeight * 0.84f
+    } else {
+        (cardWidth * 1.7f).coerceIn(windowHeight * 0.40f, windowHeight * 0.48f)
+    }
+    // Scale the text area while keeping space for the fixed controls and card margins.
+    val textHeightGrowth = preferredHeight * 0.5f * (textLineScale - 1f).coerceAtLeast(0f)
+    return (preferredHeight + textHeightGrowth).coerceIn(0.dp, availableHeight.coerceAtLeast(0.dp))
+}
 
 /**
  * Window-driven responsive layout metrics shared across all screens.
@@ -45,13 +62,9 @@ data class AdaptiveLayoutMetrics(
     val usesSideBySideEffectsLayout: Boolean
         get() = isLandscape && width >= EffectsPreviewMinWidth + EffectsControlsMinWidth + AppContentGutter * 3
 
-    /**
-     * Extra top breathing room in landscape only when system status bar insets collapse below 12dp.
-     * When Android keeps the status bar visible in landscape (e.g. 24dp), this stays 0dp so top
-     * controls don't sit too far below the status bar.
-     */
+    /** Space above controls in landscape, independent of temporary status bar visibility. */
     val landscapeTopMargin: Dp
-        get() = if (isLandscape) (12.dp - statusBarTop).coerceAtLeast(0.dp) else 0.dp
+        get() = if (isLandscape) 12.dp else 0.dp
 
     /**
      * Unified top padding for floating headers across all screens.
@@ -61,7 +74,7 @@ data class AdaptiveLayoutMetrics(
      */
     fun topBarTopPadding(portraitExtra: Dp = 6.dp, includeDisplaySafeTop: Boolean = true): Dp {
         if (!isLandscape) return statusBarTop + portraitExtra
-        val barSpacing = (statusBarTop - 4.dp).coerceAtLeast(8.dp)
+        val barSpacing = 8.dp
         return if (includeDisplaySafeTop) maxOf(barSpacing, displaySafeTop) else barSpacing
     }
 
@@ -99,7 +112,6 @@ internal fun adaptiveLayoutMetrics(
     windowWidth: Dp,
     windowHeight: Dp,
     contentInsets: WindowInsets,
-    statusBarVisible: Boolean = true,
 ): AdaptiveLayoutMetrics {
     val direction = LocalLayoutDirection.current
     val safe = contentInsets.asPaddingValues()
@@ -108,7 +120,7 @@ internal fun adaptiveLayoutMetrics(
         width = (windowWidth - safe.calculateLeftPadding(direction) - safe.calculateRightPadding(direction))
             .coerceAtLeast(0.dp),
         height = (windowHeight - safe.calculateTopPadding() - safe.calculateBottomPadding()).coerceAtLeast(0.dp),
-        statusBarTop = if (statusBarVisible) WindowInsets.statusBars.asPaddingValues().calculateTopPadding() else 0.dp,
+        statusBarTop = layoutStatusBarInsets(isLandscape).asPaddingValues().calculateTopPadding(),
         isLandscape = isLandscape,
         displaySafeTop = if (isLandscape) windowControlDisplayInsets().asPaddingValues().calculateTopPadding() else 0.dp,
     )

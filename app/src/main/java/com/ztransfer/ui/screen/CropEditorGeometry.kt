@@ -53,6 +53,38 @@ internal class CropEditorGeometry(val source: JpegCropSource) {
         frame=placement.intersect(Rect(Offset.Zero,viewport))
         ratioReference=frame
     }
+    /** Refit the editor after rotation or resize while keeping the selected source region. */
+    fun updatePlacement(viewport: Size, placement: Rect): Boolean {
+        if (viewport.isEmpty() || placement.isEmpty || (size == viewport && initialImage == placement)) return false
+        val previous = initialImage
+        if (previous == null || frame.isEmpty) {
+            size = Size.Zero
+            initialize(viewport, placement)
+            return true
+        }
+        val scale = minOf(
+            placement.width / previous.width,
+            viewport.width / frame.width,
+            viewport.height / frame.height,
+        )
+        val center = placement.center + (frame.center - previous.center) * scale
+        val half = Offset(frame.width * scale / 2f, frame.height * scale / 2f)
+        val fittedCenter = Offset(
+            center.x.coerceIn(half.x, maxOf(half.x, viewport.width - half.x)),
+            center.y.coerceIn(half.y, maxOf(half.y, viewport.height - half.y)),
+        )
+        val oldCenter = frame.center
+        fun rebase(rect: Rect): Rect = Rect(
+            fittedCenter + (rect.topLeft - oldCenter) * scale,
+            fittedCenter + (rect.bottomRight - oldCenter) * scale,
+        )
+        image = rebase(image)
+        frame = rebase(frame)
+        ratioReference = ratioReference?.let(::rebase)
+        size = viewport
+        initialImage = placement
+        return true
+    }
     private fun resetImage() {
         initialImage?.let { image=it;frame=it.intersect(Rect(Offset.Zero,size));return }
         image = fitCenterRect(size.width,size.height,source.displayWidth.toFloat()/source.displayHeight)
