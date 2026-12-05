@@ -9,8 +9,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -19,6 +19,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.invisibleToUser
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -36,12 +38,12 @@ internal fun LandscapeMonitorControls(
     tools: List<RemoteTool>,
     onPanelChange: () -> Unit,
     dockButton: @Composable (Boolean, () -> Unit, Modifier) -> Unit,
+    headerStatus: @Composable () -> Unit,
     rotateButton: @Composable () -> Unit,
     backButton: @Composable (Boolean) -> Unit,
     dispButton: @Composable () -> Unit,
     shutter: @Composable (Float) -> Unit,
-    localRecorder: @Composable () -> Unit,
-    reviewButton: @Composable (Float) -> Unit = {},
+    reviewButton: @Composable () -> Unit = {},
     parameter: @Composable (Int, Modifier) -> Unit,
     tool: @Composable (RemoteTool, Int) -> Unit,
     modifier: Modifier = Modifier,
@@ -69,23 +71,24 @@ internal fun LandscapeMonitorControls(
     }
     val header: @Composable () -> Unit = {
         // The caller supplies real bounds wide enough for all navigation hit targets.
-        Box(Modifier.fillMaxWidth().height(36.dp), contentAlignment = Alignment.CenterEnd) {
+        Box(Modifier.fillMaxWidth().height(MonitorRailHeaderHeight.dp), contentAlignment = Alignment.CenterEnd) {
             Row(Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically) {
                 dockSlot()
-                Spacer(Modifier.weight(1f))
-                MonitorDockLayer(panelProgress, dock = false,
-                    Modifier.blockMonitorPanelInput { dockOpen }) {
-                    backButton(!dockOpen)
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { headerStatus() }
+                // Keep the countdown's center fixed while the back button fades out.
+                Box(Modifier.width(GlassNavigationButtonWidth), contentAlignment = Alignment.Center) {
+                    MonitorDockLayer(panelProgress, dock = false, dockOpen = dockOpen) {
+                        backButton(!dockOpen)
+                    }
                 }
             }
         }
     }
     val content: @Composable () -> Unit = {
-        MonitorDockLayer(panelProgress, dock = false,
-            Modifier.fillMaxSize().blockMonitorPanelInput { dockOpen }) {
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(if (layout.columns == 1) 2.dp else if (layout.bottomControls) 4.dp else 6.dp, Alignment.CenterVertically)) {
+        MonitorDockLayer(panelProgress, dock = false, dockOpen = dockOpen, modifier = Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(layout.parameterGap.dp, Alignment.CenterVertically)) {
                 (0..3).toList().chunked(layout.columns).forEach { indices ->
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         indices.forEach { parameter(it, Modifier.weight(1f)) }
@@ -96,8 +99,7 @@ internal fun LandscapeMonitorControls(
     }
     val dockContent: @Composable () -> Unit = {
         val dockScroll = rememberScrollState()
-        MonitorDockLayer(panelProgress, dock = true,
-            Modifier.fillMaxSize().blockMonitorPanelInput { !dockOpen }) {
+        MonitorDockLayer(panelProgress, dock = true, dockOpen = dockOpen, modifier = Modifier.fillMaxSize()) {
             BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 4.dp)) {
                 val density = LocalDensity.current
                 val measurer = rememberTextMeasurer()
@@ -154,86 +156,76 @@ internal fun LandscapeMonitorControls(
         }
     }
     val captureSlot: @Composable (Float) -> Unit = { diameter ->
-        Box(Modifier.size(diameter.dp), contentAlignment = Alignment.Center) {
-            MonitorDockLayer(panelProgress, dock = false,
-                Modifier.blockMonitorPanelInput { dockOpen }) { shutter(diameter) }
-        }
-    }
-    // Horizontal expansion stays in the bottom row, beside rotation.
-    val localSlot: @Composable () -> Unit = {
-        Box(Modifier.height(36.dp), contentAlignment = Alignment.CenterStart) {
-            MonitorDockLayer(panelProgress, dock = false,
-                Modifier.blockMonitorPanelInput { dockOpen }) { localRecorder() }
+        BoxWithConstraints(Modifier.size(diameter.dp), contentAlignment = Alignment.Center) {
+            val fittedDiameter = minOf(maxWidth, maxHeight)
+            MonitorDockLayer(panelProgress, dock = false, dockOpen = dockOpen) { shutter(fittedDiameter.value) }
         }
     }
     val dispSlot: @Composable () -> Unit = {
         Box(Modifier.size(MonitorFooterControlSize.dp), contentAlignment = Alignment.Center) {
-            MonitorDockLayer(panelProgress, dock = false,
-                Modifier.blockMonitorPanelInput { dockOpen }) { dispButton() }
+            MonitorDockLayer(panelProgress, dock = false, dockOpen = dockOpen) { dispButton() }
         }
     }
     val rotationSlot: @Composable () -> Unit = {
         Box(Modifier.size(MonitorFooterControlSize.dp), contentAlignment = Alignment.Center) {
-            MonitorDockLayer(panelProgress, dock = false,
-                Modifier.blockMonitorPanelInput { dockOpen }) { rotateButton() }
+            MonitorDockLayer(panelProgress, dock = false, dockOpen = dockOpen) { rotateButton() }
         }
     }
     val captureCluster: @Composable () -> Unit = {
-        Box(Modifier.fillMaxWidth().height((layout.footerHeight + layout.captureLift).dp)) {
-            Column(Modifier.align(Alignment.BottomStart).padding(start = MonitorFooterControlInset.dp),
-                verticalArrangement = Arrangement.spacedBy(MonitorFooterControlGap.dp)) {
+        Box(Modifier.fillMaxWidth().height(layout.footerHeight.dp)) {
+            Column(
+                Modifier.align(Alignment.BottomStart).width(MonitorFooterAuxiliaryWidth.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (layout.photoReview) {
+                    Box(Modifier.size(LandscapeReviewButtonWidth.dp, LandscapeReviewButtonHeight.dp),
+                        contentAlignment = Alignment.Center) {
+                        MonitorDockLayer(panelProgress, dock = false, dockOpen = dockOpen, content = reviewButton)
+                    }
+                    Spacer(Modifier.height(MonitorPhotoCaptureClearance.dp))
+                }
                 dispSlot()
+                Spacer(Modifier.height(MonitorFooterControlGap.dp))
                 rotationSlot()
             }
-            val photo = layout.photoFooter
-            if (photo != null) {
-                val pair = photo.capture
-                Row(
-                    modifier = Modifier.align(Alignment.TopEnd).height(photo.captureHeight.dp),
-                    horizontalArrangement = Arrangement.spacedBy(pair.gap.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+            if (layout.photoReview) {
+                Box(
+                    Modifier.matchParentSize().padding(
+                        start = MonitorPhotoShutterStartInset.dp,
+                        end = MonitorPhotoShutterEndInset.dp,
+                    ),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Box(Modifier.size(pair.reviewWidth.dp, pair.reviewHeight.dp),
-                        contentAlignment = Alignment.Center) {
-                        MonitorDockLayer(panelProgress, dock = false,
-                            Modifier.blockMonitorPanelInput { dockOpen }) { reviewButton(pair.reviewScale) }
-                    }
-                    captureSlot(pair.shutter)
+                    captureSlot(layout.shutterSize)
                 }
             } else {
-                Box(Modifier.align(if (!layout.bottomControls && layout.columns == 2)
-                    Alignment.TopCenter else Alignment.TopEnd)) { captureSlot(layout.shutterSize) }
+                Box(Modifier.align(Alignment.BottomEnd)) { captureSlot(layout.shutterSize) }
             }
-            Box(Modifier.align(Alignment.BottomStart).padding(
-                start = (MonitorFooterControlInset + MonitorFooterControlSize + MonitorFooterControlGap).dp,
-            )) { localSlot() }
         }
     }
+    val headerAndGap = (MonitorRailHeaderHeight + MonitorRailSectionGap).dp
     if (layout.bottomControls) {
         Box(modifier) {
-            Row(Modifier.fillMaxSize().padding(top = 40.dp),
+            Row(Modifier.fillMaxSize().padding(top = headerAndGap),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f).fillMaxHeight()) { content() }
-                Box(Modifier.width(layout.footerWidth.dp)) { captureCluster() }
+                Box(Modifier.width(layout.footerWidth.dp).fillMaxHeight(), contentAlignment = Alignment.BottomCenter) {
+                    captureCluster()
+                }
             }
-            Box(Modifier.fillMaxSize().padding(top = 40.dp)) { dockContent() }
+            Box(Modifier.fillMaxSize().padding(top = headerAndGap)) { dockContent() }
             header()
         }
     } else {
         Box(modifier) {
-            Column(Modifier.align(Alignment.TopEnd).width(layout.controls.width.dp).fillMaxHeight(),
-                verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Spacer(Modifier.height(36.dp))
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(MonitorRailSectionGap.dp)) {
+                header()
                 Box(Modifier.weight(1f).fillMaxWidth()) { content() }
-                // Capture shares the bottom row with DISP; it never takes a wheel row.
-                Spacer(Modifier.height((layout.footerHeight + layout.captureLift).dp))
+                captureCluster()
             }
-            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) { captureCluster() }
-            // Dock owns all space below navigation, including the capture/recorder footer.
-            Box(Modifier.align(Alignment.TopEnd).width(layout.controls.width.dp)
-                .fillMaxHeight().padding(top = 40.dp)) { dockContent() }
-            header()
+            // Dock owns all space below navigation, including the capture footer.
+            Box(Modifier.fillMaxSize().padding(top = headerAndGap)) { dockContent() }
         }
     }
 }
@@ -250,37 +242,39 @@ internal fun monitorToolRows(tools: List<RemoteTool>, columns: Int): List<List<R
     return listOf(firstRow) + regular.drop(firstCapacity).chunked(count)
 }
 
-/** Block a fading surface only while it must not receive touches. An idle listener on the
- *  open menu sits in front of its scroll and makes the drag stick, then spring back. */
-private fun Modifier.blockMonitorPanelInput(blocked: () -> Boolean) = composed {
-    if (!blocked()) return@composed this
-    pointerInput(Unit) {
-        awaitPointerEventScope {
-            while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Initial)
-                event.changes.forEach { it.consume() }
-            }
+private fun Modifier.blockMonitorPanelInput() = pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            event.changes.forEach { it.consume() }
         }
     }
 }
 
-/** Only the zero crossing changes composition; animation frames update the graphics layer. */
+/** The wheels stay composed behind the dock, retaining their current positions. */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun MonitorDockLayer(
     progress: Animatable<Float, androidx.compose.animation.core.AnimationVector1D>,
     dock: Boolean,
+    dockOpen: Boolean,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    val present by remember(progress, dock) {
+    val visible by remember(progress, dock) {
         derivedStateOf { if (dock) progress.value > 0f else progress.value < 0f }
     }
+    if (dock && !visible) return
+
+    val input = if (!visible || dock != dockOpen) {
+        Modifier.clearAndSetSemantics { invisibleToUser() }.blockMonitorPanelInput()
+    } else Modifier
     val travel = with(LocalDensity.current) { 4.dp.toPx() }
-    if (present) {
-        Box(modifier.graphicsLayer {
+    Box(
+        modifier.then(input).graphicsLayer {
             val visibility = (if (dock) progress.value else -progress.value).coerceIn(0f, 1f)
             alpha = visibility
-            translationY = (1f - visibility) * travel
-        }) { content() }
-    }
+            translationY = if (dock) (1f - visibility) * travel else 0f
+        },
+    ) { content() }
 }

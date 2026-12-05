@@ -23,7 +23,7 @@ class LandscapeMonitorLayoutTest {
         }
     }
 
-    @Test fun tallNarrowRailKeepsFourCompactWheelsAndRecorderOutsideImage() {
+    @Test fun tallNarrowRailKeepsFourCompactWheelsOutsideImage() {
         val layout = landscapeMonitorLayout(860f, 500f, 1.5f)
         assertEquals(1, layout.columns)
         assertEquals(116f, layout.controls.width, .001f)
@@ -43,19 +43,34 @@ class LandscapeMonitorLayoutTest {
     }
 
     @Test fun bottomLayoutGivesTheImageEqualSpaceAboveAndBelow() {
-        val layout = landscapeMonitorLayout(800f, 800f, 16f / 9f)
-        assertTrue(layout.bottomControls)
-        val above = layout.image.y
-        val below = layout.controls.y - layout.image.bottom
-        assertEquals(above, below, .01f)
-        assertTrue(above >= 8f)
+        for (photoReview in listOf(false, true)) {
+            val aspect = if (photoReview) 1.5f else 16f / 9f
+            val layout = landscapeMonitorLayout(800f, 800f, aspect, photoReview)
+            assertTrue(layout.bottomControls)
+            val above = layout.image.y
+            val below = layout.controls.y - layout.image.bottom
+            assertEquals(above, below, .01f)
+            assertTrue(above >= 8f)
+        }
     }
 
-    @Test fun sideImageStaysCenteredInTheSpaceAboveTheBottomInset() {
-        val layout = landscapeMonitorLayout(1000f, 400f, 1.5f, controlsBottomInset = 40f)
-        val usableBottom = 400f - 40f
-        assertEquals(layout.image.y, usableBottom - layout.image.bottom, .01f)
-        assertTrue(layout.image.bottom <= usableBottom + .01f)
+    @Test fun railInsetDoesNotShiftThePhotoOrMovieViewfinder() {
+        for (photoReview in listOf(false, true)) {
+            val aspect = if (photoReview) 1.5f else 16f / 9f
+            val full = landscapeMonitorLayout(1000f, 400f, aspect, photoReview)
+            val inset = landscapeMonitorLayout(1000f, 400f, aspect, photoReview, controlsBottomInset = 40f)
+            assertFalse(inset.bottomControls)
+            assertEquals(full.image, inset.image)
+            assertEquals(inset.image.y, 400f - inset.image.bottom, .001f)
+            assertEquals(360f, inset.controls.bottom, .001f)
+        }
+    }
+
+    @Test fun aPhysicalBottomCutoutConstrainsTheViewfinder() {
+        val layout = landscapeMonitorLayout(1000f, 400f, 16f / 9f, viewfinderBottomInset = 18f)
+        assertFalse(layout.bottomControls)
+        assertEquals(layout.image.y, 382f - layout.image.bottom, .001f)
+        assertTrue(layout.image.bottom <= 382f)
     }
 
     @Test fun naturalBottomSpacePreservesFullSizeVideoOnSquareScreen() {
@@ -84,70 +99,70 @@ class LandscapeMonitorLayoutTest {
         assertEquals(392f, layout.image.height, .001f)
     }
 
-    @Test fun shutterSharesFooterWithoutOverlappingExpandedLocalRecorderOrDisp() {
+    @Test fun topControlClearanceDoesNotPushTheViewfinderDown() {
+        val original = landscapeMonitorLayout(800f, 360f, 1.5f)
+        val inset = landscapeMonitorLayout(800f, 360f, 1.5f, controlsTopInset = 12f)
+        assertFalse(inset.bottomControls)
+        assertEquals(original.image, inset.image)
+        assertEquals(inset.image.y, 360f - inset.image.bottom, .001f)
+        assertEquals(12f, inset.controls.y, .001f)
+        assertEquals(original.controls.bottom, inset.controls.bottom, .001f)
+    }
+
+    @Test fun sideControlsUseDeviceClearanceWithoutStackingEdgePadding() {
+        val layout = landscapeMonitorLayout(800f, 360f, 1.5f, controlsTopInset = 12f, controlsBottomInset = 18f)
+        assertFalse(layout.bottomControls)
+        assertEquals(12f, layout.controls.y, .001f)
+        assertEquals(342f, layout.controls.bottom, .001f)
+    }
+
+    @Test fun shortRailFitsAllWheelsAboveTheCaptureFooter() {
+        val layout = landscapeMonitorLayout(640f, 300f, 16f / 9f, controlsTopInset = 12f, controlsBottomInset = 16f)
+        assertFalse(layout.bottomControls)
+        assertEquals(2, layout.columns)
+        assertTrue(layout.parameterHeight >= 42f)
+        assertTrue(layout.shutterSize >= 48f)
+        val used = MonitorRailHeaderHeight + 2 * MonitorRailSectionGap + layout.footerHeight +
+            2 * layout.parameterHeight + layout.parameterGap
+        assertTrue(used <= layout.controls.height + .001f)
+    }
+
+    @Test fun shutterKeepsClearSpaceBesideTheDispControls() {
+        val auxiliaryRight = (MonitorFooterAuxiliaryWidth + MonitorFooterControlSize) / 2f
         for (height in listOf(240f, 360f, 500f, 800f)) {
             val layout = landscapeMonitorLayout(640f, height, 16f / 9f)
-            assertTrue(layout.footerHeight - layout.shutterSize >= 40f)
-            assertTrue(layout.controls.width - layout.shutterSize >= 48f)
+            assertTrue(layout.footerHeight >= MonitorFooterControlStackHeight)
+            assertTrue(layout.footerHeight >= layout.shutterSize)
+            assertTrue(layout.footerWidth - layout.shutterSize - auxiliaryRight >= MonitorPhotoCaptureClearance - .001f)
         }
     }
 
-    @Test fun photoReviewHasItsOwnFooterSpaceEvenOnNarrowRails() {
+    @Test fun photoReviewStaysAboveDispWithClearSpaceBesideTheShutter() {
+        val auxiliaryRight = (MonitorFooterAuxiliaryWidth + LandscapeReviewButtonWidth) / 2f
+        val auxiliaryHeight = MonitorFooterControlStackHeight + LandscapeReviewButtonHeight + MonitorPhotoCaptureClearance
         for (width in listOf(320f, 640f, 860f, 1000f, 1024f, 1366f)) {
             for (height in listOf(240f, 360f, 500f, 800f)) {
                 for (aspect in listOf(1.5f, 2.35f, 3.56f)) {
                     val layout = landscapeMonitorLayout(width, height, aspect, photoReview = true)
                     assertTrue(layout.controls.width >= 128f)
-                    assertTrue(layout.footerHeight - layout.shutterSize >= MonitorFooterControlSize + MonitorPhotoCaptureClearance - .001f)
+                    assertTrue(layout.footerHeight >= auxiliaryHeight)
+                    assertTrue(layout.footerHeight >= layout.shutterSize)
                     assertTrue(layout.controls.bottom <= height)
-                    assertTrue(if (layout.bottomControls) layout.controls.y >= layout.image.bottom
-                        else layout.controls.x >= layout.image.right)
-                    val footer = requireNotNull(layout.photoFooter)
-                    val pair = footer.capture
-                    assertEquals(layout.footerWidth, footer.captureLeft + pair.width, .001f)
-                    assertTrue(pair.shutter >= 48f)
-                    assertTrue(pair.reviewWidth >= 27f)
-                    val shortcutRight = MonitorFooterControlInset + MonitorFooterControlSize
-                    val captureButtons = listOf(
-                        footer.captureLeft to pair.reviewHeight,
-                        footer.captureLeft + pair.reviewWidth + pair.gap to pair.shutter,
-                    )
-                    for ((left, buttonHeight) in captureButtons) {
-                        val bottom = (footer.captureHeight + buttonHeight) / 2f
-                        val horizontalGap = left - shortcutRight
-                        val verticalGap = footer.shortcutsTop - bottom
-                        assertTrue(maxOf(horizontalGap, verticalGap) >= MonitorPhotoCaptureClearance - .001f)
-                    }
+                    assertEquals(auxiliaryRight + MonitorPhotoCaptureClearance, MonitorPhotoShutterStartInset, .001f)
+                    assertTrue(layout.footerWidth - layout.shutterSize >=
+                        MonitorPhotoShutterStartInset + MonitorPhotoShutterEndInset - .001f)
                 }
             }
         }
     }
 
-    @Test fun photoControlsKeepTheSameRightEdgeAndRecorderClearanceAcrossRailWidths() {
-        val footers = listOf(128f, 175f, 176f, 240f, 440f).map { width ->
-            val footer = landscapePhotoFooter(width, 74f)
-            assertEquals(width, footer.captureLeft + footer.capture.width, .001f)
-            assertTrue(footer.height - footer.captureHeight >= MonitorFooterControlSize + MonitorPhotoCaptureClearance)
-            footer
+    @Test fun cameraButtonGrowsWhereTheRailHasRoom() {
+        for (photoReview in listOf(false, true)) {
+            val phone = landscapeMonitorLayout(640f, 360f, 16f / 9f, photoReview)
+            val tablet = landscapeMonitorLayout(1200f, 520f, 1.5f, photoReview)
+            assertTrue(phone.shutterSize > if (photoReview) 65f else 60f)
+            assertTrue(tablet.shutterSize > phone.shutterSize)
+            assertEquals(86f, tablet.shutterSize, .001f)
         }
-        assertTrue(footers.first().height > footers.last().height)
-        assertTrue(kotlin.math.abs(footers[1].height - footers[2].height) <= 1f)
-        assertEquals(footers[3].height, footers[4].height, .001f)
     }
-
-    @Test fun photoCapturePairOnlyShrinksWhenWidthRequiresIt() {
-        val normalRail = landscapePhotoCaptureSizes(128f, 74f)
-        assertEquals(74f, normalRail.shutter, .001f)
-        assertEquals(40f, normalRail.reviewWidth, .001f)
-        val wide = landscapePhotoCaptureSizes(200f, 74f)
-        assertEquals(74f, wide.shutter, .001f)
-        assertEquals(40f, wide.reviewWidth, .001f)
-        assertEquals(48f, wide.reviewHeight, .001f)
-        val narrow = landscapePhotoCaptureSizes(84f, 74f)
-        assertEquals(84f, narrow.width, .001f)
-        assertTrue(narrow.shutter < wide.shutter)
-        assertTrue(narrow.reviewWidth < wide.reviewWidth)
-        assertEquals(narrow.shutter / wide.shutter, narrow.reviewScale, .001f)
-    }
-
 }

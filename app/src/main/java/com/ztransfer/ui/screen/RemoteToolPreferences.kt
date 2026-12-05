@@ -15,7 +15,7 @@ internal enum class RemoteTool(val id: String, val title: Int, val fixed: Boolea
     AUDIO("audio", R.string.remote_tool_audio), HISTOGRAM("histogram", R.string.remote_tool_histogram),
     GRID("grid", R.string.remote_tool_grid), EXPOSURE("exposure", R.string.remote_tool_exposure),
     DESQUEEZE("desqueeze", R.string.remote_tool_desqueeze), LEVEL("level", R.string.remote_tool_level),
-    RECORD("record", R.string.remote_tool_record), WHITE_BALANCE("white_balance", R.string.remote_tool_wb),
+    WHITE_BALANCE("white_balance", R.string.remote_tool_wb),
     FOCUS_AREA("focus_area", R.string.remote_tool_focus_area), WAVEFORM("waveform", R.string.remote_tool_waveform),
     FOCUS_MODE("focus_mode", R.string.remote_tool_focus_mode),
     FOCUS_FRAME("focus_frame", R.string.remote_tool_focus_frame),

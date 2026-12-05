@@ -16,6 +16,8 @@ import androidx.compose.ui.unit.dp
 import com.ztransfer.R
 import com.ztransfer.ui.theme.AppTheme
 
+internal val GlassNavigationButtonWidth = 40.dp
+
 @Composable
 internal fun GlassBackButton(
     onClick: () -> Unit,
@@ -49,7 +51,7 @@ private fun GlassNavigationButton(
         shape = RoundedCornerShape(22.dp),
         contentPadding = PaddingValues(horizontal = 9.dp, vertical = 7.dp),
         enforceMinimumTouchTarget = false,
-        modifier = modifier.size(width = 40.dp, height = AppToolbarButtonHeight),
+        modifier = modifier.size(width = GlassNavigationButtonWidth, height = AppToolbarButtonHeight),
     ) {
         Icon(
             icon,

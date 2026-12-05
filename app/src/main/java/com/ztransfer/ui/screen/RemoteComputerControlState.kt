@@ -12,6 +12,7 @@ import kotlinx.coroutines.sync.Mutex
 internal class RemoteComputerControlState {
     var enabled by mutableStateOf(false)
     var busy by mutableStateOf(false)
+    var restoringMovieStandby by mutableStateOf(false)
     var changeJob: Job? = null
     var recordingJob: Job? = null
 

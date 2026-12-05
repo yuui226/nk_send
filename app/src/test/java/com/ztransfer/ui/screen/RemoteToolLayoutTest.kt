@@ -87,21 +87,21 @@ class RemoteToolLayoutTest {
     }
 
     @Test
-    fun savedRecorderPositionAndVisibilitySurviveReopeningIndependentlyPerMode() {
+    fun removedRecorderIsIgnoredWithoutChangingOtherSavedTools() {
         val values = mutableMapOf<String, Any>()
         val prefs = preferences(values)
         val savedOrders = listOf(false, true).associateWith { movie ->
-            RemoteTool.regular.filter { it.availableIn(movie) && it != RemoteTool.RECORD }
-                .reversed().toMutableList().apply { add(if (movie) 2 else 6, RemoteTool.RECORD) }
+            RemoteTool.regular.filter { it.availableIn(movie) }.reversed()
         }
         val savedHidden = mapOf(
-            false to setOf(RemoteTool.RECORD.id, RemoteTool.FPS.id),
+            false to setOf(RemoteTool.FPS.id),
             true to setOf(RemoteTool.PICTURE_CONTROL.id),
         )
         for ((movie, saved) in savedOrders) {
             val mode = if (movie) "movie" else "photo"
-            values["remote_tool_order_$mode"] = saved.joinToString(",") { it.id }
-            values["remote_hidden_tools_$mode"] = savedHidden.getValue(movie)
+            values["remote_tool_order_$mode"] = saved.map { it.id }.toMutableList()
+                .apply { add(if (movie) 2 else 6, "record") }.joinToString(",")
+            values["remote_hidden_tools_$mode"] = savedHidden.getValue(movie) + "record"
             values["remote_picture_control_placement_v1_$mode"] = true
         }
 
@@ -112,28 +112,9 @@ class RemoteToolLayoutTest {
                 assertEquals(saved, layout.order)
                 assertEquals(hidden, layout.hiddenTools.map { it.id }.toSet())
                 assertEquals(saved.filterNot { it.id in hidden }, layout.shownTools)
-                assertEquals(movie, layout.visible(RemoteTool.RECORD))
                 assertTrue(RemoteTool.pinned.all(layout::visible))
             }
         }
-
-        val photo = RemoteToolLayout(prefs, false) {}
-        photo.setVisible(RemoteTool.RECORD, true)
-        photo.move(RemoteTool.RECORD, 1)
-        val restoredPhoto = RemoteToolLayout(prefs, false) {}
-        assertEquals(photo.order, restoredPhoto.order)
-        assertEquals(RemoteTool.RECORD, restoredPhoto.shownTools[1])
-        assertEquals(setOf(RemoteTool.FPS), restoredPhoto.hiddenTools.toSet())
-        val movie = RemoteToolLayout(prefs, true) {}
-        assertEquals(savedOrders.getValue(true), movie.order)
-        assertEquals(savedHidden.getValue(true), movie.hiddenTools.map { it.id }.toSet())
-
-        movie.setVisible(RemoteTool.RECORD, false)
-        val restoredMovie = RemoteToolLayout(prefs, true) {}
-        assertEquals(movie.order, restoredMovie.order)
-        assertEquals(setOf(RemoteTool.RECORD, RemoteTool.PICTURE_CONTROL), restoredMovie.hiddenTools.toSet())
-        assertEquals(restoredPhoto.order, RemoteToolLayout(prefs, false) {}.order)
-        assertTrue(RemoteToolLayout(prefs, false) {}.visible(RemoteTool.RECORD))
     }
 
     @Test
@@ -224,6 +205,7 @@ class RemoteToolLayoutTest {
             arrayOf(SharedPreferences::class.java)) { _, method, args ->
             when (method.name) {
                 "getString", "getStringSet", "getBoolean", "getInt", "getFloat" -> values[args[0]] ?: args[1]
+                "contains" -> values.containsKey(args[0])
                 "edit" -> editor
                 else -> error("Unexpected preferences operation: ${method.name}")
             }

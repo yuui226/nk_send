@@ -196,7 +196,7 @@ internal fun RemoteReviewButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     large: Boolean = false,
-    sizeScale: Float = 1f,
+    dimWhenDisabled: Boolean = true,
 ) {
     val label = stringResource(R.string.remote_review)
     // Camera-control skins keep a black keycap even in light mode.
@@ -208,13 +208,14 @@ internal fun RemoteReviewButton(
     GlassButton(
         onClick = onClick,
         enabled = enabled,
+        disabledAlpha = if (dimWhenDisabled) 0.45f else 1f,
         raised = true,
         enforceMinimumTouchTarget = large,
         materialContentColor = color,
-        modifier = modifier.size(width = (if (large) 48.dp else 40.dp) * sizeScale,
-            height = (if (large) 56.dp else 48.dp) * sizeScale)
+        modifier = modifier.size(width = if (large) 48.dp else LandscapeReviewButtonWidth.dp,
+            height = if (large) 56.dp else LandscapeReviewButtonHeight.dp)
             .semantics { contentDescription = label },
-        shape = RoundedCornerShape((if (large) 14.dp else 12.dp) * sizeScale),
+        shape = RoundedCornerShape(if (large) 14.dp else 12.dp),
         contentPadding = PaddingValues(0.dp),
     ) {
         // One coordinate system keeps the compact and portrait icons proportional.
@@ -226,8 +227,8 @@ internal fun RemoteReviewButton(
             }
         }
         val stroke = remember { Stroke(1.7f, cap = StrokeCap.Round, join = StrokeJoin.Round) }
-        Canvas(Modifier.size(width = (if (large) 24.dp else 21.dp) * sizeScale,
-            height = (if (large) 28.dp else 24.5.dp) * sizeScale)) {
+        Canvas(Modifier.size(width = if (large) 24.dp else 21.dp,
+            height = if (large) 28.dp else 24.5.dp)) {
             scale(size.width / 24f, size.height / 28f, pivot = Offset.Zero) {
                 drawRoundRect(color, Offset(2f, 1f), Size(20f, 26f), CornerRadius(3.5f), style = stroke)
                 drawCircle(color, 1.8f, Offset(16f, 8f))

@@ -36,19 +36,23 @@ internal fun PortraitMonitorLayout(
         val toolsPlaceable = children[2].measure(controlConstraints)
         val parametersPlaceable = children[3].measure(controlConstraints)
         val shutterPlaceable = children[4].measure(controlConstraints)
-        val viewfinderGap = 12.dp.roundToPx()
+        val headerGap = 12.dp.roundToPx()
+        val toolGap = 8.dp.roundToPx()
         val parameterGap = 12.dp.roundToPx()
+        val viewfinderGaps = headerGap + toolGap
+        val aboveImage = viewfinderGaps / 2
+        val belowImage = viewfinderGaps - aboveImage
         val controlsHeight = headerPlaceable.height + toolsPlaceable.height +
-            parametersPlaceable.height + shutterPlaceable.height + viewfinderGap * 2 + parameterGap
+            parametersPlaceable.height + shutterPlaceable.height + viewfinderGaps + parameterGap
         val imageSize = portraitMonitorImageSize(width, (height - controlsHeight).coerceAtLeast(0), aspectRatio)
         val image = children[1].measure(Constraints.fixed(imageSize.first, imageSize.second))
         val spare = (height - controlsHeight - image.height).coerceAtLeast(0)
         layout(width, height) {
             var y = 0
             headerPlaceable.placeRelative(0, y)
-            y += headerPlaceable.height + viewfinderGap
+            y += headerPlaceable.height + aboveImage
             image.placeRelative((width - image.width) / 2, y)
-            y += image.height + viewfinderGap
+            y += image.height + belowImage
             toolsPlaceable.placeRelative(0, y)
             y += toolsPlaceable.height + parameterGap
             parametersPlaceable.placeRelative(0, y)
