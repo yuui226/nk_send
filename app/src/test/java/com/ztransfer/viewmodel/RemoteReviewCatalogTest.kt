@@ -54,12 +54,40 @@ class RemoteReviewCatalogTest {
     }
 
     @Test fun differentCapturesAndAmbiguousNamesAreNotMerged() {
-        assertEquals(2, reviewPhotos(listOf(file(1, "DSC_0001.NEF", "02"),
-            file(2, "DSC_0001.JPG", "03"))).size)
+        assertEquals(2, reviewPhotos(listOf(
+            file(1, "DSC_0001.NEF").copy(captureDate = "20261015T120003"),
+            file(2, "DSC_0001.JPG").copy(captureDate = "20261015T121003"),
+        )).size)
         assertEquals(3, reviewPhotos(listOf(file(1, "DSC_0001.NEF", null),
             file(2, "DSC_0001.NEF", null), file(3, "DSC_0001.JPG", null))).size)
         assertEquals(2, reviewPhotos(listOf(file(1, "DSC_0001.JPG", null),
             file(2, "DSC_0001.JPG", null))).size)
+    }
+
+    @Test fun sameCaptureMergesWhenWriteTimeOrDerivedNameDiffers() {
+        val raw = file(0x0A8B8AAF, "DSC_2735.NEF").copy(captureDate = "20261015T120008")
+        val jpeg = file(0x2A8B8AAF, "_DSC2735.JPG").copy(captureDate = "20261015T120003")
+        val photo = reviewPhotos(listOf(raw, jpeg)).single()
+        assertEquals(jpeg, photo.file)
+        assertEquals("JPG+NEF", photo.pairedFormatLabel)
+
+        val heif = file(2, "DSC_0004.HIF").copy(captureDate = "20261015T120010")
+        val heifRaw = file(1, "DSC_0004.NEF").copy(captureDate = "20261015T120003")
+        val heifPhoto = reviewPhotos(listOf(heifRaw, heif)).single()
+        assertEquals(heif, heifPhoto.file)
+        assertEquals("HIF+NEF", heifPhoto.pairedFormatLabel)
+    }
+
+    @Test fun skewedPairOnSeparateCardsPublishesAsOnePhoto() = runBlocking {
+        val raw = file(0x09195C4D, "DSC_0002.NEF").copy(captureDate = "20261015T120008")
+        val jpeg = file(0x29195C4D, "DSC_0002.JPG").copy(captureDate = "20261015T120003")
+        val files = listOf(raw, jpeg).associateBy { it.handle }
+        val catalog = RemoteReviewCatalog(listOf(listOf(raw.handle), listOf(jpeg.handle))) { files[it] }
+        val first = catalog.loadNextPage(1).single()
+        assertEquals(jpeg, first.file)
+        assertEquals("JPG+NEF", first.pairedFormatLabel)
+        assertEquals(listOf(raw, jpeg).map { it.handle }.toSet(), first.files.map { it.handle }.toSet())
+        assertFalse(catalog.hasMore)
     }
 
     @Test fun loneFormatsHaveNoPairLabel() {
@@ -83,7 +111,7 @@ class RemoteReviewCatalogTest {
         val raw = file(1, "DSC_0001.NEF").copy(captureDate = "20261015")
         val jpeg = file(2, "DSC_0001.JPG")
         val photos = reviewPhotos(listOf(raw, jpeg, jpeg.copy(handle = 3),
-            file(4, "DSC_0001.NEF", "01")))
+            file(4, "DSC_0001.NEF").copy(captureDate = "20261015T121003")))
         assertEquals(2, photos.size)
         assertEquals(jpeg, photos.first().file)
         assertEquals(jpeg.captureDate, photos.first().captureDate)

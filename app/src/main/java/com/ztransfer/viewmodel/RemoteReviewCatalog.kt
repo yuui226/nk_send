@@ -3,6 +3,7 @@ package com.ztransfer.viewmodel
 import com.ztransfer.protocol.NikonCamera
 import com.ztransfer.protocol.PtpConstants
 import com.ztransfer.protocol.isDualCardBackupCopy
+import com.ztransfer.protocol.parseCompactCaptureEpochSeconds
 import com.ztransfer.protocol.selectNewestFileHeadIndex
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -12,39 +13,70 @@ import java.util.Locale
 
 private val REVIEW_PHOTO_EXTENSIONS = setOf(".jpg", ".jpeg", ".nef", ".nrw", ".tif", ".tiff", ".heif", ".hif", ".heic")
 
-private val REVIEW_JPEG_EXTENSIONS = setOf(".jpg", ".jpeg")
+private val REVIEW_RENDERED_EXTENSIONS = setOf(".jpg", ".jpeg", ".tif", ".tiff", ".heif", ".hif", ".heic")
 private val REVIEW_RAW_EXTENSIONS = setOf(".nef", ".nrw")
+
+// A RAW can finish writing long after its JPEG/HEIF. Reused file numbers live in another folder.
+private const val REVIEW_CAPTURE_SKEW_SECONDS = 120L
 
 private fun reviewStem(file: NikonCamera.FileInfo) =
     file.fileName.substringBeforeLast('.').lowercase(Locale.ROOT)
 
-// PTP and EXIF can describe the same capture with different subsecond precision.
+// Nikon stores the format in the high byte and the file number in the low 24 bits, so the
+// JPEG and NEF of one shot share that number even when a derived name does not.
+private fun reviewHandleIdentity(file: NikonCamera.FileInfo): Int? =
+    (file.handle and 0x00FFFFFF).takeIf { file.handle ushr 24 != 0 }
+
+private fun sameReviewCapture(first: NikonCamera.FileInfo, second: NikonCamera.FileInfo): Boolean {
+    if (reviewStem(first) == reviewStem(second)) return true
+    val firstIdentity = reviewHandleIdentity(first)
+    val secondIdentity = reviewHandleIdentity(second)
+    return firstIdentity != null && firstIdentity == secondIdentity &&
+        (first.handle ushr 24) != (second.handle ushr 24)
+}
+
+// PTP, EXIF, and the STA file index can describe one capture with different precision or write time.
 private fun reviewCaptureDate(file: NikonCamera.FileInfo): String? =
     file.captureDate?.trim()?.takeIf { it.isNotEmpty() }?.take(15)
 
 private fun reviewCaptureDate(files: List<NikonCamera.FileInfo>): String? =
     files.mapNotNull(::reviewCaptureDate).maxByOrNull { it.length }
 
-private fun reviewDatesCompatible(first: String?, second: String?): Boolean =
-    first == null || second == null || first.startsWith(second) || second.startsWith(first)
+private fun reviewDatesCompatible(first: String?, second: String?): Boolean {
+    if (first == null || second == null || first == second ||
+        first.startsWith(second) || second.startsWith(first)
+    ) return true
+    val firstSeconds = parseCompactCaptureEpochSeconds(first) ?: return false
+    val secondSeconds = parseCompactCaptureEpochSeconds(second) ?: return false
+    return kotlin.math.abs(firstSeconds - secondSeconds) <= REVIEW_CAPTURE_SKEW_SECONDS
+}
+
+private fun reviewFormatTag(extension: String): String =
+    when (val tag = extension.removePrefix(".").uppercase(Locale.ROOT)) {
+        "JPEG" -> "JPG"
+        "TIFF" -> "TIF"
+        else -> tag
+    }
 
 private fun reviewCompanions(first: NikonCamera.FileInfo, second: NikonCamera.FileInfo): Boolean {
-    if (reviewStem(first) != reviewStem(second)) return false
+    if (!sameReviewCapture(first, second)) return false
     val firstDate = reviewCaptureDate(first)
     val secondDate = reviewCaptureDate(second)
     if (!reviewDatesCompatible(firstDate, secondDate)) return false
-    return (first.extension in REVIEW_JPEG_EXTENSIONS && second.extension in REVIEW_RAW_EXTENSIONS) ||
-        (first.extension in REVIEW_RAW_EXTENSIONS && second.extension in REVIEW_JPEG_EXTENSIONS)
+    return (first.extension in REVIEW_RENDERED_EXTENSIONS && second.extension in REVIEW_RAW_EXTENSIONS) ||
+        (first.extension in REVIEW_RAW_EXTENSIONS && second.extension in REVIEW_RENDERED_EXTENSIONS)
 }
 
-/** One page retains its source formats, prefers JPEG for FHD and keeps its first object's key. */
+/** One page retains its source formats, prefers a rendered file for FHD, and keeps its first object's key. */
 internal data class RemoteReviewPhoto(val files: List<NikonCamera.FileInfo>) {
     val key: Int get() = files.first().handle
     val file: NikonCamera.FileInfo get() =
-        files.firstOrNull { it.extension in REVIEW_JPEG_EXTENSIONS } ?: files.first()
-    val pairedRawExtension: String? get() = if (file.extension in REVIEW_JPEG_EXTENSIONS)
+        files.firstOrNull { it.extension in REVIEW_RENDERED_EXTENSIONS } ?: files.first()
+    val pairedRawExtension: String? get() = if (file.extension in REVIEW_RENDERED_EXTENSIONS)
         files.firstOrNull { it.extension in REVIEW_RAW_EXTENSIONS }?.extension else null
-    val pairedFormatLabel: String? get() = pairedRawExtension?.let { "JPG+${it.removePrefix(".").uppercase(Locale.ROOT)}" }
+    val pairedFormatLabel: String? get() = pairedRawExtension?.let { raw ->
+        "${reviewFormatTag(file.extension)}+${reviewFormatTag(raw)}"
+    }
     val backupCardSlots: List<Int>
         get() {
             if (files.size == 1 && files.first().backupCopies.isEmpty()) return emptyList()
@@ -65,9 +97,9 @@ internal data class RemoteReviewPhoto(val files: List<NikonCamera.FileInfo>) {
     fun canPair(file: NikonCamera.FileInfo): Boolean {
         val date = reviewCaptureDate(file)
         if (!reviewDatesCompatible(captureDate, date)) return false
-        // With no timestamp, merge only complementary formats, never two same-name JPEGs/RAWs.
+        // With no timestamp, merge only complementary formats, never two same-name renders/RAWs.
         val family = when (file.extension) {
-            in REVIEW_JPEG_EXTENSIONS -> REVIEW_JPEG_EXTENSIONS
+            in REVIEW_RENDERED_EXTENSIONS -> REVIEW_RENDERED_EXTENSIONS
             in REVIEW_RAW_EXTENSIONS -> REVIEW_RAW_EXTENSIONS
             else -> return false
         }
@@ -79,23 +111,41 @@ internal data class RemoteReviewPhoto(val files: List<NikonCamera.FileInfo>) {
 private class ReviewPhotos {
     private val photos = mutableListOf<RemoteReviewPhoto>()
     private val indicesByStem = mutableMapOf<String, MutableList<Int>>()
+    private val indicesByIdentity = mutableMapOf<Int, MutableList<Int>>()
     private val handles = hashSetOf<Int>()
     val size: Int get() = photos.size
     fun snapshot(): List<RemoteReviewPhoto> = photos.toList()
 
+    private fun remember(index: Int, file: NikonCamera.FileInfo) {
+        indicesByStem.getOrPut(reviewStem(file)) { mutableListOf() }.let { indices ->
+            if (index !in indices) indices += index
+        }
+        val identity = reviewHandleIdentity(file) ?: return
+        indicesByIdentity.getOrPut(identity) { mutableListOf() }.let { indices ->
+            if (index !in indices) indices += index
+        }
+    }
+
     fun addAll(files: List<NikonCamera.FileInfo>) {
         for (file in files) {
             if (file.extension !in REVIEW_PHOTO_EXTENSIONS || !handles.add(file.handle)) continue
-            val indices = indicesByStem.getOrPut(reviewStem(file)) { mutableListOf() }
+            val stemIndices = indicesByStem[reviewStem(file)].orEmpty()
+            val identityIndices = reviewHandleIdentity(file)?.let(indicesByIdentity::get).orEmpty()
             val date = reviewCaptureDate(file)
-            val dated = if (date == null) emptyList() else indices.filter { photos[it].captureDate == date }
+            // Same filename merges across write skew. A different derived name still joins
+            // when Nikon's format-coded handle identifies the same file number.
+            val dated = if (date == null) emptyList() else stemIndices.filter { index ->
+                val existing = photos[index].captureDate
+                existing != null && reviewDatesCompatible(existing, date)
+            }
             val target = if (dated.isNotEmpty()) dated.singleOrNull()
-                else indices.filter { photos[it].canPair(file) }.singleOrNull()
+                else (stemIndices + identityIndices).distinct().filter { photos[it].canPair(file) }.singleOrNull()
             if (target == null) {
-                indices += photos.size
+                remember(photos.size, file)
                 photos += RemoteReviewPhoto(listOf(file))
             } else {
                 photos[target] = photos[target].copy(files = photos[target].files + file)
+                remember(target, file)
             }
         }
     }

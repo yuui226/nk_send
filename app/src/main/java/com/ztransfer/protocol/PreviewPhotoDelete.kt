@@ -94,7 +94,7 @@ internal fun staDirectPrefixMatches(expectedPrefix: ByteArray?, freshPrefix: Byt
     return true
 }
 
-private fun parseCompactCaptureEpochSeconds(value: String): Long? {
+internal fun parseCompactCaptureEpochSeconds(value: String): Long? {
     if (value.length < 15 || value[8] != 'T') return null
     val year = value.substring(0, 4).toIntOrNull() ?: return null
     val month = value.substring(4, 6).toIntOrNull() ?: return null
