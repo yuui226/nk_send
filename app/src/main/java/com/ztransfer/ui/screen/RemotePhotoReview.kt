@@ -1,6 +1,5 @@
 package com.ztransfer.ui.screen
 
-import android.content.res.Configuration
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
@@ -35,7 +34,6 @@ import kotlin.math.cos
 import kotlin.math.sin
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -79,24 +77,18 @@ internal class PhotoReviewOptions(
     val onFollowPhotoOrientationChanged: (Boolean) -> Unit = {},
 )
 
+/** Native review uses the preview's window. Software rotation maps system bars to the new axes. */
 @Composable
-internal fun BoxScope.RemoteReviewCloseButton(landscape: Boolean, onClick: () -> Unit) {
-    // Portrait: 6dp header inset + (40dp row - 36dp button) / 2.
-    // Landscape: the monitor's control rail starts 8dp from top and ends 4dp from right.
-    GlassCloseButton(onClick, Modifier.align(Alignment.TopEnd)
-        .padding(top = 8.dp, end = if (landscape) 4.dp else 12.dp))
-}
-
-/** The native review uses the full bottom edge. Software rotation maps system bars to the new axes. */
-@Composable
-internal fun RemoteReviewSurface(rotation: Int, modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
-    val baseInsets = WindowInsets.safeDrawing.union(WindowInsets.navigationControls)
-    val safe = if (rotation != 0 || LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE) {
-        baseInsets.union(windowControlDisplayInsets())
-    } else baseInsets
+internal fun RemoteReviewSurface(
+    rotation: Int,
+    modifier: Modifier = Modifier,
+    onTapOutside: () -> Unit = {},
+    content: @Composable BoxScope.() -> Unit,
+) {
     val contentInsets = if (rotation == 0) {
-        Modifier.windowInsetsPadding(safe.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+        Modifier
     } else {
+        val safe = WindowInsets.safeDrawing.union(WindowInsets.navigationControls).union(windowControlDisplayInsets())
         val density = LocalDensity.current
         val left = with(density) { safe.getLeft(this, LayoutDirection.Ltr).toDp() }
         val top = with(density) { safe.getTop(this).toDp() }
@@ -125,9 +117,15 @@ internal fun RemoteReviewSurface(rotation: Int, modifier: Modifier = Modifier, c
     Box(modifier.fillMaxSize().background(Color.Black)) {
         // Block monitor controls underneath, including the cutout/navigation margins.
         Box(Modifier.fillMaxSize().clickable(
-            interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {},
+            interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onTapOutside,
         ))
-        Box(Modifier.fillMaxSize().then(contentInsets), content = content)
+        val windowMetrics = LocalAdaptiveLayoutMetrics.current
+        BoxWithConstraints(Modifier.fillMaxSize().then(contentInsets)) {
+            val metrics = if (rotation == 0) windowMetrics else {
+                AdaptiveLayoutMetrics(width = maxWidth, height = maxHeight, isLandscape = true)
+            }
+            CompositionLocalProvider(LocalAdaptiveLayoutMetrics provides metrics) { content() }
+        }
     }
 }
 
@@ -246,6 +244,11 @@ internal fun RemotePhotoReview(
 ) {
     val camera = state.camera ?: return
     key(camera) {
+        // Pause album prefetch before resolving the newest object, including the loading state.
+        DisposableEffect(cameraViewModel) {
+            val activity = cameraViewModel.acquirePreviewActivity()
+            onDispose { activity.close() }
+        }
         val context = androidx.compose.ui.platform.LocalContext.current
         val preferences = remember(context) { context.getSharedPreferences("ztransfer", android.content.Context.MODE_PRIVATE) }
         var followLatest by remember { mutableStateOf(preferences.getBoolean("remote_review_follow_latest", false)) }
@@ -292,18 +295,24 @@ internal fun RemotePhotoReview(
                 }
             }
             val photosByHandle = files.associateBy { it.file.handle }
-            return groupFilesByDate(files.map { it.file }).flatMap { group -> group.files }.map { file ->
+            val datedFiles = files.map { photo ->
+                val file = photo.file
+                val captureDate = photo.captureDate
+                // Preserve full timestamps when the preferred file already has the date.
+                if (captureDate != null && (file.captureDate?.length ?: 0) < captureDate.length) {
+                    file.copy(captureDate = captureDate)
+                } else file
+            }
+            return groupFilesByDate(datedFiles).flatMap { group -> group.files }.map { file ->
                 val photo = photosByHandle.getValue(file.handle)
                 // The visible opening image is already loaded. Keep its handle when its paired
                 // RAW/JPEG or backup is discovered so the pager does not download it again.
-                val displayFile = fastOpeningFile?.let { opening ->
-                    photo.files.firstOrNull { it.handle == opening.handle }
-                } ?: photo.file
-                PhotoPreviewItem.Photo(displayFile,
-                    pairedRawExtension = photo.pairedRawExtension.takeIf {
-                        displayFile.extension == ".jpg" || displayFile.extension == ".jpeg"
-                    },
-                    reviewKey = photo.files.firstNotNullOfOrNull { existingKeys[it.handle] } ?: photo.key)
+                PhotoPreviewItem.Photo(
+                    file = photo.displayFile(fastOpeningFile?.handle),
+                    pairedFormatLabel = photo.pairedFormatLabel,
+                    reviewKey = photo.files.firstNotNullOfOrNull { existingKeys[it.handle] } ?: photo.key,
+                    backupCardSlots = photo.backupCardSlots,
+                )
             }
         }
 
@@ -410,7 +419,11 @@ internal fun RemotePhotoReview(
             }
         }
 
-        RemoteReviewSurface(rotation, Modifier.graphicsLayer { alpha = opacity.value }) {
+        RemoteReviewSurface(
+            rotation = rotation,
+            modifier = Modifier.graphicsLayer { alpha = opacity.value },
+            onTapOutside = requestClose,
+        ) {
             if (items.isNotEmpty()) {
                 PhotoPreviewOverlay(
                     items = items, initialIndex = 0, anchorRect = null,
@@ -457,7 +470,6 @@ internal fun RemotePhotoReview(
                     onDismiss = { requestClose() },
                 )
             } else {
-                RemoteReviewCloseButton(landscape = landscapeLayout, onClick = requestClose)
                 if (loading) CircularProgressIndicator(Modifier.align(Alignment.Center).size(28.dp),
                     color = Color.White, strokeWidth = 2.dp)
                 else if (failed) TextButton(onClick = { retry++ }, modifier = Modifier.align(Alignment.Center)) {

@@ -575,9 +575,7 @@ internal fun queueExecutionControl(
 
 /** 队列入口收起为普通按钮时使用固定材质种子，保证木纹/金属微纹在重组后保持一致。 */
 private const val QUEUE_ENTRY_BUTTON_TEXTURE_SEED = 0x2A71E001
-internal val AlbumQueueEndPadding = 12.dp
 private const val REMOTE_BUSY_VISUAL_DELAY_MS = 180L
-private val FileGridSidePadding = AppContentGutter
 private val THUMBNAIL_THEME_BORDER_WIDTH = 0.75.dp
 private val TOP_BAR_COMPACT_BUTTON_MIN_WIDTH = 40.dp
 
@@ -587,7 +585,6 @@ private val TOP_BAR_COMPACT_BUTTON_MIN_WIDTH = 40.dp
 // 主筛选与日期编辑共用宽度：标准内容宽 272dp，类型最多五列，标记三列。
 // 评级右侧固定容纳五颗星，左侧吸收窄屏差额；开关和切页都不改变面板宽度。
 private val FILTER_PANEL_MAX_WIDTH = 300.dp
-private val FILTER_PANEL_SCREEN_MARGIN = AppContentGutter
 private val FILTER_PANEL_CONTENT_PADDING = 14.dp
 private val FILTER_CONTROL_GAP = 8.dp
 private val FILTER_COMPACT_CONTROL_HEIGHT = 34.dp
@@ -905,8 +902,8 @@ fun FileListScreen(
     val bottomInset = WindowInsets.navigationControls.asPaddingValues().calculateBottomPadding()
     // 列表内容内边距：顶部让出状态栏 + 悬浮控件高度；底部让出导航栏。内容本身 edge-to-edge。
     val listPadding = PaddingValues(
-        start = sidePadding.calculateStartPadding(layoutDirection) + FileGridSidePadding,
-        end = sidePadding.calculateEndPadding(layoutDirection) + FileGridSidePadding,
+        start = sidePadding.calculateStartPadding(layoutDirection) + metrics.contentSideGutter,
+        end = sidePadding.calculateEndPadding(layoutDirection) + metrics.contentSideGutter,
         top = topInset + 54.dp,
         bottom = bottomInset + 12.dp
     )
@@ -2017,7 +2014,7 @@ private fun FileListTopBar(
                 alpha = topControlsAlpha()
             }
             .padding(bottom = 16.dp)
-            .padding(start = 12.dp, end = 12.dp, top = metrics.topBarTopPadding(6.dp), bottom = 6.dp),
+            .padding(start = metrics.contentSideGutter, end = metrics.contentSideGutter, top = metrics.topBarTopPadding(6.dp), bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         AnimatedVisibility(
@@ -2626,7 +2623,7 @@ private fun remoteEntryCutoutDock(): RemoteEntryCutoutDock? {
     val sideInset = cutout.inset
     val navigationPadding = WindowInsets.navigationControls.asPaddingValues()
     val navigationSide = navigationPadding.calculateLeftPadding(layoutDirection)
-    val usableWidth = sideInset + FileGridSidePadding - navigationSide
+    val usableWidth = sideInset + LocalAdaptiveLayoutMetrics.current.contentSideGutter - navigationSide
     val width = minOf(40.dp, usableWidth - 8.dp)
     if (width < 24.dp) return null
 
@@ -4996,7 +4993,7 @@ private fun FilterOverlay(
         // Place the button near the left edge of the glass, inside the existing safe margins.
         val leftInset = panelInsets.getLeft(density, LocalLayoutDirection.current)
         val offset = with(density) {
-            anchor.left.roundToInt() - leftInset - FILTER_PANEL_SCREEN_MARGIN.roundToPx()
+            anchor.left.roundToInt() - leftInset - metrics.contentSideGutter.roundToPx()
         }
         Alignment { size, space, _ ->
             IntOffset(offset.coerceIn(0, (space.width - size.width).coerceAtLeast(0)), 0)
@@ -5039,7 +5036,7 @@ private fun FilterOverlay(
         panelAlignment = panelAlignment,
         panelModifier = Modifier
             .windowInsetsPadding(panelInsets)
-            .padding(horizontal = FILTER_PANEL_SCREEN_MARGIN)
+            .padding(horizontal = metrics.contentSideGutter)
             .padding(top = panelTop, bottom = 12.dp)
             .widthIn(max = FILTER_PANEL_MAX_WIDTH)
             .fillMaxWidth(),

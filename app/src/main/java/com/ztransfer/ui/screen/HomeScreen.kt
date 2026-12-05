@@ -1024,8 +1024,8 @@ fun HomeScreen(
                 .fillMaxWidth()
                 .windowInsetsPadding(homeSideInsets)
                 .padding(
-                    start = AppContentGutter,
-                    end = AppContentGutter,
+                    start = topBarMetrics.contentSideGutter,
+                    end = topBarMetrics.contentSideGutter,
                     top = topBarMetrics.topBarTopPadding(6.dp),
                     bottom = 6.dp,
                 ),

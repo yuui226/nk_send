@@ -191,7 +191,7 @@ fun TransferTopControls(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 12.dp, end = 12.dp, top = metrics.topBarTopPadding(6.dp), bottom = 6.dp),
+            .padding(start = metrics.contentSideGutter, end = metrics.contentSideGutter, top = metrics.topBarTopPadding(6.dp), bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         GlassBackButton(onClick = onNavigateBack)
@@ -356,8 +356,8 @@ fun TransferScreen(
         // taller text and windows near the compact breakpoint cannot put a FAB over a summary.
         val horizontalActions = compactLayout || spaceBelowSummary < 156.dp
         val listPadding = PaddingValues(
-            start = 12.dp,
-            end = 12.dp,
+            start = metrics.contentSideGutter,
+            end = metrics.contentSideGutter,
             // Keep the viewport edge-to-edge. Only resting content clears the floating
             // controls; scrolled rows must continue beneath them and the status-bar scrim.
             top = summaryTop,

@@ -243,14 +243,18 @@ internal fun transferDirectoryNeedsAttention(
 
 @Composable
 internal fun photoEffectsDialogInsets(isLandscape: Boolean): WindowInsets {
-    if (isLandscape) {
-        return windowControlDisplayInsets().union(WindowInsets.navigationControls).add(
-            WindowInsets(left = AppContentGutter, top = AppContentGutter, right = AppContentGutter, bottom = AppContentGutter),
+    val insets = if (isLandscape) {
+        windowControlDisplayInsets().union(WindowInsets.navigationControls).add(
+            WindowInsets(left = LandscapeContentGutter, top = AppContentGutter, right = LandscapeContentGutter, bottom = AppContentGutter),
         )
+    } else {
+        windowDisplayInsets().union(WindowInsets.navigationControls)
+            .union(WindowInsets(left = 16.dp, top = 20.dp, right = 16.dp, bottom = 20.dp))
+            .union(WindowInsets.statusBars.only(WindowInsetsSides.Top))
     }
-    return windowDisplayInsets().union(WindowInsets.navigationControls)
-        .union(WindowInsets(left = 16.dp, top = 20.dp, right = 16.dp, bottom = 20.dp))
-        .union(WindowInsets.statusBars.only(WindowInsetsSides.Top))
+    val density = LocalDensity.current
+    val verticalPadding = maxOf(insets.getTop(density), insets.getBottom(density))
+    return insets.only(WindowInsetsSides.Horizontal).union(WindowInsets(top = verticalPadding, bottom = verticalPadding))
 }
 
 /**
@@ -624,7 +628,8 @@ fun SettingsOverlay(
             .fillMaxSize()
         else Modifier
             .windowInsetsPadding(panelInsets)
-            .padding(start = 12.dp, end = 12.dp, top = safePanelTop, bottom = if (sideBySideEffects) 8.dp else 0.dp)
+            .padding(horizontal = metrics.contentSideGutter)
+            .padding(top = safePanelTop, bottom = if (sideBySideEffects) 8.dp else 0.dp)
             .widthIn(max = settingsPanelMaxWidth)
             .fillMaxWidth()
             .then(if (sideBySideEffects) Modifier.fillMaxHeight() else Modifier),

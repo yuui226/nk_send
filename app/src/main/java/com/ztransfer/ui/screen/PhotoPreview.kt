@@ -124,11 +124,8 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
@@ -193,6 +190,7 @@ private const val PREVIEW_DELETE_PAGE_START_MS = 680L
 private const val KEY_PREVIEW_DELETE_WARNING_VIEWED = "preview_delete_warning_viewed"
 private const val PREVIEW_DELETE_FAILED_FLASH_MS = 900L
 private const val PREVIEW_QUEUE_ANIMATION_TIMEOUT_MS = 1_000L
+private val BurstPreviewButtonSize = 48.dp
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -315,8 +313,9 @@ internal sealed interface PhotoPreviewItem {
     data class Photo(
         val file: NikonCamera.FileInfo,
         val burstId: String? = null,
-        val pairedRawExtension: String? = null,
+        val pairedFormatLabel: String? = null,
         val reviewKey: Int? = null,
+        val backupCardSlots: List<Int> = emptyList(),
     ) : PhotoPreviewItem {
         override val key: Any = reviewKey ?: file.handle
     }
@@ -606,7 +605,7 @@ internal fun PhotoPreviewOverlay(
             if (latestReview != null) {
                 // Monitor review owns a full-screen black surface outside this overlay.
                 // Let that host fade everything together instead of fading into its black
-                // backdrop first and then abruptly removing the backdrop and close button.
+                // backdrop first and then abruptly revealing live view.
                 latestOnDismiss(null)
                 return@LaunchedEffect
             }
@@ -713,21 +712,19 @@ internal fun PhotoPreviewOverlay(
     var cropBaseScale by remember { mutableFloatStateOf(1f) }
     val metrics = LocalAdaptiveLayoutMetrics.current
     val fullCanvasLandscape = landscapeReview || metrics.isLandscape
-    val portraitImageBottom = if (review == null && !fullCanvasLandscape) {
-        portraitAlbumPreviewBottomPadding(WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
+    val portraitImageBottom = if (!fullCanvasLandscape) {
+        portraitPreviewBottomPadding(WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
     } else 0.dp
-    val albumHeaderTop = metrics.topBarTopPadding(6.dp)
-    val albumInfoHeaderTop = metrics.topBarTopPadding(PREVIEW_INFO_HEADER_TOP)
-    val previewTopInset = if (review == null) metrics.topBarTopPadding(0.dp) else 0.dp
-    fun isBurstPhoto(photo: PhotoPreviewItem.Photo): Boolean = photo.burstId != null || photo.file.handle in burstHandles
+    val previewInfoHeaderTop = metrics.topBarTopPadding(PREVIEW_INFO_HEADER_TOP)
+    val previewTopInset = metrics.topBarTopPadding(0.dp)
     fun previewInfoBottom(photo: PhotoPreviewItem.Photo): Dp =
-        previewTopInset + 70.dp + (if (showsDeleteControl(photo.file)) 50.dp else 0.dp)
+        previewTopInset + 70.dp + if (photo.file.extension !in VIDEO_EXTENSIONS) 50.dp else 0.dp
     val previewImageTop = if (fullCanvasLandscape) null else with(androidx.compose.ui.platform.LocalDensity.current) {
         val ob = overlayBounds
         val target = queueTargetBounds
         if (ob != null && target != null && target.center.y < ob.center.y)
             (target.bottom-ob.top).coerceAtLeast(0f).toDp()+20.dp
-        else (if (review == null) WindowInsets.statusBars.getTop(this).toDp() else 0.dp) + 62.dp
+        else previewTopInset + 62.dp
     }
     val cropLayoutProgress = remember { Animatable(0f) }
     LaunchedEffect(cropFile != null) {
@@ -1046,7 +1043,9 @@ internal fun PhotoPreviewOverlay(
         cropVisual: CropQueueVisual? = null,
         enqueue: () -> Boolean,
     ): Boolean {
-        if (review != null || queueAnimating || closing) return false
+        if (review != null || closing) return false
+        // One flight owns the pager animation. Further manual adds go straight to the queue.
+        if (queueAnimating) return cropVisual == null && enqueue()
         // 父层先完成目录/连接校验并确认真实入队；被拒绝时不抬图、不放残影、
         // 不触发胶囊接收，避免视觉反馈与实际队列相矛盾。
         if (!enqueue()) return false
@@ -1293,9 +1292,10 @@ internal fun PhotoPreviewOverlay(
     }
 
     // 预览期间暂停后台缩略图填充，把相机通道让给 FHD/EXIF 取图。
-    DisposableEffect(cameraViewModel) {
-        val activity = cameraViewModel.acquirePreviewActivity()
-        onDispose { activity.close() }
+    DisposableEffect(cameraViewModel, review != null) {
+        // The monitor already owns the lease from before its first catalog request.
+        val activity = if (review == null) cameraViewModel.acquirePreviewActivity() else null
+        onDispose { activity?.close() }
     }
 
     // 当前页与邻页统一读取相机 FHD；视频只使用缩略图封面。
@@ -1495,7 +1495,7 @@ internal fun PhotoPreviewOverlay(
         ((1f - shredProgress.value) / .28f).coerceIn(0f, 1f)
     } else 1f
     val photoSideInsets = landscapeSideInsets()
-    val swipeEdges = if (review == null && previewItems.size > 1) {
+    val swipeEdges = if (previewItems.size > 1) {
         val direction = LocalLayoutDirection.current
         val density = LocalDensity.current
         HorizontalPagerEdges(
@@ -1706,7 +1706,7 @@ internal fun PhotoPreviewOverlay(
                             if (source != null) Modifier.shredDeletedPreview(source) { shredProgress.value }
                             else Modifier.graphicsLayer { alpha = 1f - shredProgress.value }
                         }
-                    } else if (landscapeReview) Modifier.padding(8.dp) else Modifier
+                    } else Modifier
                     PreviewPage(
                         file = file,
                         cameraViewModel = cameraViewModel,
@@ -1770,6 +1770,7 @@ internal fun PhotoPreviewOverlay(
                         cameraViewModel = cameraViewModel,
                         loadEnabled = deferredLoadsEnabled,
                         isCurrent = page == pagerState.currentPage,
+                        landscape = fullCanvasLandscape,
                         onZoomedChange = { reportedZoomed = it },
                         modifier = pageVisibility,
                         stackMotionProgress = {
@@ -1877,6 +1878,7 @@ internal fun PhotoPreviewOverlay(
                 targetBounds = queueFlightTarget,
                 overlayBounds = overlayBounds,
                 overlayAlpha = { progress.value },
+                landscape = fullCanvasLandscape,
             )
         }
 
@@ -1890,13 +1892,8 @@ internal fun PhotoPreviewOverlay(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .navigationControlsPadding()
-                        .padding(start = if (landscapeReview) 12.dp else 20.dp,
-                            bottom = when {
-                                landscapeReview -> 8.dp
-                                metrics.isCompactHeightLandscape -> 62.dp
-                                review == null -> 80.dp
-                                else -> 72.dp
-                            })
+                        .padding(start = 20.dp,
+                            bottom = if (metrics.isCompactHeightLandscape) 62.dp else 80.dp)
                         .graphicsLayer {
                             val swipe =
                                 (1f - abs(pagerState.currentPageOffsetFraction) * 2f)
@@ -1909,154 +1906,32 @@ internal fun PhotoPreviewOverlay(
             }
         }
 
-        // The current page owns the EXIF fade. A cached page follows the swipe immediately;
-        // a pending page starts its fade after the read finishes, including photos without EXIF.
-        val currentExifFinished = currentHandle?.let { exifFinished[it] } == true
-        val exifLoadAlpha = key(currentHandle) {
-            animateFloatAsState(
-                targetValue = if (currentExifFinished) 1f else 0f,
-                animationSpec = tween(180, easing = FastOutSlowInEasing),
-                label = "exifLoaded",
-            )
-        }
-        fun Modifier.followExifVisibility(): Modifier = graphicsLayer {
-            val swipe = (1f - abs(pagerState.currentPageOffsetFraction) * 2f).coerceIn(0f, 1f)
-            alpha = progress.value * swipe * exifLoadAlpha.value * burstPagerAlpha.value * (1f - cropUiAlpha) * finalShredFade()
-            translationX = (overlayBounds?.width ?: 0f) * burstPagerSlide.value
-        }
-
-        val currentDisplayExif = currentFile?.takeIf { currentExifFinished }?.let { file ->
-            exifData[file.handle]?.takeIf {
-                it.aperture != null || it.shutterSpeed != null ||
-                    it.iso != null || it.exposureCompensation != null ||
-                    it.focalLength != null
-            }
-        }
-        val overFourGbLabel = stringResource(R.string.video_size_over_4gb)
-        val currentVideoMetadata = currentFile?.takeIf { it.extension in VIDEO_EXTENSIONS }?.let { file ->
-            videoPreviewMetadata(
-                fileSize = file.size,
-                captureDate = file.captureDate,
-                overFourGbLabel = overFourGbLabel,
-            ).takeIf { it.isNotEmpty() }
-        }
-
-        // 文件名与曝光参数为无底框白字；相册额外铺顶部渐变保证对比，删除按钮固定挂在信息区下方。
-        // 随翻页跟手渐隐/渐显，内容在滑过半程、容器已接近透明时切换，避免新旧文件名硬叠在一起。
-        val headerEndPadding = rememberPreviewHeaderEndPadding(
-            isReview = review != null,
-            transferViewModel = photoEffectsViewModel,
+        PreviewTopScrim(
+            alpha = { progress.value * (1f - cropUiAlpha) * finalShredFade() },
+            modifier = Modifier.align(Alignment.TopStart),
         )
-        if (review == null) {
-            PreviewTopScrim(
-                alpha = { progress.value * (1f - cropUiAlpha) * finalShredFade() },
-                modifier = Modifier.align(Alignment.TopStart),
-            )
-        }
-        currentFile?.let { file ->
-            val photoItem = currentItem as? PhotoPreviewItem.Photo
-            val rawExtension = photoItem?.pairedRawExtension
-            val title = previewDisplayFileName(file.fileName) + (rawExtension?.let {
-                " +${it.removePrefix(".").uppercase(java.util.Locale.ROOT)}"
-            } ?: "")
-            val cardSlots = displayedDeleteTargets.mapNotNull { it.slot }
-            val showVideo = file.extension in VIDEO_EXTENSIONS
-            val showBurst = photoItem?.let(::isBurstPhoto) == true
-            val showProtected = file.isProtected
-            val hasBadges = cardSlots.isNotEmpty() || showVideo || showBurst || showProtected
-            val headerColor = Color.White.copy(alpha = 0.88f)
-            val deleteColor = AppTheme.colors.statusError
-            val task = currentFile?.let(queueTaskFor)
-            val overlayTask = task?.takeIf { showsQueueStatusOverlay(it.status) }
-            val transferred = currentFile?.let(isTransferred) == true
-            val compactBadges = review == null
-            val badges: (@Composable () -> Unit)? = if (hasBadges) {
-                {
-                    PreviewPhotoBadges(
-                        cardSlots = cardSlots,
-                        showVideo = showVideo,
-                        showBurst = showBurst,
-                        isProtected = showProtected,
-                        dualCardDeleteTint = if (cardSlots.size == 2) {
-                            {
-                                previewDeletePullProgress(
-                                    deletePullDistancePx.floatValue,
-                                    deletePullThresholdPx,
-                                )
-                            }
-                        } else null,
-                        deleteAlertColor = deleteColor,
-                        compact = compactBadges,
-                    )
-                }
-            } else null
-            val transferStatus: (@Composable () -> Unit)? = when {
-                overlayTask != null -> {
-                    { TransferStatusIndicator(task = overlayTask, activeProgressFlow = activeProgressFlow) }
-                }
-                transferred -> {
-                    { TransferredIndicator(size = if (review == null) 20.dp else 24.dp) }
-                }
-                else -> null
-            }
-            if (review == null) {
-                val detail = when {
-                    showVideo -> PreviewInfoDetail.Text(currentVideoMetadata)
-                    !currentExifFinished -> PreviewInfoDetail.Loading
-                    currentDisplayExif != null -> PreviewInfoDetail.Text(previewExifSummary(currentDisplayExif))
-                    // 读完但无曝光参数：退回拍摄时间与大小，第二行不留空。
-                    else -> PreviewInfoDetail.Text(
-                        videoPreviewMetadata(file.size, file.captureDate, overFourGbLabel).takeIf { it.isNotEmpty() },
-                    )
-                }
-                PreviewInfoHeader(
-                    title = title,
-                    badges = badges,
-                    transferStatus = transferStatus,
-                    detail = detail,
-                    contentAlpha = {
-                        (1f - abs(pagerState.currentPageOffsetFraction) * 2f).coerceIn(0f, 1f)
-                    },
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(top = albumInfoHeaderTop, start = 12.dp, end = headerEndPadding)
-                        .graphicsLayer {
-                            translationX = (overlayBounds?.width ?: 0f) * burstPagerSlide.value
-                            alpha = progress.value * burstPagerAlpha.value * (1f - cropUiAlpha) * finalShredFade()
-                        },
+        PreviewFileInformation(
+            photo = currentItem as? PhotoPreviewItem.Photo,
+            exifData = exifData,
+            exifFinished = exifFinished,
+            deleteTargets = displayedDeleteTargets,
+            deletePullProgress = { previewDeletePullProgress(deletePullDistancePx.floatValue, deletePullThresholdPx) },
+            burstHandles = burstHandles,
+            queueTaskFor = queueTaskFor,
+            isTransferred = isTransferred,
+            activeProgressFlow = activeProgressFlow,
+            contentAlpha = { (1f - abs(pagerState.currentPageOffsetFraction) * 2f).coerceIn(0f, 1f) },
+            modifier = Modifier.align(Alignment.TopStart)
+                .padding(
+                    start = 12.dp,
+                    top = previewInfoHeaderTop,
+                    end = rememberPreviewHeaderEndPadding(review != null, photoEffectsViewModel),
                 )
-            } else {
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .fillMaxWidth()
-                        .padding(top = albumHeaderTop, start = 12.dp, end = headerEndPadding)
-                        // 与右上队列胶囊共用 36dp 顶栏高度，纯文本与标签保持同一条中心线。
-                        .height(36.dp)
-                        .graphicsLayer { alpha = (1f - cropUiAlpha) * finalShredFade() },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val swipe =
-                        (1f - abs(pagerState.currentPageOffsetFraction) * 2f)
-                            .coerceIn(0f, 1f)
-                    PreviewHeaderTitleAndBadges(
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .graphicsLayer {
-                                translationX = (overlayBounds?.width ?: 0f) * burstPagerSlide.value
-                                alpha = progress.value * swipe * burstPagerAlpha.value * (1f-cropUiAlpha)
-                            },
-                        title = title,
-                        titleColor = headerColor,
-                        badges = badges,
-                    )
-                    if (transferStatus != null) {
-                        Spacer(Modifier.width(8.dp))
-                        transferStatus()
-                    }
-                }
-            }
-        }
+                .graphicsLayer {
+                    translationX = (overlayBounds?.width ?: 0f) * burstPagerSlide.value
+                    alpha = progress.value * burstPagerAlpha.value * (1f - cropUiAlpha) * finalShredFade()
+                },
+        )
 
         // 顶部极细进度条：当前页正在取 FHD 高清版时显示（"正在加载高清"的低调提示，
         // 取代旧的突兀底部小转圈）。随展开动画淡入，取到即消失。
@@ -2087,55 +1962,12 @@ internal fun PhotoPreviewOverlay(
                 unavailableFhd = fhdUnavailable,
                 pagerState = pagerState,
                 lastPage = previewItems.lastIndex,
-                onClose = startClose,
                 onRetryFhd = { handle ->
                     fhdUnavailable.remove(handle)
                     fhdRetry++
                 },
                 onRetryLoadMore = { latestReview?.loadMore?.invoke() },
             )
-        }
-
-        if (review != null && currentDisplayExif != null) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(start = 12.dp, end = 12.dp, top = 42.dp)
-                    .followExifVisibility(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ExifMetadataBar(
-                    exif = currentDisplayExif,
-                    vertical = landscapeReview,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-            }
-        } else if (review != null && currentVideoMetadata != null) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(start = 12.dp, end = 12.dp, top = 42.dp)
-                    .graphicsLayer {
-                        val swipe = (1f - abs(pagerState.currentPageOffsetFraction) * 2f).coerceIn(0f, 1f)
-                        alpha = progress.value * swipe * burstPagerAlpha.value * (1f - cropUiAlpha)
-                        translationX = (overlayBounds?.width ?: 0f) * burstPagerSlide.value
-                    },
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                PreviewInfoText(
-                    text = currentVideoMetadata,
-                    overflow = TextOverflow.Ellipsis,
-                    color = Color.White.copy(alpha = 0.88f),
-                    textAlign = TextAlign.Start,
-                    horizontalPadding = 0.dp,
-                    verticalPadding = 0.dp,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-            }
         }
 
         val isCurrentShredding = currentFile != null && shreddingPhoto?.file == currentFile
@@ -2230,7 +2062,7 @@ internal fun PhotoPreviewOverlay(
                     modifier = Modifier.align(Alignment.TopStart)
                         .padding(
                             start = 12.dp,
-                            top = albumInfoHeaderTop + PREVIEW_INFO_HEADER_HEIGHT + PREVIEW_INFO_DELETE_GAP,
+                            top = previewInfoHeaderTop + PREVIEW_INFO_HEADER_HEIGHT + PREVIEW_INFO_DELETE_GAP,
                         )
                         .graphicsLayer {
                             val swipe = (1f - abs(pagerState.currentPageOffsetFraction) * 2f).coerceIn(0f, 1f)
@@ -2255,20 +2087,15 @@ internal fun PhotoPreviewOverlay(
         val albumLandscape = review == null && metrics.isLandscape
         val bottomNavigationInsets = WindowInsets.navigationControls
         // Match the queue pill's horizontal edge and keep the gesture area clear at the bottom.
-        val bottomToolbarInsets = if (albumLandscape) {
+        val bottomToolbarInsets = if (fullCanvasLandscape) {
             landscapeControlInsets().union(
                 bottomNavigationInsets.union(windowControlDisplayInsets()).only(WindowInsetsSides.Bottom),
             )
         } else {
             bottomNavigationInsets
         }
-        val albumActionEndPadding = if (albumLandscape) AlbumQueueEndPadding else 20.dp
-        val bottomToolbarPadding = when {
-            landscapeReview -> 8.dp
-            albumLandscape -> 6.dp
-            metrics.isCompactHeightLandscape -> 14.dp
-            else -> PreviewPortraitToolbarBottom
-        }
+        val actionEndPadding = if (fullCanvasLandscape) metrics.contentSideGutter else 20.dp
+        val bottomToolbarPadding = if (fullCanvasLandscape) 2.dp else PreviewPortraitToolbarBottom
         // Membership only changes with the pager model/current page. Do not scan a large
         // preview snapshot again for zoom, animation, EXIF or queue-state recompositions.
         val photoActions = remember(previewItems, pagerState.currentPage) {
@@ -2332,11 +2159,8 @@ internal fun PhotoPreviewOverlay(
                 .align(Alignment.BottomEnd)
                 .windowInsetsPadding(bottomToolbarInsets)
                 .padding(
-                    end = when {
-                        landscapeReview -> 12.dp
-                        review != null -> 20.dp
-                        else -> albumActionEndPadding + PreviewActionButtonSize + AppContentGutter
-                    },
+                    end = if (review != null) actionEndPadding
+                    else actionEndPadding + PreviewActionButtonSize + AppContentGutter,
                     bottom = bottomToolbarPadding,
                 )
                 .then(
@@ -2368,22 +2192,15 @@ internal fun PhotoPreviewOverlay(
         )
         PreviewBurstTools(
             collection = currentItem as? PhotoPreviewItem.BurstCollection,
+            landscape = albumLandscape,
             burstTransitionBusy = burstTransitionBusy,
             queueEnabled = { cropFile == null && cropUiAlpha == 0f && !burstTransitionBusy },
             onEnqueue = ::enqueueBurstFromPreview,
             onExpand = expandPreviewBurstCollection,
-            modifier = Modifier
-                .align(if (albumLandscape) Alignment.BottomEnd else Alignment.BottomCenter)
-                .windowInsetsPadding(bottomToolbarInsets)
-                .padding(
-                    end = if (albumLandscape) albumActionEndPadding else 0.dp,
-                    bottom = if (albumLandscape) bottomToolbarPadding else 112.dp,
-                )
-                .graphicsLayer {
-                    translationX =
-                        (overlayBounds?.width ?: 0f) * burstPagerSlide.value
-                    alpha = progress.value * burstPagerAlpha.value * (1f - cropUiAlpha)
-                },
+            motionModifier = Modifier.graphicsLayer {
+                translationX = (overlayBounds?.width ?: 0f) * burstPagerSlide.value
+                alpha = progress.value * burstPagerAlpha.value * (1f - cropUiAlpha)
+            },
         )
         PreviewToolVisibility(visible = cropFile != null, label = "previewCropEditor") {
             CropEditor(preview = cropPreview, failed = cropFailed, failure = cropFailure,
@@ -2422,7 +2239,7 @@ internal fun PhotoPreviewOverlay(
                 photoActions.photo.file.extension !in VIDEO_EXTENSIONS && !editing
             val showPhotoQueueButton = photoActions != null || editing
             val enabled = if (editing) cropGeometry?.hasCrop == true && !cropConfirming
-                else previewToolsEnabled && !burstTransitionBusy && !queueAnimating
+                else previewToolsEnabled && !burstTransitionBusy
             val actionSlotMotionModifier = if (previewQueueButtonAnimating) {
                 Modifier.graphicsLayer {
                     translationX = (overlayBounds?.width ?: 0f) * burstPagerSlide.value
@@ -2439,7 +2256,7 @@ internal fun PhotoPreviewOverlay(
                 inputLocked = deletingPhoto,
                 bottomPadding = bottomToolbarPadding,
                 modifier = Modifier.align(Alignment.BottomEnd).windowInsetsPadding(bottomToolbarInsets)
-                    .padding(end = albumActionEndPadding),
+                    .padding(end = actionEndPadding),
                 actionMotion = actionSlotMotionModifier,
                 onRotate = { if (showPhotoRotationButton && !deletingPhoto) rotatePhoto() },
                 onQueue = {
@@ -2552,13 +2369,14 @@ private fun PreviewAlbumActionButtons(
 }
 
 @Composable
-private fun PreviewBurstTools(
+private fun BoxScope.PreviewBurstTools(
     collection: PhotoPreviewItem.BurstCollection?,
+    landscape: Boolean,
     burstTransitionBusy: Boolean,
     queueEnabled: () -> Boolean,
     onEnqueue: (PhotoPreviewItem.BurstCollection) -> Unit,
     onExpand: (PhotoPreviewItem.BurstCollection) -> Unit,
-    modifier: Modifier,
+    motionModifier: Modifier,
 ) {
     var retainedCollection by remember { mutableStateOf(collection) }
     SideEffect { if (collection != null) retainedCollection = collection }
@@ -2566,20 +2384,33 @@ private fun PreviewBurstTools(
         visible = collection != null,
         label = "previewBurstTools",
         instantExit = burstTransitionBusy,
-        modifier = modifier,
+        modifier = if (landscape) Modifier.matchParentSize().then(motionModifier)
+        else Modifier.align(Alignment.BottomCenter).navigationControlsPadding().padding(bottom = 112.dp)
+            .then(motionModifier),
     ) {
         val displayed = collection ?: retainedCollection.takeUnless { burstTransitionBusy }
         if (displayed != null) {
             val active = collection?.id == displayed.id
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(22.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TransferQueueButton(
-                    onClick = { if (active && queueEnabled()) onEnqueue(displayed) },
-                    buttonSize = 48.dp,
-                )
-                BurstCollectionExpandButton(onClick = { if (active) onExpand(displayed) })
+            val buttons: @Composable (Modifier) -> Unit = { modifier ->
+                Row(
+                    modifier = modifier,
+                    horizontalArrangement = Arrangement.spacedBy(22.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TransferQueueButton(
+                        onClick = { if (active && queueEnabled()) onEnqueue(displayed) },
+                        buttonSize = BurstPreviewButtonSize,
+                    )
+                    BurstCollectionExpandButton(onClick = { if (active) onExpand(displayed) })
+                }
+            }
+            if (landscape) {
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val layout = measuredLandscapeBurstPreviewLayout()
+                    buttons(Modifier.align(Alignment.TopCenter).offset(y = layout.toolsTop.dp))
+                }
+            } else {
+                buttons(Modifier)
             }
         }
     }
@@ -2621,11 +2452,9 @@ private fun BoxScope.PreviewReviewControls(
     unavailableFhd: Map<Int, Boolean>,
     pagerState: PagerState,
     lastPage: Int,
-    onClose: () -> Unit,
     onRetryFhd: (Int) -> Unit,
     onRetryLoadMore: () -> Unit,
 ) {
-    RemoteReviewCloseButton(landscape = review.landscape, onClick = onClose)
     val retryHandle = currentHandle?.takeIf { unavailableFhd[it] == true }
     val retryLoadMore = review.loadMoreFailed && pagerState.currentPage == lastPage
     if (connected && retryHandle == null && !retryLoadMore) return
@@ -2679,7 +2508,11 @@ private fun rememberPreviewHeaderEndPadding(
         }
     }
     val endPadding by animateDpAsState(
-        targetValue = if (isReview || !reserveExpandedQueueSpace) 64.dp else 184.dp,
+        targetValue = when {
+            isReview -> AppContentGutter
+            reserveExpandedQueueSpace -> 184.dp
+            else -> 64.dp
+        },
         animationSpec = tween(220, easing = FastOutSlowInEasing),
         label = "previewHeaderEndPadding",
     )
@@ -2744,8 +2577,69 @@ private fun previewExifSummary(exif: PhotoExif): String = listOfNotNull(
     exif.focalLength,
 ).joinToString("\u2009·\u2009")
 
+@Composable
+private fun PreviewFileInformation(
+    photo: PhotoPreviewItem.Photo?,
+    exifData: Map<Int, PhotoExif?>,
+    exifFinished: Map<Int, Boolean>,
+    deleteTargets: List<PreviewDeleteTarget>,
+    deletePullProgress: () -> Float,
+    burstHandles: Set<Int>,
+    queueTaskFor: (NikonCamera.FileInfo) -> TransferTask?,
+    isTransferred: (NikonCamera.FileInfo) -> Boolean,
+    activeProgressFlow: StateFlow<ActiveTransferProgress?>,
+    contentAlpha: () -> Float,
+    modifier: Modifier,
+) {
+    if (photo == null) return
+    val file = photo.file
+    val showVideo = file.extension in VIDEO_EXTENSIONS
+    val showBurst = photo.burstId != null || file.handle in burstHandles
+    val formatPair = photo.pairedFormatLabel
+    val cardSlots = photo.backupCardSlots.ifEmpty { deleteTargets.mapNotNull { it.slot } }
+    val badges: (@Composable () -> Unit)? =
+        if (formatPair != null || cardSlots.isNotEmpty() || showVideo || showBurst || file.isProtected) {
+            {
+                PreviewPhotoBadges(
+                    formatPair = formatPair,
+                    cardSlots = cardSlots,
+                    showVideo = showVideo,
+                    showBurst = showBurst,
+                    isProtected = file.isProtected,
+                    dualCardDeleteTint = deletePullProgress.takeIf { deleteTargets.size == 2 && cardSlots.size == 2 },
+                    deleteAlertColor = AppTheme.colors.statusError,
+                    compact = true,
+                )
+            }
+        } else null
+    val task = queueTaskFor(file)?.takeIf { showsQueueStatusOverlay(it.status) }
+    val transferStatus: (@Composable () -> Unit)? = when {
+        task != null -> { { TransferStatusIndicator(task = task, activeProgressFlow = activeProgressFlow) } }
+        isTransferred(file) -> { { TransferredIndicator(size = 20.dp) } }
+        else -> null
+    }
+    val detail = if (!showVideo && exifFinished[file.handle] != true) {
+        PreviewInfoDetail.Loading
+    } else {
+        val exif = if (showVideo) null else exifData[file.handle]?.let(::previewExifSummary)
+        PreviewInfoDetail.Text(
+            exif?.takeIf { it.isNotEmpty() } ?: videoPreviewMetadata(
+                file.size, file.captureDate, stringResource(R.string.video_size_over_4gb),
+            ).takeIf { it.isNotEmpty() },
+        )
+    }
+    PreviewInfoHeader(
+        title = previewDisplayFileName(file.fileName),
+        badges = badges,
+        transferStatus = transferStatus,
+        detail = detail,
+        contentAlpha = contentAlpha,
+        modifier = modifier,
+    )
+}
+
 /**
- * 相册预览左上角信息区：无底框白字压在顶部渐变上。文件名、标签与传输状态一行，曝光参数一行。
+ * 预览左上角信息区：文件名、标签与传输状态在第一行，曝光参数在第二行。
  * 高度固定，EXIF 未到时第二行以淡色骨架占位，删除按钮挂在下方因此不会被推动。翻页时内容跟手渐隐。
  */
 @Composable
@@ -2908,6 +2802,7 @@ private fun PreviewHeaderBadge(
 
 @Composable
 private fun PreviewPhotoBadges(
+    formatPair: String?,
     cardSlots: List<Int>,
     showVideo: Boolean,
     showBurst: Boolean,
@@ -2924,6 +2819,13 @@ private fun PreviewPhotoBadges(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier,
     ) {
+        if (formatPair != null) {
+            PreviewHeaderBadge(
+                text = formatPair,
+                containerColor = AppTheme.colors.accentBlue.copy(alpha = fillAlpha),
+                compact = compact,
+            )
+        }
         if (cardSlots.size == 2) {
             val baseColor = CardSlotsPairBadgeColor.copy(alpha = fillAlpha)
             val alertColor = deleteAlertColor.copy(alpha = 0.92f)
@@ -3032,11 +2934,10 @@ private fun PreviewPhotoTools(
             )
             BoxWithConstraints {
                 // 连拍成员最多多一个收起按钮；窄屏先减间距，再温和缩小按钮。
-                val verticalTools = reviewOptions?.landscape == true
                 val actionCount = if (isReview) 4 else 3 +
                     (if (effectsAvailable && effectsEnabled) 1 else 0) +
                     (if (actions.canCollapseBurst) 1 else 0)
-                val availableSpace = if (verticalTools) maxHeight else maxWidth
+                val availableSpace = maxWidth
                 val actionGap = ((availableSpace - PreviewActionButtonSize * actionCount) / (actionCount - 1))
                     .coerceIn(4.dp, AppContentGutter)
                 val actionSize = ((availableSpace - actionGap * (actionCount - 1)) / actionCount)
@@ -3129,12 +3030,7 @@ private fun PreviewPhotoTools(
                                 )
                             }
                         }
-                        if (verticalTools) {
-                            Column(verticalArrangement = Arrangement.spacedBy(actionGap),
-                                horizontalAlignment = Alignment.CenterHorizontally) { imageTools() }
-                        } else {
-                            Row(horizontalArrangement = Arrangement.spacedBy(actionGap)) { imageTools() }
-                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(actionGap)) { imageTools() }
                     }
                 }
             }
@@ -3318,6 +3214,7 @@ private fun BurstCollectionPreviewPage(
     cameraViewModel: CameraViewModel,
     loadEnabled: Boolean,
     isCurrent: Boolean,
+    landscape: Boolean,
     onZoomedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     stackMotionProgress: () -> Float = { 0f },
@@ -3338,16 +3235,34 @@ private fun BurstCollectionPreviewPage(
             },
         contentAlignment = Alignment.Center
     ) {
-        val stackSize = minOf(maxWidth * 0.72f, maxHeight * 0.46f, 360.dp)
+        val layout = if (landscape) measuredLandscapeBurstPreviewLayout() else null
+        val stackSize = layout?.stackSize?.dp ?: minOf(maxWidth * 0.72f, maxHeight * 0.46f, 360.dp)
         BurstCollectionStack(
             files = collection.files,
             cameraViewModel = cameraViewModel,
             loadEnabled = loadEnabled,
             stackSize = stackSize,
             stackMotionProgress = stackMotionProgress,
-            modifier = Modifier.size(stackSize),
+            modifier = Modifier.size(stackSize).then(
+                if (layout != null) Modifier.align(Alignment.TopCenter).offset(y = layout.stackTop.dp) else Modifier,
+            ),
         )
     }
+}
+
+@Composable
+private fun BoxWithConstraintsScope.measuredLandscapeBurstPreviewLayout(): LandscapeBurstPreviewLayout {
+    val metrics = LocalAdaptiveLayoutMetrics.current
+    val bottomInset = WindowInsets.navigationControls.union(windowControlDisplayInsets())
+        .asPaddingValues().calculateBottomPadding()
+    return landscapeBurstPreviewLayout(
+        width = (maxWidth - metrics.contentSideGutter * 2).value,
+        height = maxHeight.value,
+        topInset = (metrics.topBarTopPadding(6.dp) + AppToolbarButtonHeight + AppContentGutter / 2).value,
+        bottomInset = (bottomInset + AppContentGutter).value,
+        toolsHeight = BurstPreviewButtonSize.value,
+        gap = AppContentGutter.value,
+    )
 }
 
 /**
@@ -3427,12 +3342,14 @@ private fun PreviewBurstQueueFlightGhost(
     targetBounds: Rect?,
     overlayBounds: Rect?,
     overlayAlpha: () -> Float,
+    landscape: Boolean,
 ) {
     BoxWithConstraints(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.Center,
     ) {
-        val stackSize = minOf(maxWidth * 0.72f, maxHeight * 0.46f, 360.dp)
+        val layout = if (landscape) measuredLandscapeBurstPreviewLayout() else null
+        val stackSize = layout?.stackSize?.dp ?: minOf(maxWidth * 0.72f, maxHeight * 0.46f, 360.dp)
         val viewportWidth = constraints.maxWidth.toFloat()
         val viewportHeight = constraints.maxHeight.toFloat()
         BurstCollectionStack(
@@ -3443,10 +3360,11 @@ private fun PreviewBurstQueueFlightGhost(
             stackSize = stackSize,
             modifier = Modifier
                 .size(stackSize)
+                .then(if (layout != null) Modifier.align(Alignment.TopCenter).offset(y = layout.stackTop.dp) else Modifier)
                 .graphicsLayer {
                     val p = flightProgress().coerceIn(0f, 1f)
                     val sx = viewportWidth / 2f
-                    val sy = viewportHeight / 2f
+                    val sy = layout?.stackCenterY?.dp?.toPx() ?: viewportHeight / 2f
                     val ex = if (overlayBounds != null && targetBounds != null) {
                         targetBounds.right - overlayBounds.left - 28.dp.toPx()
                     } else sx
@@ -3487,7 +3405,7 @@ private fun BurstCollectionExpandButton(onClick: () -> Unit) =
     BurstCollectionNavigationButton(
         expand = true,
         onClick = onClick,
-        buttonSize = 48.dp,
+        buttonSize = BurstPreviewButtonSize,
     )
 
 /** 成员页专属的“回到并收起合集”按钮，放在旋转按钮上方。 */
@@ -3535,90 +3453,6 @@ private fun BurstCollectionNavigationButton(
                 modifier = Modifier.size(25.dp),
             )
         }
-    }
-}
-
-/**
- * 文件名下方的轻量参数行：光圈 / 快门 / ISO / 非零曝光补偿 / 焦距。
- * 淡入淡出由外层（overlay 展开进度 × 翻页跟手 × 加载完成度）统一驱动，本身不管透明度。
- */
-@Composable
-private fun ExifMetadataBar(
-    exif: PhotoExif,
-    vertical: Boolean = false,
-    modifier: Modifier = Modifier
-) {
-    val parts = listOfNotNull(
-        exif.aperture,
-        exif.shutterSpeed,
-        exif.iso,
-        exif.exposureCompensation,
-        exif.focalLength,
-    )
-    if (parts.isEmpty()) return
-    val renderText: @Composable (String, Modifier) -> Unit = { text, textModifier ->
-        PreviewInfoText(
-            text = text,
-            modifier = textModifier,
-            overflow = TextOverflow.Ellipsis,
-            color = Color.White.copy(alpha = 0.88f),
-            textAlign = TextAlign.Start,
-            horizontalPadding = 0.dp,
-            verticalPadding = 0.dp,
-        )
-    }
-    if (vertical) {
-        Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            parts.forEach { renderText(it, Modifier) }
-        }
-    } else {
-        renderText(parts.joinToString("\u2009·\u2009"), modifier)
-    }
-}
-
-/** File name and exposure share typography, alignment and responsive text sizing. */
-@Composable
-private fun PreviewInfoText(
-    text: String,
-    modifier: Modifier = Modifier,
-    overflow: TextOverflow = TextOverflow.Clip,
-    color: Color,
-    textAlign: TextAlign,
-    horizontalPadding: Dp,
-    verticalPadding: Dp,
-) {
-    val textMeasurer = rememberTextMeasurer(cacheSize = 4)
-    BoxWithConstraints(modifier = modifier) {
-        val availableWidthPx = with(LocalDensity.current) {
-            (maxWidth - horizontalPadding * 2).coerceAtLeast(0.dp).roundToPx()
-        }
-        val baseStyle = MaterialTheme.typography.labelLarge
-        val textStyle = remember(text, availableWidthPx, baseStyle) {
-            listOf(
-                baseStyle,
-                baseStyle.copy(fontSize = 13.sp, lineHeight = 18.sp),
-                baseStyle.copy(fontSize = 12.sp, lineHeight = 17.sp),
-                baseStyle.copy(fontSize = 11.sp, lineHeight = 16.sp),
-            ).firstOrNull { candidate ->
-                textMeasurer.measure(
-                    text = AnnotatedString(text),
-                    style = candidate,
-                    maxLines = 1,
-                    softWrap = false,
-                ).size.width <= availableWidthPx
-            } ?: baseStyle.copy(fontSize = 11.sp, lineHeight = 16.sp)
-        }
-        BasicText(
-            text = text,
-            style = textStyle.copy(color = color, textAlign = textAlign),
-            maxLines = 1,
-            softWrap = false,
-            overflow = overflow,
-            modifier = Modifier.padding(
-                horizontal = horizontalPadding,
-                vertical = verticalPadding,
-            ),
-        )
     }
 }
 

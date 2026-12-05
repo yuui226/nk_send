@@ -495,7 +495,7 @@ internal fun SharedQueueControls(
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(end = AlbumQueueEndPadding, top = sharedTopPadding),
+                .padding(end = metrics.contentSideGutter, top = sharedTopPadding),
         ) {
             Spacer(
                 modifier = Modifier
@@ -523,7 +523,7 @@ internal fun SharedQueueControls(
                 // container is TopEnd-aligned, so the extra start padding keeps
                 // the row's resting bounds unchanged while preventing the
                 // 1.18x scale from being clipped by the overlay boundary.
-                .padding(start = 48.dp, end = AlbumQueueEndPadding, top = sharedTopPadding, bottom = 6.dp),
+                .padding(start = 48.dp, end = metrics.contentSideGutter, top = sharedTopPadding, bottom = 6.dp),
         ) {
             Row(
                 modifier = Modifier

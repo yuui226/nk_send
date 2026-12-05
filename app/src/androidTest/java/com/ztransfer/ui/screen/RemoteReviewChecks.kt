@@ -2,6 +2,7 @@ package com.ztransfer.ui.screen
 
 import android.app.Instrumentation
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -62,7 +63,23 @@ internal object RemoteReviewChecks {
             java.io.File(activity.filesDir, name).outputStream().use { shot.compress(Bitmap.CompressFormat.PNG, 100, it) }
             shot.recycle()
         }
-        fun current(name: String) = labels().count { it == name } >= 2
+        fun current(name: String) = labels().let { name in it && previewDisplayFileName(name) in it }
+        fun textBounds(text: String, node: AccessibilityNodeInfo? = instrumentation.uiAutomation.rootInActiveWindow): Rect? {
+            if (node == null) return null
+            if (node.text?.toString() == text) return Rect().also(node::getBoundsInScreen)
+            for (i in 0 until node.childCount) textBounds(text, node.getChild(i))?.let { return it }
+            return null
+        }
+        fun logicalX(bounds: Rect) = when (rotation) {
+            1 -> bounds.exactCenterY()
+            2 -> -bounds.exactCenterY()
+            else -> bounds.exactCenterX()
+        }
+        fun logicalY(bounds: Rect) = when (rotation) {
+            1 -> -bounds.exactCenterX()
+            2 -> bounds.exactCenterX()
+            else -> bounds.exactCenterY()
+        }
         fun photoArea(checkLayout: Boolean = false): Int {
             val shot = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
             val bounds = android.graphics.Rect(shot.width, shot.height, 0, 0)
@@ -177,7 +194,13 @@ internal object RemoteReviewChecks {
                                 Box(host) {
                                   if (visible.value) RemoteReviewSurface(layout) {
                                     PhotoPreviewOverlay(
-                                        files.map { PhotoPreviewItem.Photo(it) }, 0, null, camera,
+                                        files.mapIndexed { index, file ->
+                                            PhotoPreviewItem.Photo(
+                                                file,
+                                                pairedFormatLabel = "JPG+NEF".takeIf { index == 0 },
+                                                backupCardSlots = if (index == 0) listOf(1, 2) else emptyList(),
+                                            )
+                                        }, 0, null, camera,
                                         hapticsEnabled = false, transfersBusy = false,
                                         activeProgressFlow = transfer.activeTransferProgress,
                                         review = PhotoReviewOptions(loadPreview = { _, _ -> loaded.incrementAndGet(); image }, landscape = layout != 0),
@@ -194,12 +217,29 @@ internal object RemoteReviewChecks {
                 }
                 await("Review FHD did not load in layout $layout") { loaded.get() > beforeLoad }
                 SystemClock.sleep(500)
-                val forbidden = listOf(R.string.cd_transfer, R.string.crop_title).map(activity::getString)
-                check(labels().none { it in forbidden }) { "Review exposed a transfer/crop action" }
+                val forbidden = listOf(R.string.cd_transfer, R.string.crop_title, R.string.cd_close).map(activity::getString)
+                val firstLabels = labels()
+                check(firstLabels.none { it in forbidden }) { "Review exposed a transfer, crop or close button" }
+                val firstFile = files.first()
+                val metadata = videoPreviewMetadata(
+                    firstFile.size, firstFile.captureDate, activity.getString(R.string.video_size_over_4gb),
+                )
+                await("Review header metadata did not load") { textBounds(metadata) != null }
+                val nameBounds = checkNotNull(textBounds(previewDisplayFileName(firstFile.fileName)))
+                val pairBounds = checkNotNull(textBounds("JPG+NEF"))
+                val backupBadge = activity.getString(R.string.preview_storage_slots_pair, 1, 2)
+                val backupBounds = checkNotNull(textBounds(backupBadge))
+                val metadataBounds = checkNotNull(textBounds(metadata))
+                check(logicalX(nameBounds) < logicalX(pairBounds)) { "Format badge did not follow the file name" }
+                check(logicalX(pairBounds) < logicalX(backupBounds)) { "Card badge did not follow the format badge" }
+                check(listOf(nameBounds, pairBounds, backupBounds).all { logicalY(it) < logicalY(metadataBounds) }) {
+                    "Review metadata did not appear below the file name and badge in layout $layout"
+                }
                 screenshot("review-$layout-first.png")
                 photoArea(checkLayout = true)
                 swipe(.8f, .5f, .2f, .5f)
                 await("Review did not page left") { current("REVIEW_0002.JPG") }
+                check(labels().none { it == "JPG+NEF" || it == backupBadge }) { "Unpaired photo displayed a pair badge" }
                 SystemClock.sleep(700)
                 screenshot("review-$layout-second.png")
                 swipe(.5f, .65f, .5f, .25f)

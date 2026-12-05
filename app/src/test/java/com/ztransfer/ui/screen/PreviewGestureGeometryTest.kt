@@ -6,6 +6,20 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class PreviewGestureGeometryTest {
+    @Test fun landscapeBurstMakesTheStackLargerAndReservesSpaceForItsButtons() {
+        val layout = landscapeBurstPreviewLayout(760f, 360f, 56f, 28f, 48f, 12f)
+        assertEquals(216f, layout.stackSize, .001f)
+        assertEquals(164f, layout.stackCenterY, .001f)
+        assertEquals(12f, layout.toolsTop - layout.stackTop - layout.stackSize, .001f)
+        assertEquals(332f, layout.toolsTop + 48f, .001f)
+    }
+
+    @Test fun landscapeBurstCentersTheStackAndButtonsWhenWidthLimitsTheStack() {
+        val layout = landscapeBurstPreviewLayout(200f, 560f, 56f, 28f, 48f, 12f)
+        assertEquals(200f, layout.stackSize, .001f)
+        assertEquals(56f, layout.stackTop - (532f - layout.toolsTop - 48f), .001f)
+    }
+
     @Test fun smallPhotoPreviewsCommitAtTwentyTwoPercent() {
         assertEquals(.22f, photoPreviewSnapThreshold(pageStepPx = 0, maxDragPx = 80f), .001f)
         assertEquals(.22f, photoPreviewSnapThreshold(pageStepPx = 240, maxDragPx = 80f), .001f)

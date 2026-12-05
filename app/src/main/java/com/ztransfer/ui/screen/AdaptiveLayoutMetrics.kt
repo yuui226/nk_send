@@ -12,13 +12,14 @@ import androidx.compose.ui.unit.dp
 import com.ztransfer.ui.util.windowControlDisplayInsets
 
 internal val AppContentGutter = 12.dp
+internal val LandscapeContentGutter = 8.dp
 internal val AppToolbarButtonHeight = 36.dp
 internal val EffectsControlsMinWidth = 272.dp
 private val EffectsPreviewMinWidth = 240.dp
 internal val PreviewActionButtonSize = 44.dp
 internal val PreviewPortraitToolbarBottom = 32.dp
 
-internal fun portraitAlbumPreviewBottomPadding(navigationBottom: Dp): Dp =
+internal fun portraitPreviewBottomPadding(navigationBottom: Dp): Dp =
     navigationBottom + PreviewPortraitToolbarBottom + PreviewActionButtonSize + AppContentGutter
 
 /**
@@ -34,6 +35,8 @@ data class AdaptiveLayoutMetrics(
     val isLandscape: Boolean = width > height,
     val displaySafeTop: Dp = 0.dp,
 ) {
+    val contentSideGutter: Dp get() = if (isLandscape) LandscapeContentGutter else AppContentGutter
+
     /** Compact-height landscape (typically phone landscape, height < 500dp). */
     val isCompactHeightLandscape: Boolean
         get() = isLandscape && height < 500.dp

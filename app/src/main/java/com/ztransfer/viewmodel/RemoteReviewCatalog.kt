@@ -1,11 +1,14 @@
 package com.ztransfer.viewmodel
 
 import com.ztransfer.protocol.NikonCamera
+import com.ztransfer.protocol.PtpConstants
+import com.ztransfer.protocol.isDualCardBackupCopy
 import com.ztransfer.protocol.selectNewestFileHeadIndex
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.Locale
 
 private val REVIEW_PHOTO_EXTENSIONS = setOf(".jpg", ".jpeg", ".nef", ".nrw", ".tif", ".tiff", ".heif", ".hif", ".heic")
 
@@ -13,7 +16,7 @@ private val REVIEW_JPEG_EXTENSIONS = setOf(".jpg", ".jpeg")
 private val REVIEW_RAW_EXTENSIONS = setOf(".nef", ".nrw")
 
 private fun reviewStem(file: NikonCamera.FileInfo) =
-    file.fileName.substringBeforeLast('.').lowercase(java.util.Locale.ROOT)
+    file.fileName.substringBeforeLast('.').lowercase(Locale.ROOT)
 
 // PTP and EXIF can describe the same capture with different subsecond precision.
 private fun reviewCaptureDate(file: NikonCamera.FileInfo): String? =
@@ -41,7 +44,23 @@ internal data class RemoteReviewPhoto(val files: List<NikonCamera.FileInfo>) {
         files.firstOrNull { it.extension in REVIEW_JPEG_EXTENSIONS } ?: files.first()
     val pairedRawExtension: String? get() = if (file.extension in REVIEW_JPEG_EXTENSIONS)
         files.firstOrNull { it.extension in REVIEW_RAW_EXTENSIONS }?.extension else null
+    val pairedFormatLabel: String? get() = pairedRawExtension?.let { "JPG+${it.removePrefix(".").uppercase(Locale.ROOT)}" }
+    val backupCardSlots: List<Int>
+        get() {
+            if (files.size == 1 && files.first().backupCopies.isEmpty()) return emptyList()
+            val copiesBySlot = files.flatMap { it.backupCopies.ifEmpty { listOf(it) } }.groupBy { copy ->
+                copy.storageIds.mapNotNull(PtpConstants::reportedStorageSlot).distinct().singleOrNull()
+            }
+            val cardTwo = copiesBySlot[2].orEmpty()
+            val hasBackup = copiesBySlot[1].orEmpty().any { first ->
+                cardTwo.any { second -> first.handle != second.handle && isDualCardBackupCopy(first, second) }
+            }
+            return if (hasBackup) listOf(1, 2) else emptyList()
+        }
     val captureDate: String? get() = reviewCaptureDate(files)
+
+    fun displayFile(openingHandle: Int?): NikonCamera.FileInfo =
+        files.firstOrNull { it.handle == openingHandle } ?: file
 
     fun canPair(file: NikonCamera.FileInfo): Boolean {
         val date = reviewCaptureDate(file)
@@ -120,7 +139,20 @@ internal class RemoteReviewCatalog(
             } else {
                 runs
             }
-            return RemoteReviewCatalog(openingRuns, readFile)
+            // Some STA bodies omit StorageID in file metadata. Only use enumeration
+            // to fill it in when the same handle was not returned for both slots.
+            val enumeratedStorageIds by lazy {
+                analyzeStaDirectStorageLayout(rawHandlesByStorage).storageIdsByHandle
+            }
+            return RemoteReviewCatalog(openingRuns) { handle ->
+                val file = readFile(handle)
+                if (file == null || file.storageIds.isNotEmpty() || rawHandlesByStorage.size <= 1) {
+                    file
+                } else {
+                    val storageIds = enumeratedStorageIds[handle].orEmpty()
+                    if (storageIds.isEmpty()) file else file.copy(storageIds = storageIds)
+                }
+            }
         }
     }
 

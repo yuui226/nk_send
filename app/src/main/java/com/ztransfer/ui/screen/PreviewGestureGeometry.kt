@@ -44,6 +44,27 @@ internal fun clampPreviewPan(scale: Float, offset: Offset, image: Size, viewport
 
 internal data class PreviewPhotoLayout(val scale: Float, val centerY: Float)
 
+internal data class LandscapeBurstPreviewLayout(val stackSize: Float, val stackTop: Float, val toolsTop: Float) {
+    val stackCenterY: Float get() = stackTop + stackSize / 2f
+}
+
+internal fun landscapeBurstPreviewLayout(
+    width: Float,
+    height: Float,
+    topInset: Float,
+    bottomInset: Float,
+    toolsHeight: Float,
+    gap: Float,
+): LandscapeBurstPreviewLayout {
+    val bottom = (height - bottomInset).coerceAtLeast(0f)
+    val top = topInset.coerceIn(0f, (bottom - toolsHeight).coerceAtLeast(0f))
+    val stackRoom = (bottom - top - toolsHeight - gap).coerceAtLeast(0f)
+    val stackSize = minOf(width.coerceAtLeast(0f), stackRoom)
+    val stackTop = top + (stackRoom - stackSize) / 2f
+    val toolsTop = minOf(stackTop + stackSize + gap, (bottom - toolsHeight).coerceAtLeast(0f))
+    return LandscapeBurstPreviewLayout(stackSize, stackTop, toolsTop)
+}
+
 /** Normal preview is centered; crop uses the upper edge and reserves its additional controls. */
 internal fun previewPhotoLayout(viewportHeight: Float, imageHeight: Float, infoBottom: Float,
     cropTop: Float, cropExtraBottom: Float, progress: Float, cropTopAlignment: Float = 1f): PreviewPhotoLayout {
